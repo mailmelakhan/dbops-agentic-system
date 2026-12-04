@@ -18,4 +18,4 @@ def build_from_env() -> FastAPI:
     # ttl_s=0: approve checks scope against a live read, not a cached one (spec 7.3 step 7)
     scope = ScopeResolver(factory, settings.aws_regions, settings.scope_tag_key, settings.scope_tag_value, ttl_s=0)
     return create_app(settings, make_engine(settings.database_url), rds_view=RdsView(factory), scope=scope,
-                      clock=None)
+                      clock=None, factory=factory)

@@ -1,0 +1,413 @@
+"""The step runner (spec 7.1, 7.2, 7.3 and 7.7).
+
+A job runs its plan's steps in order, one tick at a time. A tick either begins the current step (its one AWS write)
+or polls it, then commits the outcome. Every job write is fenced by the lease owner (jobs.save/release refuse a
+worker whose lease another worker has taken), and a CR's status, lock and audit row change in one transaction.
+
+Job `step_state` layout: {"states": [per-step dict, ...], "prechecked": bool, "failure": {step, reason, code}}.
+A per-step dict holds `begun` (committed before begin() runs), `called` (begin() returned), `started_at`,
+`transient` (AWS failures in a row), `result` and `done_at`, plus whatever the step itself records.
+"""
+
+import copy
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Protocol
+
+import sqlalchemy as sa
+from dbops_core import crs
+from dbops_core.audit import write_audit
+from dbops_core.db import iso
+from dbops_core.db import now as db_now
+from dbops_core.errors import ApiProblem
+from dbops_core.schema import change_requests as cr_t
+from dbops_core.schema import jobs as jobs_t
+from dbops_core.scope import ScopeResolver, ScopeUnavailable
+
+from executor import jobs
+from executor.aws import AwsError, RdsView, classify, readable
+from executor.checks import check_drift, check_scope, check_shape
+from executor.settings import ExecutorSettings
+from executor.steps.registry import NoPlan, plan_for
+
+log = logging.getLogger(__name__)
+
+USER = "executor"
+LEASE_S = 120.0
+IDLE_S = 2.0
+TRANSIENT_LIMIT = 8
+BACKOFF_FIRST_S, BACKOFF_CAP_S = 15, 600
+RUNNABLE = frozenset({"executing", "scheduled", "failed_cleanup_pending"})
+_END_AUDIT = {"succeeded": "change.executed", "failed_cleanup_pending": "change.cleanup_failed",
+              "cancelled": "change.cancelled"}  # anything else: change.failed
+
+
+# --- outcomes, steps and plans -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Done:
+    result: dict | None = None
+
+
+@dataclass(frozen=True)
+class Wait:
+    seconds: float
+
+
+@dataclass(frozen=True)
+class Failed:
+    reason: str
+    code: str = "failed"
+
+
+Outcome = Done | Wait | Failed
+
+
+@dataclass
+class StepContext:
+    cr: dict
+    state: dict  # this step's slice of the job's step_state; mutate it to persist
+    view: RdsView
+    settings: ExecutorSettings
+    now: datetime
+    factory: Callable[[str], Any] = field(repr=False)
+    engine: sa.Engine = field(repr=False)
+    _rds: Any = field(default=None, repr=False)
+
+    @property
+    def rds(self) -> Any:
+        """An RDS client for the CR's region."""
+        if self._rds is None:
+            self._rds = self.factory(self.cr["database"]["region"])
+        return self._rds
+
+    def audit_write(self, op: str, resource: str, request_id: str) -> None:
+        """One `aws.write` row per AWS write call, committed at once so it survives whatever happens next."""
+        with self.engine.begin() as conn:
+            write_audit(conn, ts=self.now, user=USER, action="aws.write", tool=op,
+                        database=(self.cr.get("database") or {}).get("identifier"), change_request_id=self.cr["id"],
+                        detail=f"{resource}; request_id={request_id}")
+
+
+class Step(Protocol):
+    name: str  # the CR progress step it drives
+    writes: bool  # begin() makes an AWS write
+
+    def begin(self, ctx: StepContext) -> Failed | None:
+        """The step's one AWS write, idempotent: look for the resource by its predictable identifier first; adopt
+        it when tagged dbops:cr=<this CR>, return Failed(..., "name_collision") when it exists untagged."""
+
+    def poll(self, ctx: StepContext) -> Outcome:
+        """Read AWS and decide. Never sleeps."""
+
+
+def _no_recovery(ctxs: list[StepContext], failed_index: int, reason: str) -> int | None:
+    return None
+
+
+def default_finish(conn: sa.Connection, cr: dict, states: list[dict]) -> tuple[str, dict]:
+    merged: dict = {}
+    for state in states:
+        merged.update(state.get("result") or {})
+    return "succeeded", {"outcome": "succeeded", "message": merged.get("message", "The change was applied"),
+                         "report_id": merged.get("report_id")}
+
+
+@dataclass
+class StepPlan:
+    steps: list[Step]
+    # (contexts of every step, index of the failed step, reason) -> index of a step to jump to (cleanup), or None to
+    # end the CR as failed.
+    on_failed: Callable[[list[StepContext], int, str], int | None] = _no_recovery
+    # Called when the last step is done: (status, result) or (status, result, status_reason). Without a reason, a
+    # non-succeeded status takes the reason of the failure that led to the cleanup path, if any.
+    finish: Callable[[sa.Connection, dict, list[dict]], tuple] = default_finish
+
+
+# --- the tick ------------------------------------------------------------------------------------------------
+
+
+class _LeaseLost(Exception):
+    """Another worker holds the job now; this tick stops without writing."""
+
+
+def _precheck(cr: dict, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings) -> None:
+    """Spec 7.3, before the first write: shape (first, the others index cr["database"]), live scope, drift."""
+    check_shape(cr, settings)
+    scope = ScopeResolver(factory, settings.aws_regions, settings.scope_tag_key, settings.scope_tag_value, ttl_s=0)
+    check_scope(cr, scope.current(), settings)
+    check_drift(cr, view)
+
+
+def _transient(exc: BaseException) -> str | None:
+    """The readable reason when `exc` is worth retrying, else None."""
+    if isinstance(exc, ScopeUnavailable):
+        return str(exc)
+    if isinstance(exc, ApiProblem) and exc.status == 502:
+        return exc.message
+    if isinstance(exc, AwsError) and classify(exc) == "transient":
+        return readable(exc)
+    return None
+
+
+def _backoff(state: dict, reason: str) -> Wait | Failed:
+    n = state["transient"] = state.get("transient", 0) + 1
+    if n >= TRANSIENT_LIMIT:
+        return Failed(f"{reason} (gave up after {n} attempts in a row)", "aws_transient")
+    return Wait(min(BACKOFF_FIRST_S * 2 ** (n - 1), BACKOFF_CAP_S))
+
+
+def _from_exception(exc: Exception, step: Step, state: dict) -> Wait | Failed:
+    reason = _transient(exc)
+    if reason is not None:
+        return _backoff(state, reason)
+    if isinstance(exc, AwsError):
+        return Failed(readable(exc), "aws_error")
+    if isinstance(exc, ApiProblem):
+        return Failed(exc.message, exc.code)
+    log.exception("step %s raised", step.name)
+    return Failed(f"DB Ops hit an internal error in step {step.name}; see the executor log", "internal_error")
+
+
+def _mark(progress: list[dict], name: str, state: str, now: datetime) -> list[dict]:
+    out = [dict(p) for p in progress or []]
+    for p in out:
+        if p.get("step") == name:
+            p.update(state=state, at=iso(now))
+    return out
+
+
+def _end(conn: sa.Connection, cr: dict, status: str, result: dict, reason: str | None, progress: list[dict],
+         now: datetime) -> None:
+    """The CR's final status, result and reason, its lock cleared and its audit row: one transaction (the caller's)."""
+    crs.update_cr(conn, cr["id"], {"status": status, "result": result, "status_reason": reason, "lock_key": None,
+                                   "progress": progress}, expect_version=cr["version"])
+    write_audit(conn, ts=now, user=USER, action=_END_AUDIT.get(status, "change.failed"),
+                result="ok" if status in ("succeeded", "cancelled") else "error",
+                database=_db_name(cr), change_request_id=cr["id"],
+                detail=reason or result.get("message", ""))
+
+
+def _db_name(cr: dict) -> str | None:
+    return (cr.get("database") or {}).get("identifier")
+
+
+def _failed_result(reason: str) -> dict:
+    return {"outcome": "failed", "message": reason, "report_id": None}
+
+
+def _commit(engine: sa.Engine, job: dict, owner: str, jstate: dict, *, step: int | None = None,
+            next_run_at: datetime | None = None, status: str | None = None,
+            change: Callable[[sa.Connection, dict], None] | None = None) -> None:
+    """Save the job, apply `change` to the CR, release the lease: one transaction, refused once the lease is lost."""
+    with engine.begin() as conn:
+        cr = crs.get_cr(conn, job["cr_id"], for_update=True) if change is not None else None
+        if not jobs.save(conn, job["id"], owner=owner, step=step, step_state=jstate, next_run_at=next_run_at,
+                         status=status):
+            raise _LeaseLost(job["id"])
+        if change is not None:
+            if cr is None or cr["status"] not in RUNNABLE:  # cancelled (or gone) while the tick ran
+                log.warning("job %s: %s is %s; closing the job", job["id"], job["cr_id"], cr and cr["status"])
+                jobs.save(conn, job["id"], owner=owner, status="failed")
+            else:
+                change(conn, cr)
+        jobs.release(conn, job["id"], owner=owner)
+
+
+def _fail_now(engine: sa.Engine, job: dict, owner: str, jstate: dict, reason: str, step_name: str | None,
+              now: datetime) -> None:
+    """End the CR as failed before anything was written to AWS (no plan, or a pre-write check refused)."""
+    def change(conn, cr):
+        progress = _mark(cr["progress"], step_name, "failed", now) if step_name else cr["progress"]
+        _end(conn, cr, "failed", _failed_result(reason), reason, progress, now)
+
+    _commit(engine, job, owner, jstate, status="done", change=change)
+
+
+def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict, plan: StepPlan,
+           ctxs: list[StepContext], index: int, outcome: Outcome | None) -> None:
+    steps = plan.steps
+    name = steps[index].name if index < len(steps) else None
+    state = ctxs[index].state if index < len(steps) else {}
+
+    if outcome is None:  # begin() returned: poll right away
+        _commit(engine, job, owner, jstate, next_run_at=now)
+    elif isinstance(outcome, Wait):
+        _commit(engine, job, owner, jstate, next_run_at=now + timedelta(seconds=outcome.seconds))
+    elif isinstance(outcome, Done):
+        if name is not None:
+            state.update(result=outcome.result or {}, done_at=iso(now))
+        nxt = index + 1
+        final = nxt >= len(steps)
+
+        def change(conn, cr):
+            progress = cr["progress"]
+            if name is not None:
+                progress = _mark(progress, name, "done", now)
+                write_audit(conn, ts=now, user=USER, action="change.step", change_request_id=cr["id"],
+                            database=_db_name(cr), detail=name)
+            if not final:
+                crs.update_cr(conn, cr["id"], {"progress": _mark(progress, steps[nxt].name, "active", now)},
+                              expect_version=cr["version"])
+                return
+            status, result, *rest = plan.finish(conn, cr, [c.state for c in ctxs])
+            failure = jstate.get("failure")
+            reason = rest[0] if rest else (failure["reason"] if failure and status != "succeeded" else None)
+            _end(conn, cr, status, result, reason, progress, now)
+
+        _commit(engine, job, owner, jstate, step=nxt, next_run_at=now, status="done" if final else None,
+                change=change)
+    else:  # Failed
+        state["failed"] = {"reason": outcome.reason, "code": outcome.code, "at": iso(now)}
+        jstate.setdefault("failure", {"step": name, "reason": outcome.reason, "code": outcome.code})
+        target = plan.on_failed(ctxs, index, outcome.reason)
+
+        def change(conn, cr):
+            progress = _mark(cr["progress"], name, "failed", now)
+            write_audit(conn, ts=now, user=USER, action="change.step", result="error", change_request_id=cr["id"],
+                        database=_db_name(cr), detail=f"{name}: {outcome.reason}")
+            if target is None:
+                _end(conn, cr, "failed", _failed_result(outcome.reason), outcome.reason, progress, now)
+            else:
+                crs.update_cr(conn, cr["id"], {"progress": _mark(progress, steps[target].name, "active", now)},
+                              expect_version=cr["version"])
+
+        _commit(engine, job, owner, jstate, step=index if target is None else target, next_run_at=now,
+                status="done" if target is None else None, change=change)
+
+
+def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings,
+         now: datetime, lease_s: float = LEASE_S) -> None:
+    """Run one tick of a claimed job (spec 7.2). `job` is the row jobs.claim returned; its lease_owner fences
+    every write. Exceptions other than AWS/check errors raised by a step become Failed; BaseExceptions propagate
+    (the lease then expires and the next tick resumes from what was committed)."""
+    owner = job["lease_owner"]
+    jstate = copy.deepcopy(job.get("step_state") or {})
+    with engine.connect() as conn:
+        cr = crs.get_cr(conn, job["cr_id"])
+    try:
+        if cr is None or cr["status"] not in RUNNABLE:
+            log.warning("job %s: %s is %s; closing the job without touching AWS", job["id"], job["cr_id"],
+                        cr and cr["status"])
+            _commit(engine, job, owner, jstate, status="failed")
+            return
+        try:
+            plan = plan_for(cr, job["kind"])
+        except NoPlan as exc:
+            _fail_now(engine, job, owner, jstate, str(exc), None, now)
+            return
+
+        states = jstate.setdefault("states", [])
+        states.extend({} for _ in range(len(plan.steps) - len(states)))
+        ctxs = [StepContext(cr=cr, state=states[n], view=view, settings=settings, now=now, factory=factory,
+                            engine=engine) for n in range(len(plan.steps))]
+        index = job["step"]
+        if index >= len(plan.steps):  # every step done, the finish didn't commit
+            _apply(engine, job, owner, now, jstate, plan, ctxs, index, Done())
+            return
+        step, ctx = plan.steps[index], ctxs[index]
+        state = ctx.state
+        outcome: Outcome | None = None
+        check_first = (step.writes and not state.get("begun") and job["kind"] == "execute"
+                       and not jstate.get("prechecked"))
+        if check_first:
+            try:
+                _precheck(cr, view, factory, settings)
+                jstate["prechecked"] = True
+            except (ApiProblem, ScopeUnavailable, *AwsError) as exc:
+                reason = _transient(exc)
+                if reason is None:
+                    _fail_now(engine, job, owner, jstate, getattr(exc, "message", None) or readable(exc),
+                              step.name, now)
+                    return
+                outcome = _backoff(state, reason)
+
+        if outcome is None:
+            try:
+                if not state.get("begun"):
+                    state.update(begun=True, started_at=iso(now))
+                    with engine.begin() as conn:  # committed on its own, before the AWS call
+                        if not (jobs.save(conn, job["id"], owner=owner, step_state=jstate)
+                                and jobs.renew(conn, job["id"], owner, now, lease_s)):
+                            raise _LeaseLost(job["id"])
+                if not state.get("called"):
+                    outcome = step.begin(ctx)
+                    if outcome is None:
+                        state["called"] = True
+                else:
+                    outcome = step.poll(ctx)
+                if state.get("transient"):
+                    state["transient"] = 0
+            except _LeaseLost:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a step's error fails the step (logged in _from_exception)
+                outcome = _from_exception(exc, step, state)
+        _apply(engine, job, owner, now, jstate, plan, ctxs, index, outcome)
+    except _LeaseLost:
+        log.warning("job %s: lease lost to another worker; this tick wrote nothing further", job["id"])
+
+
+# --- workers -------------------------------------------------------------------------------------------------
+
+
+class Worker:
+    """One worker thread's loop: claim a due job, tick it, repeat; sleep about 2 s when idle (spec 7.1)."""
+
+    def __init__(self, engine: sa.Engine, *, view: RdsView, factory: Callable[[str], Any],
+                 settings: ExecutorSettings, owner: str, clock: Callable[[], datetime] = db_now,
+                 sleep: Callable[[float], Any] | None = None, lease_s: float = LEASE_S, idle_s: float = IDLE_S):
+        self.engine, self.view, self.factory, self.settings = engine, view, factory, settings
+        self.owner, self.clock, self.sleep = owner, clock, sleep
+        self.lease_s, self.idle_s = lease_s, idle_s
+
+    def run_once(self) -> bool:
+        now = self.clock()
+        job = jobs.claim(self.engine, self.owner, now, self.lease_s)
+        if job is None:
+            return False
+        try:
+            tick(self.engine, job, view=self.view, factory=self.factory, settings=self.settings, now=now,
+                 lease_s=self.lease_s)
+        except Exception:
+            log.exception("job %s: tick failed; retrying in a minute", job["id"])
+            try:
+                with self.engine.begin() as conn:
+                    if jobs.save(conn, job["id"], owner=self.owner, next_run_at=now + timedelta(seconds=60)):
+                        jobs.release(conn, job["id"], owner=self.owner)
+            except Exception:
+                log.exception("job %s: couldn't release the lease; it will expire", job["id"])
+        return True
+
+    def run_forever(self, stop: threading.Event) -> None:
+        sleep = self.sleep or stop.wait
+        while not stop.is_set():
+            try:
+                found = self.run_once()
+            except Exception:
+                log.exception("worker %s: claim failed", self.owner)
+                found = False
+            if not found:
+                sleep(self.idle_s)
+
+
+# --- startup -------------------------------------------------------------------------------------------------
+
+
+def startup_consistency_check(engine: sa.Engine, now: datetime | None = None) -> list[str]:
+    """CRs executing or scheduled with no active job (spec 7.7): logged and audited, never changed."""
+    active = sa.select(jobs_t.c.id).where(jobs_t.c.cr_id == cr_t.c.id, jobs_t.c.status == "active").exists()
+    q = (sa.select(cr_t.c.id, cr_t.c.status, cr_t.c.database)
+         .where(cr_t.c.status.in_(("executing", "scheduled")), ~active).order_by(cr_t.c.id))
+    at = now or db_now()
+    with engine.begin() as conn:
+        rows = conn.execute(q).all()
+        for row in rows:
+            detail = f"{row.id} is {row.status} but has no active job"
+            log.warning("inconsistent: %s", detail)
+            write_audit(conn, ts=at, user=USER, action="executor.inconsistent", result="error",
+                        database=(row.database or {}).get("identifier"), change_request_id=row.id, detail=detail)
+    return [row.id for row in rows]

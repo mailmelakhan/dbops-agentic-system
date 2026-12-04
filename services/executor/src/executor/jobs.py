@@ -41,8 +41,9 @@ def claim(engine: sa.Engine, owner: str, now: datetime, lease_s: float = 120) ->
         return {**row._mapping, "lease_owner": owner, "lease_until": until, "updated_at": at}
 
 
-def save(conn: sa.Connection, job_id: int, *, step: int | None = None, step_state: dict | None = None,
-         next_run_at: datetime | None = None, status: str | None = None) -> None:
+def save(conn: sa.Connection, job_id: int, *, owner: str, step: int | None = None, step_state: dict | None = None,
+         next_run_at: datetime | None = None, status: str | None = None) -> bool:
+    """Update the job only while `owner` holds its lease (fencing): False means another worker took it over."""
     values = {"updated_at": db_now()}
     if step is not None:
         values["step"] = step
@@ -52,12 +53,15 @@ def save(conn: sa.Connection, job_id: int, *, step: int | None = None, step_stat
         values["next_run_at"] = utc(next_run_at)
     if status is not None:
         values["status"] = status
-    conn.execute(sa.update(t).where(t.c.id == job_id).values(**values))
+    res = conn.execute(sa.update(t).where(t.c.id == job_id, t.c.lease_owner == owner).values(**values))
+    return res.rowcount == 1
 
 
-def release(conn: sa.Connection, job_id: int) -> None:
-    conn.execute(sa.update(t).where(t.c.id == job_id).values(lease_owner=None, lease_until=None,
-                                                             updated_at=db_now()))
+def release(conn: sa.Connection, job_id: int, *, owner: str) -> bool:
+    """Drop the lease if `owner` still holds it."""
+    res = conn.execute(sa.update(t).where(t.c.id == job_id, t.c.lease_owner == owner).values(
+        lease_owner=None, lease_until=None, updated_at=db_now()))
+    return res.rowcount == 1
 
 
 def renew(conn: sa.Connection, job_id: int, owner: str, now: datetime, lease_s: float = 120) -> bool:

@@ -36,7 +36,7 @@ def test_claim_respects_next_run_at_and_status(engine):
     with engine.begin() as conn:
         later = jobs.enqueue(conn, cr["id"], "execute", now=T0, delay_s=30)
         done = jobs.enqueue(conn, cr["id"], "execute", now=T0)
-        jobs.save(conn, done, status="done")
+        conn.execute(sa.update(jobs_t).where(jobs_t.c.id == done).values(status="done"))
     assert jobs.claim(engine, "w1", T0) is None
     assert jobs.claim(engine, "w1", T0 + timedelta(seconds=30))["id"] == later
 
@@ -51,11 +51,25 @@ def test_save_release_renew(engine):
         assert not jobs.renew(conn, job_id, "w2", T0 + timedelta(seconds=100))
     assert jobs.claim(engine, "w2", T0 + timedelta(seconds=121)) is None  # renewed until +220s
     with engine.begin() as conn:
-        jobs.save(conn, job_id, step=1, step_state={"begun": True}, next_run_at=T0 + timedelta(seconds=5))
-        jobs.release(conn, job_id)
+        assert jobs.save(conn, job_id, owner="w1", step=1, step_state={"begun": True},
+                         next_run_at=T0 + timedelta(seconds=5))
+        assert jobs.release(conn, job_id, owner="w1")
     row = _row(engine, job_id)
     assert (row["step"], row["step_state"], row["lease_owner"], row["lease_until"]) == (1, {"begun": True}, None, None)
     assert jobs.claim(engine, "w2", T0 + timedelta(seconds=5))["step"] == 1
+
+
+def test_save_and_release_refused_for_another_owner(engine):
+    cr = add_cr(engine, tags_fields())
+    with engine.begin() as conn:
+        job_id = jobs.enqueue(conn, cr["id"], "execute", now=T0)
+    jobs.claim(engine, "w1", T0)
+    assert jobs.claim(engine, "w2", T0 + timedelta(seconds=121))["lease_owner"] == "w2"  # w1's lease expired
+    with engine.begin() as conn:
+        assert not jobs.save(conn, job_id, owner="w1", step=3, status="done")
+        assert not jobs.release(conn, job_id, owner="w1")
+    row = _row(engine, job_id)
+    assert (row["step"], row["status"], row["lease_owner"]) == (0, "active", "w2")
 
 
 def test_claim_threads_on_sqlite_get_distinct_jobs(engine):
