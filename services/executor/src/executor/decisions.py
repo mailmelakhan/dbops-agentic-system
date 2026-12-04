@@ -1,4 +1,4 @@
-"""Reject and withdraw. Rules, check order and audit actions mirror mock_backend/changes.py.
+"""Approve, reject and withdraw. Rules, check order and audit actions mirror mock_backend/changes.py.
 
 Each function runs inside the caller's transaction (the route commits). Denials are audited in a separate,
 committed transaction so the row survives the error response.
@@ -12,6 +12,12 @@ from dbops_core.audit import write_audit
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
 from dbops_core.identity import Caller
+from dbops_core.scope import ScopeUnavailable
+
+from executor import jobs, locks
+from executor.aws import RdsView
+from executor.checks import check_drift, check_scope, check_shape, live_window
+from executor.settings import ExecutorSettings
 
 
 def get_locked(conn: sa.Connection, cr_id: str) -> dict:
@@ -26,10 +32,16 @@ def require_status(cr: dict, *statuses: str) -> None:
         raise ApiProblem(409, "invalid_state", f"{cr['id']} is {cr['status']}, expected {' or '.join(statuses)}")
 
 
-def deny(conn: sa.Connection, cr: dict, caller: Caller, now: datetime, action: str, code: str, message: str):
+def audit_apart(conn: sa.Connection, cr: dict, caller: Caller, now: datetime, action: str, result: str,
+                detail: str) -> None:
+    """Audit on a separate, committed connection, so the row survives the caller's rollback."""
     with conn.engine.begin() as audit_conn:
-        write_audit(audit_conn, ts=now, user=caller.username, action=action, result="denied",
-                    database=cr["database"]["identifier"], change_request_id=cr["id"], detail=message)
+        write_audit(audit_conn, ts=now, user=caller.username, action=action, result=result,
+                    database=cr["database"]["identifier"], change_request_id=cr["id"], detail=detail)
+
+
+def deny(conn: sa.Connection, cr: dict, caller: Caller, now: datetime, action: str, code: str, message: str):
+    audit_apart(conn, cr, caller, now, action, "denied", message)
     raise ApiProblem(403, code, message)
 
 
@@ -70,3 +82,82 @@ def withdraw(conn: sa.Connection, cr_id: str, caller: Caller, now: datetime) -> 
     write_audit(conn, ts=now, user=caller.username, action="change.withdrawn",
                 database=cr["database"]["identifier"], change_request_id=cr_id)
     return "withdrawn"
+
+
+class LockTaken(Exception):
+    """The lock_key unique index refused the approval. The transaction is unusable (Postgres); the caller rolls
+    back and turns this into database_busy with busy_problem()."""
+
+    def __init__(self, key: str, database: str):
+        super().__init__(key)
+        self.key = key
+        self.database = database
+
+
+def _busy(database: str, other: str | None) -> ApiProblem:
+    return ApiProblem(409, "database_busy",
+                      f"{database} already has a change in progress ({other or 'another change request'})")
+
+
+def busy_problem(engine: sa.Engine, exc: LockTaken) -> ApiProblem:
+    with engine.connect() as conn:  # fresh connection: the failed transaction has been rolled back
+        return _busy(exc.database, locks.holder(conn, exc.key))
+
+
+def _progress(steps: list[str], now: datetime) -> list[dict]:
+    progress = [{"step": s, "state": "pending", "at": None} for s in steps]
+    progress[0].update(state="active", at=iso(now))
+    return progress
+
+
+def approve(conn: sa.Connection, cr_id: str, caller: Caller, mode: str, override_reason: str | None, *,
+            view: RdsView, scope, settings: ExecutorSettings, now: datetime) -> str:
+    """Spec 7.3, steps 3-11. `scope` has .current() -> ScopeSet. Nothing is written unless every check passes."""
+    cr = get_locked(conn, cr_id)
+    require_status(cr, "pending")
+    check_decider(conn, cr, caller, now, "change.approve_denied")
+    try:
+        check_shape(cr, settings)  # before anything indexes cr["database"]
+    except ApiProblem as exc:
+        audit_apart(conn, cr, caller, now, "change.approve_invalid", "error", exc.message)
+        raise
+    try:
+        scope_set = scope.current()
+    except ScopeUnavailable as exc:
+        raise ApiProblem(502, "aws_unavailable", "Couldn't read the database list from AWS; nothing was changed") from exc
+    scoped = check_scope(cr, scope_set, settings)
+
+    high = cr["risk_tier"] == "HIGH"
+    effective = mode if high else "now"
+    reason = (override_reason or "").strip() or None
+    override = reason if high and effective == "now" else None
+    if high and effective == "now":
+        inside, _ = live_window(cr, view, now)
+        if not inside and reason is None:
+            raise ApiProblem(422, "window_override_reason_required",
+                             "Applying now outside the maintenance window needs a written override reason")
+    check_drift(cr, view)
+
+    database = cr["database"]["identifier"]
+    key = locks.lock_key_for(cr, effective, scoped.cluster)
+    if key is not None:
+        base = locks.base_key(cr, scoped.cluster)
+        locks.serialize_approvals(conn, base)
+        if cr["change_type"] == "modify_instance_class":
+            other = locks.resize_blocker(conn, base)
+            if other is not None:
+                raise _busy(database, other)
+
+    status = "scheduled" if effective == "next_window" else "executing"
+    steps = crs.NEXT_WINDOW_STEPS if effective == "next_window" else crs.STEPS[cr["change_type"]]
+    try:
+        crs.update_cr(conn, cr_id, {"status": status, "lock_key": key, "progress": _progress(steps, now),
+                                    "approval": approval(caller, now, "approved", mode=effective,
+                                                         override_reason=override)},
+                      expect_version=cr["version"])
+    except sa.exc.IntegrityError as exc:
+        raise LockTaken(key, database) from exc
+    write_audit(conn, ts=now, user=caller.username, action="change.approved", database=database,
+                change_request_id=cr_id, detail=f"mode={effective}" + (f"; override: {override}" if override else ""))
+    jobs.enqueue(conn, cr_id, "execute", now=now)
+    return status

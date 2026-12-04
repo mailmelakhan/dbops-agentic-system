@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from dbops_core.errors import ApiProblem
-from dbops_core.scope import OutOfScope, ScopeSet, change_scope
+from dbops_core.scope import OutOfScope, ScopedDb, ScopeSet, change_scope
 from dbops_core.validate import InvalidRequest, validate_cr
 from dbops_core.window import window_state
 
@@ -33,11 +33,12 @@ def check_shape(cr: dict, settings: ExecutorSettings) -> None:
         raise ApiProblem(409, "invalid_request", f"{exc.field}: {exc.message}") from exc
 
 
-def check_scope(cr: dict, scope: ScopeSet, settings: ExecutorSettings) -> None:
+def check_scope(cr: dict, scope: ScopeSet, settings: ExecutorSettings) -> ScopedDb:
+    """The live in-scope database the CR targets (for an instance, its `cluster` comes from AWS)."""
     db = cr["database"]
     try:
-        change_scope(scope, db["identifier"], db["region"], db["kind"],
-                     settings.scope_tag_key, settings.scope_tag_value)
+        return change_scope(scope, db["identifier"], db["region"], db["kind"],
+                            settings.scope_tag_key, settings.scope_tag_value)
     except OutOfScope as exc:
         raise ApiProblem(409, "out_of_scope", exc.message) from exc
 

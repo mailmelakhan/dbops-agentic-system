@@ -99,8 +99,7 @@ def test_unauthenticated_401(app, engine):
     assert r.status_code == 401 and r.json()["error"]["code"] == "unauthenticated"
 
 
-@pytest.mark.parametrize("path,body", [("approve", {"mode": "now"}), ("cancel", {"reason": "x"}),
-                                       ("retry-cleanup", None)])
+@pytest.mark.parametrize("path,body", [("cancel", {"reason": "x"}), ("retry-cleanup", None)])
 def test_unimplemented_routes_501(client, engine, path, body):
     cr = add_cr(engine, tags_fields())
     r = client("lakhan").post(f"/change-requests/{cr['id']}/{path}", **({"json": body} if body else {}))
