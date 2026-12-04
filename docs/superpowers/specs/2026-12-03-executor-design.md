@@ -381,7 +381,12 @@ untrusted. Before acting it validates them against a fixed schema per type:
 - `temporary_identifier` starts with `restoretest-`;
 - `instance_class` matches `db.[a-z0-9]+.[a-z0-9]+`;
 - tag keys and values are within AWS limits;
-- the region is in `DBOPS_AWS_REGIONS`.
+- the region is in `DBOPS_AWS_REGIONS`;
+- (final review) `diff` equals the diff agent-api derives from `params` for every type, so the approver approves
+  what the executor applies (a restore test's `estimated_cost_per_hour` entry may hold any value);
+- (final review) a resize targets `database.kind=instance`; a cluster snapshot's identifier is at most 63
+  characters (the proposal truncates `dbops-<cluster>-<stamp>` to fit); `dbops:cr`, `dbops:created-by` and
+  `dbops:restore-test` are reserved tag keys a tag change may not set, change or remove.
 
 It re-derives every "before" value from AWS (§7.3). Validation failures return `409 invalid_request`, with the
 offending field named, and are audited.
