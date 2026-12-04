@@ -117,7 +117,7 @@ ERROR_COPY = {
     "run_active": "This conversation already has a run in progress.",
     "database_busy": "This database already has another change running or scheduled, so nothing was changed. "
                      "Try again once that one has finished.",
-    "out_of_scope": "This database isn't managed by DB Ops, so nothing was changed: {message}",
+    "out_of_scope": "DB Ops can't act on this, so nothing was changed: {message}",
     "invalid_request": "This request isn't valid, so nothing was changed: {message}",
     "aws_unavailable": "AWS couldn't be reached just now, so nothing was changed. Try again in a minute.",
 }
