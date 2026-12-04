@@ -13,6 +13,8 @@ from fastapi import FastAPI
 from executor import routes
 from executor.engine import Worker, startup_consistency_check
 from executor.settings import ExecutorSettings
+from executor.steps import snapshot as _snapshot_steps  # noqa: F401  (registers the plans)
+from executor.steps import tags as _tag_steps  # noqa: F401
 
 log = logging.getLogger(__name__)
 

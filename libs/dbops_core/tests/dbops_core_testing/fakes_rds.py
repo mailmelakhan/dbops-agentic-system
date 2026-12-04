@@ -116,6 +116,9 @@ class FakeRds:
         if queue:
             self._fail_with(op, queue.pop(0))
 
+    def _meta(self) -> dict:
+        return {"RequestId": f"fake-req-{len(self.calls)}", "HTTPStatusCode": 200}
+
     def _fail_with(self, op: str, code: str, message: str | None = None):
         raise ClientError({"Error": {"Code": code, "Message": message or f"{code} (fake)"}}, _pascal(op))
 
@@ -243,7 +246,7 @@ class FakeRds:
         if arn not in self.tags:
             self._fail_with("add_tags_to_resource", "DBInstanceNotFound", f"{arn} not found.")
         self.tags[arn].update({t["Key"]: t["Value"] for t in kw["Tags"]})
-        return {}
+        return {"ResponseMetadata": self._meta()}
 
     def remove_tags_from_resource(self, **kw) -> dict:
         self._enter("remove_tags_from_resource", kw)
@@ -252,7 +255,7 @@ class FakeRds:
             self._fail_with("remove_tags_from_resource", "DBInstanceNotFound", f"{arn} not found.")
         for key in kw["TagKeys"]:
             self.tags[arn].pop(key, None)
-        return {}
+        return {"ResponseMetadata": self._meta()}
 
     # snapshots --------------------------------------------------------------------------------
     def create_db_snapshot(self, **kw) -> dict:
@@ -268,7 +271,7 @@ class FakeRds:
                 "DBSnapshotArn": self._arn("snapshot", ident)}
         self.snapshots[ident] = snap
         self._set_tags(snap["DBSnapshotArn"], kw.get("Tags"))
-        return {"DBSnapshot": self._view(snap)}
+        return {"DBSnapshot": self._view(snap), "ResponseMetadata": self._meta()}
 
     def create_db_cluster_snapshot(self, **kw) -> dict:
         self._enter("create_db_cluster_snapshot", kw)
@@ -284,7 +287,7 @@ class FakeRds:
                 "DBClusterSnapshotArn": self._arn("cluster-snapshot", ident)}
         self.cluster_snapshots[ident] = snap
         self._set_tags(snap["DBClusterSnapshotArn"], kw.get("Tags"))
-        return {"DBClusterSnapshot": self._view(snap)}
+        return {"DBClusterSnapshot": self._view(snap), "ResponseMetadata": self._meta()}
 
     def delete_db_snapshot(self, **kw) -> dict:
         self._enter("delete_db_snapshot", kw)
@@ -292,7 +295,7 @@ class FakeRds:
         if snap is None:
             self._fail_with("delete_db_snapshot", "DBSnapshotNotFound", f"DBSnapshot {kw['DBSnapshotIdentifier']} not found.")
         snap["Status"] = "deleting"
-        return {"DBSnapshot": self._view(snap)}
+        return {"DBSnapshot": self._view(snap), "ResponseMetadata": self._meta()}
 
     def delete_db_cluster_snapshot(self, **kw) -> dict:
         self._enter("delete_db_cluster_snapshot", kw)
@@ -301,7 +304,7 @@ class FakeRds:
             self._fail_with("delete_db_cluster_snapshot", "DBClusterSnapshotNotFoundFault",
                             f"DBClusterSnapshot {kw['DBClusterSnapshotIdentifier']} not found.")
         snap["Status"] = "deleting"
-        return {"DBClusterSnapshot": self._view(snap)}
+        return {"DBClusterSnapshot": self._view(snap), "ResponseMetadata": self._meta()}
 
     # instances and clusters -------------------------------------------------------------------
     def _new_instance(self, op: str, kw: dict, engine: str, instance_class: str) -> dict:
@@ -316,7 +319,7 @@ class FakeRds:
     def create_db_instance(self, **kw) -> dict:
         self._enter("create_db_instance", kw)
         inst = self._new_instance("create_db_instance", kw, kw.get("Engine", "postgres"), kw["DBInstanceClass"])
-        return {"DBInstance": self._view(inst)}
+        return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def restore_db_instance_from_db_snapshot(self, **kw) -> dict:
         self._enter("restore_db_instance_from_db_snapshot", kw)
@@ -327,7 +330,7 @@ class FakeRds:
         source = self.instances.get(snap["DBInstanceIdentifier"])
         cls = kw.get("DBInstanceClass") or (source["DBInstanceClass"] if source else "db.t4g.micro")
         inst = self._new_instance("restore_db_instance_from_db_snapshot", kw, snap["Engine"], cls)
-        return {"DBInstance": self._view(inst)}
+        return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def restore_db_cluster_from_snapshot(self, **kw) -> dict:
         self._enter("restore_db_cluster_from_snapshot", kw)
@@ -340,7 +343,7 @@ class FakeRds:
             self._fail_with("restore_db_cluster_from_snapshot", "DBClusterAlreadyExistsFault", f"{ident} already exists.")
         cl = self.add_cluster(ident, engine=kw.get("Engine", snap["Engine"]), status="creating")
         self._set_tags(cl["DBClusterArn"], kw.get("Tags"))
-        return {"DBCluster": self._view(cl)}
+        return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
 
     def delete_db_instance(self, **kw) -> dict:
         self._enter("delete_db_instance", kw)
@@ -348,7 +351,7 @@ class FakeRds:
         if inst is None:
             self._fail_with("delete_db_instance", "DBInstanceNotFound", f"DBInstance {kw['DBInstanceIdentifier']} not found.")
         inst["DBInstanceStatus"] = "deleting"
-        return {"DBInstance": self._view(inst)}
+        return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def delete_db_cluster(self, **kw) -> dict:
         self._enter("delete_db_cluster", kw)
@@ -356,7 +359,7 @@ class FakeRds:
         if cl is None:
             self._fail_with("delete_db_cluster", "DBClusterNotFoundFault", f"DBCluster {kw['DBClusterIdentifier']} not found.")
         cl["Status"] = "deleting"
-        return {"DBCluster": self._view(cl)}
+        return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
 
     def modify_db_instance(self, **kw) -> dict:
         self._enter("modify_db_instance", kw)
@@ -377,6 +380,6 @@ class FakeRds:
             inst.pop("PendingModifiedValues", None)
         if kw.get("ApplyImmediately") and pending and inst["DBInstanceStatus"] == "available":
             inst["DBInstanceStatus"] = "modifying"  # advance() applies it, pending ones included
-        return {"DBInstance": self._view(inst)}
+        return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
 
