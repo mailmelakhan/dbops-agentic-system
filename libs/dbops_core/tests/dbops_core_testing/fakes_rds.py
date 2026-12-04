@@ -1,8 +1,9 @@
 """In-memory RDS double for step and executor tests.
 
 Resources created through the API start ``creating`` and become ``available`` on ``advance()``.
-Deleted resources go ``deleting`` and disappear on ``advance()``; modified instances go ``modifying``
-and apply their change on ``advance()``. ``fail_next(op, code)`` makes the next call of ``op`` raise a
+Deleted resources go ``deleting`` and disappear on ``advance()``; instances modified with ApplyImmediately go
+``modifying`` and apply on ``advance()``; without it the change stays in PendingModifiedValues (status
+``available``) until ``apply_pending(id)`` simulates the maintenance window. ``fail_next(op, code)`` makes the next call of ``op`` raise a
 botocore ``ClientError``. ``calls`` records every call as ``(op, kwargs)``, failed ones included.
 """
 
@@ -61,6 +62,11 @@ class FakeRds:
                     item.update(pending)
                     item[status_key] = "available"
         self._sync_members()
+
+    def apply_pending(self, instance_id: str) -> None:
+        """Simulate the maintenance window: apply the instance's pending (next-window) changes."""
+        inst = self.instances[instance_id.lower()]
+        inst.update(inst.pop("PendingModifiedValues", None) or {})
 
     def add_instance(self, identifier: str, engine: str = "postgres", instance_class: str = "db.t4g.micro",
                      cluster: str | None = None, tags: dict[str, str] | None = None,
@@ -125,6 +131,10 @@ class FakeRds:
 
     def _view(self, item: dict) -> dict:
         out = {k: (list(v) if isinstance(v, list) else v) for k, v in item.items()}
+        if isinstance(out.get("PendingModifiedValues"), dict):
+            out["PendingModifiedValues"] = dict(out["PendingModifiedValues"])
+        if "DBInstanceIdentifier" in out and "DBSnapshotIdentifier" not in out:
+            out.setdefault("PendingModifiedValues", {})
         out["TagList"] = self._tag_list(self._arn_of(item))
         return out
 
@@ -353,10 +363,20 @@ class FakeRds:
         inst = self.instances.get(kw["DBInstanceIdentifier"].lower())
         if inst is None:
             self._fail_with("modify_db_instance", "DBInstanceNotFound", f"DBInstance {kw['DBInstanceIdentifier']} not found.")
-        pending = {k: v for k, v in kw.items() if k in ("DBInstanceClass", "PreferredMaintenanceWindow")}
+        if "PreferredMaintenanceWindow" in kw:
+            inst["PreferredMaintenanceWindow"] = kw["PreferredMaintenanceWindow"]
+        pending = dict(inst.get("PendingModifiedValues") or {})
+        if "DBInstanceClass" in kw:
+            if kw["DBInstanceClass"] == inst["DBInstanceClass"] and not kw.get("ApplyImmediately"):
+                pending.pop("DBInstanceClass", None)  # resubmitting the current class clears the pending one
+            else:
+                pending["DBInstanceClass"] = kw["DBInstanceClass"]
         if pending:
             inst["PendingModifiedValues"] = pending
-            inst["DBInstanceStatus"] = "modifying"
+        else:
+            inst.pop("PendingModifiedValues", None)
+        if kw.get("ApplyImmediately") and pending and inst["DBInstanceStatus"] == "available":
+            inst["DBInstanceStatus"] = "modifying"  # advance() applies it, pending ones included
         return {"DBInstance": self._view(inst)}
 
 

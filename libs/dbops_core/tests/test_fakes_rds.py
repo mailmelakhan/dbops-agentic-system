@@ -59,3 +59,51 @@ def test_tags_modify_and_cluster_members():
     assert rds.describe_db_instances()["DBInstances"][0]["DBInstanceClass"] == "db.r6g.large"
     assert rds.describe_orderable_db_instance_options(Engine="postgres", DBInstanceClass="db.t3.micro")[
         "OrderableDBInstanceOptions"]
+
+
+def _inst(rds, ident="pg-1"):
+    return rds.describe_db_instances(DBInstanceIdentifier=ident)["DBInstances"][0]
+
+
+def test_next_window_modify_stays_pending_across_advance():
+    rds = FakeRds()
+    rds.add_instance("pg-1", instance_class="db.t4g.micro")
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", DBInstanceClass="db.t4g.small", ApplyImmediately=False)
+    for _ in range(2):
+        rds.advance()
+        i = _inst(rds)
+        assert i["DBInstanceStatus"] == "available"
+        assert i["DBInstanceClass"] == "db.t4g.micro"
+        assert i["PendingModifiedValues"] == {"DBInstanceClass": "db.t4g.small"}
+
+
+def test_apply_pending_applies_it():
+    rds = FakeRds()
+    rds.add_instance("pg-1")
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", DBInstanceClass="db.t4g.small", ApplyImmediately=False)
+    rds.apply_pending("pg-1")
+    i = _inst(rds)
+    assert i["DBInstanceClass"] == "db.t4g.small"
+    assert i["PendingModifiedValues"] == {}
+
+
+def test_resubmitting_current_class_clears_pending():
+    rds = FakeRds()
+    rds.add_instance("pg-1", instance_class="db.t4g.micro")
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", DBInstanceClass="db.t4g.small", ApplyImmediately=False)
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", DBInstanceClass="db.t4g.micro", ApplyImmediately=False)
+    assert _inst(rds)["PendingModifiedValues"] == {}
+    assert _inst(rds)["DBInstanceStatus"] == "available"
+
+
+def test_apply_immediately_also_applies_pending():
+    rds = FakeRds()
+    rds.add_instance("pg-1", instance_class="db.t4g.micro")
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", DBInstanceClass="db.t4g.small", ApplyImmediately=False)
+    rds.modify_db_instance(DBInstanceIdentifier="pg-1", PreferredMaintenanceWindow="mon:01:00-mon:01:30",
+                           ApplyImmediately=True)
+    assert _inst(rds)["DBInstanceStatus"] == "modifying"
+    rds.advance()
+    i = _inst(rds)
+    assert (i["DBInstanceStatus"], i["DBInstanceClass"], i["PendingModifiedValues"]) == (
+        "available", "db.t4g.small", {})
