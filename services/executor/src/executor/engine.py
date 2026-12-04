@@ -79,6 +79,7 @@ class StepContext:
     factory: Callable[[str], Any] = field(repr=False)
     engine: sa.Engine = field(repr=False)
     _rds: Any = field(default=None, repr=False)
+    states: list[dict] = field(default_factory=list, repr=False)  # every step's state, read-only by convention
 
     @property
     def rds(self) -> Any:
@@ -128,6 +129,8 @@ class StepPlan:
     # Called when the last step is done: (status, result) or (status, result, status_reason). Without a reason, a
     # non-succeeded status takes the reason of the failure that led to the cleanup path, if any.
     finish: Callable[[sa.Connection, dict, list[dict]], tuple] = default_finish
+    # final status -> (audit action, audit result), overriding the default end audit row (e.g. cleanup retries)
+    end_audit: Callable[[str], tuple[str, str]] | None = None
 
 
 # --- the tick ------------------------------------------------------------------------------------------------
@@ -184,14 +187,17 @@ def _mark(progress: list[dict], name: str, state: str, now: datetime) -> list[di
 
 
 def _end(conn: sa.Connection, cr: dict, status: str, result: dict, reason: str | None, progress: list[dict],
-         now: datetime) -> None:
+         now: datetime, end_audit: Callable[[str], tuple[str, str]] | None = None) -> None:
     """The CR's final status, result and reason, its lock cleared and its audit row: one transaction (the caller's)."""
     crs.update_cr(conn, cr["id"], {"status": status, "result": result, "status_reason": reason, "lock_key": None,
                                    "progress": progress}, expect_version=cr["version"])
-    write_audit(conn, ts=now, user=USER, action=_END_AUDIT.get(status, "change.failed"),
-                result="ok" if status in ("succeeded", "cancelled") else "error",
-                database=_db_name(cr), change_request_id=cr["id"],
-                detail=reason or result.get("message", ""))
+    if end_audit is not None:
+        action, outcome = end_audit(status)
+    else:
+        action = _END_AUDIT.get(status, "change.failed")
+        outcome = "ok" if status in ("succeeded", "cancelled") else "error"
+    write_audit(conn, ts=now, user=USER, action=action, result=outcome, database=_db_name(cr),
+                change_request_id=cr["id"], detail=reason or result.get("message", ""))
 
 
 def _db_name(cr: dict) -> str | None:
@@ -269,7 +275,9 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
             status, result, *rest = plan.finish(conn, cr, [c.state for c in ctxs])
             failure = jstate.get("failure")
             reason = rest[0] if rest else (failure["reason"] if failure and status != "succeeded" else None)
-            _end(conn, cr, status, result, reason, progress, now)
+            if status == "failed_cleanup_pending" and steps:  # the cleanup (last) step is what is stuck
+                progress = _mark(progress, steps[-1].name, "failed", now)
+            _end(conn, cr, status, result, reason, progress, now, plan.end_audit)
 
         _commit(engine, job, owner, jstate, step=nxt, next_run_at=now, status="done" if final else None,
                 change=change)
@@ -326,7 +334,7 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
         states = jstate.setdefault("states", [])
         states.extend({} for _ in range(len(plan.steps) - len(states)))
         ctxs = [StepContext(cr=cr, state=states[n], view=view, settings=settings, now=now, factory=factory,
-                            engine=engine) for n in range(len(plan.steps))]
+                            engine=engine, states=states) for n in range(len(plan.steps))]
         index = job["step"]
         if index >= len(plan.steps):  # every step done, the finish didn't commit
             _apply(engine, job, owner, now, jstate, plan, ctxs, index, Done())

@@ -73,5 +73,5 @@ def cancel(id: str, body: ReasonBody, caller: CallerDep):
 
 
 @router.post("/change-requests/{id}/retry-cleanup", status_code=202)
-def retry_cleanup(id: str, caller: CallerDep):
-    raise _not_implemented()
+def retry_cleanup(id: str, request: Request, caller: CallerDep):
+    return _decide(request, lambda conn: decisions.retry_cleanup(conn, id, caller, _now(request)))

@@ -5,11 +5,13 @@ Deleted resources go ``deleting`` and disappear on ``advance()``; instances modi
 ``modifying`` and apply on ``advance()``; without it the change stays in PendingModifiedValues (status
 ``available``) until ``apply_pending(id)`` simulates the maintenance window. ``fail_next(op, code)`` makes the next call of ``op`` raise a
 botocore ``ClientError``. ``calls`` records every call as ``(op, kwargs)``, failed ones included.
+Instances and clusters carry their subnet group and security groups (an instance's ``DBSubnetGroup`` is a dict, a
+cluster's a plain name, as in AWS); restores take them from the request. A cluster with members can't be deleted.
 """
 
 from datetime import UTC, datetime
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
 
 ACCOUNT = "123456789012"
 
@@ -71,11 +73,14 @@ class FakeRds:
 
     def add_instance(self, identifier: str, engine: str = "postgres", instance_class: str = "db.t4g.micro",
                      cluster: str | None = None, tags: dict[str, str] | None = None,
-                     status: str = "available", window: str = "sun:03:00-sun:03:30") -> dict:
+                     status: str = "available", window: str = "sun:03:00-sun:03:30",
+                     subnet_group: str = "default", security_groups: list[str] | None = None) -> dict:
         identifier = identifier.lower()
         inst = {"DBInstanceIdentifier": identifier, "DBInstanceClass": instance_class, "Engine": engine,
                 "DBInstanceStatus": status, "PreferredMaintenanceWindow": window,
-                "DBInstanceArn": self._arn("db", identifier)}
+                "DBInstanceArn": self._arn("db", identifier), "DBSubnetGroup": {"DBSubnetGroupName": subnet_group},
+                "VpcSecurityGroups": self._sgs(security_groups or ["sg-default"]), "PubliclyAccessible": False,
+                "MultiAZ": False, "DeletionProtection": False}
         if cluster:
             inst["DBClusterIdentifier"] = cluster.lower()
         self.instances[identifier] = inst
@@ -84,14 +89,35 @@ class FakeRds:
         return inst
 
     def add_cluster(self, identifier: str, engine: str = "aurora-postgresql", tags: dict[str, str] | None = None,
-                    status: str = "available") -> dict:
+                    status: str = "available", subnet_group: str = "default",
+                    security_groups: list[str] | None = None, engine_version: str = "16.4") -> dict:
         identifier = identifier.lower()
-        cl = {"DBClusterIdentifier": identifier, "Engine": engine, "Status": status, "DBClusterMembers": [],
-              "DBClusterArn": self._arn("cluster", identifier)}
+        cl = {"DBClusterIdentifier": identifier, "Engine": engine, "EngineVersion": engine_version, "Status": status,
+              "DBClusterMembers": [], "DBClusterArn": self._arn("cluster", identifier),
+              "DBSubnetGroup": subnet_group, "VpcSecurityGroups": self._sgs(security_groups or ["sg-default"]),
+              "DeletionProtection": False}
         self.clusters[identifier] = cl
         self.tags[cl["DBClusterArn"]] = dict(tags or {})
         self._sync_members()
         return cl
+
+    def add_snapshot(self, identifier: str, source: str, kind: str = "instance", status: str = "available",
+                     tags: dict[str, str] | None = None) -> dict:
+        """A snapshot of `source` (an instance, or a cluster with kind="cluster"), already in `status`."""
+        if kind == "cluster":
+            src = self.clusters[source.lower()]
+            snap = {"DBClusterSnapshotIdentifier": identifier, "DBClusterIdentifier": src["DBClusterIdentifier"],
+                    "Engine": src["Engine"], "EngineVersion": src.get("EngineVersion"), "Status": status,
+                    "SnapshotType": "manual", "DBClusterSnapshotArn": self._arn("cluster-snapshot", identifier)}
+            self.cluster_snapshots[identifier] = snap
+        else:
+            src = self.instances[source.lower()]
+            snap = {"DBSnapshotIdentifier": identifier, "DBInstanceIdentifier": src["DBInstanceIdentifier"],
+                    "Engine": src["Engine"], "Status": status, "SnapshotType": "manual",
+                    "DBSnapshotArn": self._arn("snapshot", identifier)}
+            self.snapshots[identifier] = snap
+        self.tags[self._arn_of(snap)] = dict(tags or {})
+        return snap
 
     def add_event(self, source: str, source_type: str, message: str, categories: list[str] | None = None,
                   date: datetime | None = None) -> None:
@@ -101,6 +127,10 @@ class FakeRds:
     # plumbing ---------------------------------------------------------------------------------
     def _arn(self, kind: str, identifier: str) -> str:
         return f"arn:aws:rds:{self.region}:{ACCOUNT}:{kind}:{identifier}"
+
+    @staticmethod
+    def _sgs(ids: list[str]) -> list[dict]:
+        return [{"VpcSecurityGroupId": g, "Status": "active"} for g in ids]
 
     @staticmethod
     def _status_key(item: dict) -> str:
@@ -224,6 +254,8 @@ class FakeRds:
             items = [e for e in items if e["SourceIdentifier"] == kw["SourceIdentifier"]]
         if kw.get("SourceType"):
             items = [e for e in items if e["SourceType"] == kw["SourceType"]]
+        if kw.get("StartTime"):
+            items = [e for e in items if e["Date"] >= kw["StartTime"]]
         return {"Events": [dict(e) for e in items]}
 
     def describe_orderable_db_instance_options(self, **kw) -> dict:
@@ -312,10 +344,19 @@ class FakeRds:
         ident = kw["DBInstanceIdentifier"].lower()
         if ident in self.instances:
             self._fail_with(op, "DBInstanceAlreadyExists", f"DBInstance {ident} already exists.")
+        if kw.get("DBClusterIdentifier") and kw["DBClusterIdentifier"].lower() not in self.clusters:
+            self._fail_with(op, "DBClusterNotFoundFault", f"DBCluster {kw['DBClusterIdentifier']} not found.")
         inst = self.add_instance(ident, engine=engine, instance_class=instance_class,
                                  cluster=kw.get("DBClusterIdentifier"), status="creating")
         self._set_tags(inst["DBInstanceArn"], kw.get("Tags"))
         return inst
+
+    def _network(self, item: dict, kw: dict, *, dict_subnet: bool) -> None:
+        if "DBSubnetGroupName" in kw:
+            name = kw["DBSubnetGroupName"]
+            item["DBSubnetGroup"] = {"DBSubnetGroupName": name} if dict_subnet else name
+        if "VpcSecurityGroupIds" in kw:
+            item["VpcSecurityGroups"] = self._sgs(kw["VpcSecurityGroupIds"])
 
     def create_db_instance(self, **kw) -> dict:
         self._enter("create_db_instance", kw)
@@ -331,10 +372,16 @@ class FakeRds:
         source = self.instances.get(snap["DBInstanceIdentifier"])
         cls = kw.get("DBInstanceClass") or (source["DBInstanceClass"] if source else "db.t4g.micro")
         inst = self._new_instance("restore_db_instance_from_db_snapshot", kw, snap["Engine"], cls)
+        self._network(inst, kw, dict_subnet=True)
+        for key in ("PubliclyAccessible", "MultiAZ", "DeletionProtection"):
+            if key in kw:
+                inst[key] = kw[key]
         return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def restore_db_cluster_from_snapshot(self, **kw) -> dict:
         self._enter("restore_db_cluster_from_snapshot", kw)
+        if "Engine" not in kw:  # required by the API (spike 3); botocore refuses before sending
+            raise ParamValidationError(report="Missing required parameter in input: \"Engine\"")
         snap = self.cluster_snapshots.get(kw["SnapshotIdentifier"])
         if snap is None:
             self._fail_with("restore_db_cluster_from_snapshot", "DBClusterSnapshotNotFoundFault",
@@ -342,7 +389,11 @@ class FakeRds:
         ident = kw["DBClusterIdentifier"].lower()
         if ident in self.clusters:
             self._fail_with("restore_db_cluster_from_snapshot", "DBClusterAlreadyExistsFault", f"{ident} already exists.")
-        cl = self.add_cluster(ident, engine=kw.get("Engine", snap["Engine"]), status="creating")
+        cl = self.add_cluster(ident, engine=kw["Engine"], status="creating",
+                              engine_version=kw.get("EngineVersion") or snap.get("EngineVersion") or "16.4")
+        self._network(cl, kw, dict_subnet=False)
+        if "DeletionProtection" in kw:
+            cl["DeletionProtection"] = kw["DeletionProtection"]
         self._set_tags(cl["DBClusterArn"], kw.get("Tags"))
         return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
 
@@ -359,6 +410,9 @@ class FakeRds:
         cl = self.clusters.get(kw["DBClusterIdentifier"].lower())
         if cl is None:
             self._fail_with("delete_db_cluster", "DBClusterNotFoundFault", f"DBCluster {kw['DBClusterIdentifier']} not found.")
+        if cl["DBClusterMembers"]:
+            self._fail_with("delete_db_cluster", "InvalidDBClusterStateFault",
+                            f"Cluster {cl['DBClusterIdentifier']} still has instances.")
         cl["Status"] = "deleting"
         return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
 

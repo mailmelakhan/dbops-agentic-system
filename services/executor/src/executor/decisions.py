@@ -1,4 +1,4 @@
-"""Approve, reject and withdraw. Rules, check order and audit actions mirror mock_backend/changes.py.
+"""Approve, reject, withdraw and retry cleanup. Rules, check order and audit actions mirror mock_backend/changes.py.
 
 Each function runs inside the caller's transaction (the route commits). Denials are audited in a separate,
 committed transaction so the row survives the error response.
@@ -11,7 +11,8 @@ from dbops_core import crs
 from dbops_core.audit import write_audit
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
-from dbops_core.identity import Caller
+from dbops_core.identity import Caller, Role
+from dbops_core.schema import jobs as jobs_t
 from dbops_core.scope import ScopeUnavailable
 
 from executor import jobs, locks
@@ -161,3 +162,25 @@ def approve(conn: sa.Connection, cr_id: str, caller: Caller, mode: str, override
                 change_request_id=cr_id, detail=f"mode={effective}" + (f"; override: {override}" if override else ""))
     jobs.enqueue(conn, cr_id, "execute", now=now)
     return status
+
+
+def retry_cleanup(conn: sa.Connection, cr_id: str, caller: Caller, now: datetime) -> str:
+    """Spec 7.4: PRIVILEGED only, from failed_cleanup_pending. A cleanup_retry job re-runs only `cleaned_up`; the
+    status stays failed_cleanup_pending until it ends (then the stored test outcome, or stuck again)."""
+    cr = get_locked(conn, cr_id)
+    if caller.role is not Role.PRIVILEGED:
+        deny(conn, cr, caller, now, "change.retry_denied", "forbidden_role", "Only PRIVILEGED users can retry cleanup")
+    require_status(cr, "failed_cleanup_pending")
+    running = conn.execute(sa.select(jobs_t.c.id).where(jobs_t.c.cr_id == cr_id, jobs_t.c.status == "active")
+                           .limit(1)).scalar()
+    if running is not None:
+        raise ApiProblem(409, "invalid_state", f"A cleanup retry is already running for {cr_id}")
+    progress = [dict(p) for p in cr["progress"] or []]
+    for p in progress:
+        if p.get("step") == "cleaned_up":
+            p.update(state="active", at=iso(now))
+    crs.update_cr(conn, cr_id, {"progress": progress}, expect_version=cr["version"])
+    write_audit(conn, ts=now, user=caller.username, action="change.cleanup_retry",
+                database=cr["database"]["identifier"], change_request_id=cr_id)
+    jobs.enqueue(conn, cr_id, "cleanup_retry", now=now)
+    return "failed_cleanup_pending"
