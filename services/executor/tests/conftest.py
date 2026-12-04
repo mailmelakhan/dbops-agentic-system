@@ -90,3 +90,60 @@ class ContractChecker:
 @pytest.fixture(scope="session")
 def contract():
     return ContractChecker()
+
+
+END_STATES = ("succeeded", "failed", "cancelled", "failed_cleanup_pending")
+
+
+@pytest.fixture
+def served_cr(settings, engine, users_file):
+    """GET /change-requests/{id} from agent-api over the executor's database, checked against agent-api.yaml's
+    ChangeRequest: what the executor writes is what agent-api serves (final review F-4)."""
+    import httpx
+    from agent_api.app import create_app as agent_app
+    from agent_api.settings import load_settings as agent_settings
+    from agent_api.store import Store
+
+    class NoRunner:
+        def start(self, *a):
+            raise AssertionError("no runs here")
+
+    class Unreachable(httpx.BaseTransport):
+        def handle_request(self, request):
+            raise httpx.ConnectError("refused", request=request)
+
+    cfg = agent_settings({"DBOPS_USERS_FILE": str(users_file), "DBOPS_SERVICE_TOKEN": TOKEN,
+                          "DATABASE_URL": settings.database_url})
+    client = TestClient(agent_app(cfg, Store(settings.database_url), NoRunner(), mock_transport=Unreachable()),
+                        headers={"X-DBOps-User": "amit", "X-DBOps-Service-Token": TOKEN})
+    doc = yaml.safe_load((CONTRACTS / "agent-api.yaml").read_text())
+    schema = doc["paths"]["/change-requests/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    validator = Draft202012Validator({**schema, "components": doc["components"]})
+
+    def get(cr_id: str) -> dict:
+        r = client.get(f"/change-requests/{cr_id}")
+        assert r.status_code == 200, r.text
+        validator.validate(r.json())
+        return r.json()
+
+    return get
+
+
+@pytest.fixture(autouse=True)
+def _end_states_served_per_contract(request):
+    """Every CR a test leaves in an end state (succeeded, failed, cancelled, failed_cleanup_pending) must be served
+    by agent-api as a valid ChangeRequest. The step tests drive each change type down each path: tags, snapshot and
+    delete-snapshot succeed and fail (test_steps_basic); restore tests succeed, fail and end failed_cleanup_pending
+    (test_restore); resizes succeed, fail, are cancelled and are applied before the cancel (test_resize). Other
+    modules tamper with rows on purpose, so the check is limited to these three."""
+    module = request.module.__name__.rpartition(".")[2]
+    if "engine" not in request.fixturenames or module not in ("test_steps_basic", "test_restore", "test_resize"):
+        yield
+        return
+    engine, get = request.getfixturevalue("engine"), request.getfixturevalue("served_cr")
+    yield
+    from dbops_core import crs
+    with engine.connect() as conn:
+        ended = [c for c in crs.list_crs(conn) if c["status"] in END_STATES]
+    for cr in ended:
+        get(cr["id"])
