@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from botocore.exceptions import ClientError
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
+from dbops_core.validate import SNAPSHOT_PREFIX
 
 from executor.aws import CALL_BOUND_S, classify, readable
 from executor.checks import live_window
@@ -47,8 +48,9 @@ CANCEL_UNFINISHED = ("The cancel didn't finish; the class change may still apply
 
 
 def snapshot_name(cr_id: str, started_at: str) -> str:
-    """`pre-<cr_id lower>-<yyyymmddhhmm>`, stamped from pre_snapshot's committed start."""
-    return f"pre-{cr_id.lower()}-{datetime.fromisoformat(started_at).strftime('%Y%m%d%H%M')}"
+    """`dbops-pre-<cr_id lower>-<yyyymmddhhmm>`, stamped from pre_snapshot's committed start. The dbops- prefix
+    is what the IAM policy allows the executor to create and tag (spec 11)."""
+    return f"{SNAPSHOT_PREFIX}pre-{cr_id.lower()}-{datetime.fromisoformat(started_at).strftime('%Y%m%d%H%M')}"
 
 
 def _ident(cr: dict) -> str:

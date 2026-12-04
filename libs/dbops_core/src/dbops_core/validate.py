@@ -11,6 +11,8 @@ from dbops_core.crs import RISK_TIER
 RDS_ID = re.compile(r"[a-zA-Z][a-zA-Z0-9-]*")
 INSTANCE_CLASS = re.compile(r"db\.[a-z0-9]+\.[a-z0-9]+")
 RESTORE_PREFIX = "restoretest-"
+# Snapshots the executor creates, tags and deletes are named dbops-*: its IAM policy reaches no others (spec 11).
+SNAPSHOT_PREFIX = "dbops-"
 MAX_ID = 63
 MAX_SNAPSHOT_ID = 255
 AUTOMATED_PREFIX = "rds:"
@@ -48,6 +50,28 @@ def restore_identifier(source: str, stamp: str) -> str:
     suffix = f"-{stamp}"
     room = MAX_ID - len(RESTORE_PREFIX) - len(suffix)
     return f"{RESTORE_PREFIX}{source[:room].rstrip('-')}{suffix}"
+
+
+CREATED_BY = ("dbops:created-by", "executor")
+
+
+def restorable_source(name: str, tags: dict[str, str], scope_tag_key: str, scope_tag_value: str) -> bool:
+    """Whether the executor's IAM policy lets it restore from snapshot `name` (spec 11): the snapshot itself carries
+    the scope tag, or it is one of the executor's own (dbops-* and dbops:created-by=executor). IAM sees only the
+    snapshot's tags, never its source database's."""
+    if tags.get(scope_tag_key) == scope_tag_value:
+        return True
+    return name.startswith(SNAPSHOT_PREFIX) and tags.get(CREATED_BY[0]) == CREATED_BY[1]
+
+
+def restore_source_guidance(scope_tag_key: str, scope_tag_value: str) -> str:
+    return (f"Turn on CopyTagsToSnapshot on the database so its snapshots carry {scope_tag_key}={scope_tag_value}, "
+            f"or tag the snapshot {scope_tag_key}={scope_tag_value} in AWS.")
+
+
+def unrestorable_source_message(name: str, scope_tag_key: str, scope_tag_value: str) -> str:
+    return (f"DB Ops can't restore from snapshot {name}: it doesn't carry {scope_tag_key}={scope_tag_value} and "
+            f"wasn't taken by DB Ops. {restore_source_guidance(scope_tag_key, scope_tag_value)}")
 
 
 def _source_snapshot(value, field: str) -> None:
@@ -105,6 +129,8 @@ def _params(cr: dict, scope_tag_key: str) -> None:
     _walk_scope(params, "params", scope_tag_key)
     if "snapshot_identifier" in params:
         _identifier(params["snapshot_identifier"], "params.snapshot_identifier", MAX_SNAPSHOT_ID)
+        if not params["snapshot_identifier"].startswith(SNAPSHOT_PREFIX):
+            raise InvalidRequest("params.snapshot_identifier", f"must start with {SNAPSHOT_PREFIX}")
     if "snapshot_kind" in params and params["snapshot_kind"] not in KINDS:
         raise InvalidRequest("params.snapshot_kind", "must be instance or cluster")
     if "snapshot_kind" in params and params["snapshot_kind"] != cr["database"]["kind"]:

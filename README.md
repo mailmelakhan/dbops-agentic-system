@@ -136,32 +136,40 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    policy is the backstop):
    - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:demo=true`). Tag changes
      can never add or remove the scope tag, `dbops:restore-test` or `dbops:created-by`;
-   - snapshots of in-scope databases, created with `dbops:created-by=executor`; deletes only of snapshots carrying
-     that tag;
+   - snapshots of in-scope databases, named `dbops-*` and created with `dbops:created-by=executor`; deletes only of
+     `dbops-*` snapshots carrying that tag. DB Ops names every snapshot it takes `dbops-<database>-<stamp>` (or
+     `dbops-pre-<cr>-<stamp>` before a resize), and the executor refuses snapshot CRs with any other name;
    - restore tests: new resources named `restoretest-*` and created with `dbops:restore-test=true`; restored only
-     from snapshots carrying the scope tag or `dbops:created-by=executor`; deleted only when they carry
-     `dbops:restore-test=true` and `dbops:created-by=executor` and not the scope tag;
-   - `kms:CreateGrant` (for AWS resources only) and `kms:DescribeKey`, only through RDS, for restoring snapshots
-     encrypted with a customer-managed key.
+     from snapshots carrying the scope tag, or from `dbops-*` snapshots carrying `dbops:created-by=executor`;
+     deleted only when they carry `dbops:restore-test=true` and `dbops:created-by=executor` and not the scope tag;
+   - `kms:CreateGrant` (for AWS resources only) and `kms:DescribeKey`, only through RDS in any region
+     (`kms:ViaService` like `rds.*.amazonaws.com`), for restoring snapshots encrypted with a customer-managed key.
 3. **Tagging rules that follow from it.**
    - An **Aurora member** instance can only be resized or retagged if the member itself **and** its cluster carry
      the scope tag (IAM sees only the instance's own tags). The executor and agent-api both say so when a tag is
      missing.
    - A **restore test** of an existing snapshot needs that snapshot to carry the scope tag. Turn on
-     `CopyTagsToSnapshot` on the database (automated snapshots then carry its tags), or restore from a snapshot the
-     executor took.
-4. **Changing the scope tag or regions in the policy.** The policy hard-codes the default scope tag
-   `dbops:demo=true`. If you set a different `DBOPS_SCOPE_TAG_KEY`/`DBOPS_SCOPE_TAG_VALUE`, replace every
-   `dbops:demo` in the policy (the `aws:ResourceTag/dbops:demo` condition keys and the `aws:TagKeys` lists) and the
-   value `"true"` next to `aws:ResourceTag/dbops:demo`, for example:
+     `CopyTagsToSnapshot` on the database (automated and manual snapshots then carry its tags), or restore from a
+     snapshot DB Ops took. agent-api only proposes such sources (the latest one that qualifies) and refuses a named
+     snapshot that doesn't, and the executor refuses to approve one with `out_of_scope`; both say how to fix it.
+     The spike script (`scripts/spikes/spike_rds.py up`) creates its databases with `CopyTagsToSnapshot` on.
+4. **Changing the scope tag in the policy.** The policy hard-codes the default scope tag `dbops:demo=true`. If you
+   set a different `DBOPS_SCOPE_TAG_KEY`/`DBOPS_SCOPE_TAG_VALUE`:
+   - **Key:** replace every `dbops:demo` (each `aws:ResourceTag/dbops:demo` condition key, and the entry in the
+     `aws:TagKeys` list of `ChangeTagsOnInScopeDatabases`), for example
+     `sed -e 's#dbops:demo#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json`.
+   - **Value:** change the `"true"` to your scope value in exactly the four `StringEquals` scope conditions, in
+     statements `ResizeInScopeInstances`, `ChangeTagsOnInScopeDatabases`, `SnapshotInScopeSources` and
+     `RestoreFromInScopeSnapshots`.
+   - **Do not change** the three `"Null": { "aws:ResourceTag/<scope key>": "true" }` values, in
+     `TagOnCreateExecutorSnapshots`, `TagOnCreateRestoreTestTargets` and `DeleteRestoreTestResources`. There
+     `"true"` means "the tag is absent", not the scope value.
 
-   ```bash
-   sed -e 's#dbops:demo#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json
-   ```
+   > **Warning:** replacing every `"true"` with your value breaks the policy. The `Null` guards would then let
+   > tag-on-create and restore-test deletes reach in-scope databases, or block them altogether, and the
+   > `dbops:restore-test` and `GrantIsForAWSResource` conditions would stop matching.
 
-   then check the three `"aws:ResourceTag/myteam:managed": "true"` values by hand. The KMS statements allow
-   `kms:ViaService` = `rds.us-east-1.amazonaws.com`; add `rds.<region>.amazonaws.com` for every other region in
-   `DBOPS_AWS_REGIONS`.
+   Regions need no edit: the KMS statements match `rds.*.amazonaws.com`.
 5. **Local Postgres data.** If you bind-mount Postgres data to `./pgdata`, that directory is in `.gitignore`.
 6. **Smoke script.** It changes real databases, so it is run by hand, never in CI. It needs a small instance and a
    small Aurora cluster, both tagged with the scope tag (members too). With the stack up:
@@ -208,14 +216,19 @@ executor's own profile to confirm):
 
 - **Tag-on-create can't be tied to "the same request as a create".** No SAR key says a tag call is part of a
   create: `rds:TagsFromRequest` is also true for a plain `AddTagsToResource`. The tag-on-create statements are
-  bounded instead: only `dbops:cr`, `dbops:created-by` and `dbops:restore-test` may be set, `dbops:created-by` must
-  be `executor`, the target must not carry the scope tag, and databases must be named `restoretest-*`. A
-  standalone call could still add `dbops:created-by=executor` to an **out-of-scope** snapshot, which the delete
-  statement would then allow deleting. In-scope snapshots, and all databases outside `restoretest-*`, can't be
-  affected.
+  bounded by name instead:
+  - only `dbops:cr`, `dbops:created-by` and `dbops:restore-test` may be set, and `dbops:created-by` must be
+    `executor`;
+  - the target must not carry the scope tag;
+  - snapshots must be named `dbops-*` and databases `restoretest-*`.
+
+  The statements that create, tag, delete or restore from executor snapshots all reach only `dbops-*` snapshots.
+  **Residual risk:** a standalone call could add `dbops:created-by=executor` to a snapshot that a person named
+  `dbops-*` by hand outside DB Ops. That snapshot could then be deleted or restored. Don't name your own
+  snapshots `dbops-*`.
 - **"A snapshot of an in-scope database" can't be expressed.** IAM sees the snapshot's own tags, not its source
-  database's, so restores are allowed from snapshots carrying the scope tag or `dbops:created-by=executor`
-  (item 3 above).
+  database's, so restores are allowed from snapshots carrying the scope tag, or `dbops-*` snapshots carrying
+  `dbops:created-by=executor` (item 3 above).
 - `DeleteDBCluster` lists `cluster-snapshot` as a required resource (the final snapshot). The executor always
   passes `SkipFinalSnapshot=true`, so no final snapshot is created and the policy doesn't grant one.
 - The restore calls list optional dependent actions (`iam:PassRole`, `rds:AddRoleToDBCluster`,

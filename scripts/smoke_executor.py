@@ -10,7 +10,8 @@ Scenarios (spec 2026-12-03-executor-design.md §12), in order:
   tags        add a tag to --instance, then approve its rollback
   snapshot    snapshot --instance, then approve its delete rollback
   restore     restore-test --instance and --cluster (each from its latest snapshot)
-  resize      resize --instance --to-class with next_window, cancel it; then resize now and roll it back
+  resize      resize --instance --to-class with next_window, cancel it (if the maintenance window opens first
+              and the resize applies, that is reported and rolled back); then resize now and roll it back
 
 Each CR is proposed through an agent-api run (the LLM is asked to call the propose tool), or, with --direct,
 built in-process with agent-api's Proposer (same reads and validation, no LLM) and inserted into Postgres. It is
@@ -135,16 +136,21 @@ class Smoke:
             raise SmokeFailed(f"approve {cr_id} ({mode}): {r.status_code} {r.text}")
         print(f"  approved {cr_id} ({mode}): {r.json()['status']}")
 
-    def cancel(self, cr_id: str) -> None:
+    def cancel(self, cr_id: str) -> bool:
+        """True when the cancel was accepted; False when the CR already left `scheduled` (409 invalid_state)."""
         r = self.executor.post(f"/change-requests/{cr_id}/cancel", json={"reason": "executor smoke test"})
+        if r.status_code == 409 and r.json()["error"]["code"] == "invalid_state":
+            print(f"  cancel of {cr_id} refused: {r.json()['error']['message']}")
+            return False
         if r.status_code != 202:
             raise SmokeFailed(f"cancel {cr_id}: {r.status_code} {r.text}")
         print(f"  cancel requested for {cr_id}")
+        return True
 
     def get(self, cr_id: str) -> dict:
         return self.agent[self.args.approver].get(f"/change-requests/{cr_id}").raise_for_status().json()
 
-    def wait(self, cr_id: str, until: set[str], expect: str) -> dict:
+    def wait(self, cr_id: str, until: set[str], expect: str | set[str]) -> dict:
         deadline, last = time.monotonic() + self.args.timeout_minutes * 60, None
         while time.monotonic() < deadline:
             cr = self.get(cr_id)
@@ -155,7 +161,7 @@ class Smoke:
                 last = shown
             if cr["status"] in until:
                 self.print_audit(cr)
-                if cr["status"] != expect:
+                if cr["status"] not in ({expect} if isinstance(expect, str) else expect):
                     raise SmokeFailed(f"{cr_id} ended {cr['status']}, expected {expect}: {cr['status_reason']}")
                 return cr
             time.sleep(self.args.poll_seconds)
@@ -193,10 +199,15 @@ class Smoke:
     def resize(self) -> None:
         a = self.args
         cr = self.propose("modify_instance_class", a.instance, to_class=a.to_class)
-        self.approve(cr, "next_window", expect=("scheduled",))
-        self.wait(cr, {"scheduled", *ENDED}, "scheduled")
-        self.cancel(cr)
-        self.wait(cr, ENDED, "cancelled")
+        self.approve(cr, "next_window", expect=("scheduled", "executing"))
+        # If the maintenance window opens during the run, the change may start (or apply) before the cancel lands.
+        # That is reported, not failed: the resize then succeeded and is rolled back below.
+        cancelled = self.cancel(cr) if self.get(cr)["status"] == "scheduled" else False
+        done = self.wait(cr, ENDED, {"cancelled", "succeeded"} if cancelled else {"succeeded"})
+        if done["status"] == "succeeded":
+            print(f"  NOTE: the maintenance window opened during the run; {cr} applied instead of being "
+                  f"cancelled ({done['status_reason']}). Rolling it back.")
+            self.run_change(self.rollback(cr))
         cr = self.propose("modify_instance_class", a.instance, to_class=a.to_class)
         self.run_change(cr)
         self.run_change(self.rollback(cr))

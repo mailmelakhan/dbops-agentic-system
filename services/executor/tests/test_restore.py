@@ -48,14 +48,14 @@ def run(engine, fake, settings):
 
 def source_instance(fake):
     fake.add_instance("pg-1", tags={KEY: VAL}, subnet_group="app-subnets", security_groups=["sg-a", "sg-b"])
-    fake.add_snapshot("s1", "pg-1")
+    fake.add_snapshot("s1", "pg-1", tags={KEY: VAL})
 
 
 def source_cluster(fake):
     fake.add_cluster("aurora-1", tags={KEY: VAL}, subnet_group="aurora-subnets", security_groups=["sg-c"],
                      engine_version="16.6")
     fake.add_instance("aurora-1-a", engine="aurora-postgresql", cluster="aurora-1", instance_class="db.r6g.large")
-    fake.add_snapshot("cs1", "aurora-1", kind="cluster")
+    fake.add_snapshot("cs1", "aurora-1", kind="cluster", tags={KEY: VAL})
 
 
 def start(engine, kind="instance") -> str:

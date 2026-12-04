@@ -249,7 +249,10 @@ AWS read failures at approval return `502 aws_unavailable`, and nothing changes.
 - `modify_tags`: for every key in the diff, the current value equals `before` (unrelated tags may differ).
 - `create_snapshot`: the source exists, its status is `available`, and the snapshot identifier does not exist yet.
 - `delete_snapshot`: the snapshot exists, is `available`, and carries `dbops:created-by=executor`.
-- `restore_test`: the source snapshot exists and is `available`; the temporary identifier does not exist.
+- `restore_test`: the source snapshot exists and is `available`; the temporary identifier does not exist. The
+  source must also be one the §11 policy can restore from: it carries the scope tag, or it is named `dbops-*` and
+  carries `dbops:created-by=executor`. Otherwise approve answers `409 out_of_scope`, telling the user to turn on
+  `CopyTagsToSnapshot` or tag the snapshot (fix round 1, Task 13). agent-api's proposal only picks such a source.
 - `modify_instance_class`:
   - the current class equals `from_class`;
   - the status is `available`;
@@ -270,6 +273,10 @@ All resources the executor creates are tagged `dbops:cr=<cr_id>`, `dbops:created
 
 **`create_snapshot`** (`creating → available`)
 - `CreateDBSnapshot`, or `CreateDBClusterSnapshot` when `snapshot_kind=cluster`, using the CR's identifier.
+- **Snapshot names (fix round 1, Task 13).** Every snapshot DB Ops takes is named `dbops-*`: proposals use
+  `dbops-<db>-<yyyymmddhhmm>`, and resize uses `dbops-pre-<cr_id>-<yyyymmddhhmm>`. `validate_cr` refuses a
+  `create_snapshot` or `delete_snapshot` CR whose identifier lacks the prefix, because the §11 policy reaches no
+  other snapshots.
 - Poll until `available`.
 - Failure statuses fail the step. The step also fails after `SNAPSHOT_TIMEOUT_HOURS` (default 12) with "AWS is
   still creating the snapshot; check the console".
@@ -314,7 +321,7 @@ All resources the executor creates are tagged `dbops:cr=<cr_id>`, `dbops:created
 
 **`modify_instance_class`**
 - **`mode=now`** (`pre_snapshot → modifying → available`):
-  - `pre_snapshot`: a snapshot named `pre-<cr_id>-<yyyymmddhhmm>` (my call: adding the stamp avoids collisions if
+  - `pre_snapshot`: a snapshot named `dbops-pre-<cr_id>-<yyyymmddhhmm>` (my call: adding the stamp avoids collisions if
     the CR numbering is ever reset), polled until `available`.
     - For an Aurora member it is a **cluster** snapshot of its cluster. The cluster always carries the scope tag,
       because changes to Aurora members require it (§7.3).
@@ -497,12 +504,12 @@ added to `.gitignore` so it can't be committed by accident (my call).
 | Action(s) | Allowed on |
 |---|---|
 | `ModifyDBInstance`, `AddTagsToResource`, `RemoveTagsFromResource` | db and cluster resources tagged `<scope key>=<scope value>` (`aws:ResourceTag`); tag changes may not touch the scope key (`aws:TagKeys` condition) |
-| `CreateDBSnapshot`, `CreateDBClusterSnapshot` | source tagged with the scope tag; the new snapshot must be created with `dbops:created-by=executor` (`aws:RequestTag`) |
-| `kms:CreateGrant`, `kms:DescribeKey` | any key, only with `kms:ViaService=rds.<region>.amazonaws.com` and (for `CreateGrant`) `kms:GrantIsForAWSResource=true`; needed to restore snapshots encrypted with customer-managed keys |
-| `DeleteDBSnapshot`, `DeleteDBClusterSnapshot` | snapshots tagged `dbops:created-by=executor` |
-| `RestoreDBInstanceFromDBSnapshot`, `RestoreDBClusterFromSnapshot`, `CreateDBInstance` | new resources must carry `dbops:restore-test=true` (`aws:RequestTag`); reading the source snapshot, subnet group, parameter and option groups as the restore requires |
-| `DeleteDBInstance`, `DeleteDBCluster` | resources tagged `dbops:restore-test=true` only |
-| `AddTagsToResource` on create | allowed together with the create calls above, since tag-on-create needs it |
+| `CreateDBSnapshot`, `CreateDBClusterSnapshot` | source tagged with the scope tag; the new snapshot must be named `dbops-*` and created with `dbops:created-by=executor` (`aws:RequestTag`) |
+| `kms:CreateGrant`, `kms:DescribeKey` | any key, only with `kms:ViaService` like `rds.*.amazonaws.com` (`StringLike`, so every region in `DBOPS_AWS_REGIONS` works) and (for `CreateGrant`) `kms:GrantIsForAWSResource=true`; needed to restore snapshots encrypted with customer-managed keys |
+| `DeleteDBSnapshot`, `DeleteDBClusterSnapshot` | snapshots named `dbops-*` and tagged `dbops:created-by=executor` |
+| `RestoreDBInstanceFromDBSnapshot`, `RestoreDBClusterFromSnapshot`, `CreateDBInstance` | new resources named `restoretest-*` must carry `dbops:restore-test=true` (`aws:RequestTag`); the source snapshot must carry the scope tag, or be named `dbops-*` and tagged `dbops:created-by=executor`; the subnet group, parameter and option groups as the restore requires |
+| `DeleteDBInstance`, `DeleteDBCluster` | `restoretest-*` resources tagged `dbops:restore-test=true` and `dbops:created-by=executor`, never the scope tag |
+| `AddTagsToResource` on create | allowed only for the executor's own tag keys, on `dbops-*` snapshots and `restoretest-*` resources not carrying the scope tag. No condition key ties the tag call to the create request, so the bound is by name. The residual risk is a snapshot someone named `dbops-*` by hand (README "Executor IAM notes") |
 
 **Two-layer rule:** the policy is the backstop and the executor's own checks are the first line. A test asserts:
 - the policy has no `*` actions;

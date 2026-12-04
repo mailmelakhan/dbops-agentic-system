@@ -5,7 +5,7 @@ from dbops_core.errors import ApiProblem
 from dbops_core.scope import ScopeResolver
 from dbops_core_testing.fakes_rds import FakeRds
 from executor.aws import RdsView
-from executor.checks import check_drift, check_scope, check_shape, live_window
+from executor.checks import check_drift, check_restore_source, check_scope, check_shape, live_window
 from executor.settings import load_settings
 
 KEY, VAL = "dbops:demo", "true"
@@ -293,3 +293,31 @@ def test_drift_resize_pending_key_missing_fails_closed(fake):
             return inst
 
     assert "pending" in drift_code(resize_cr(), NoPending(lambda region: fake))
+
+
+@pytest.mark.parametrize("name,tags,ok", [
+    ("snap-1", {KEY: VAL}, True),
+    ("dbops-db1-202611201005", {"dbops:created-by": "executor"}, True),
+    ("snap-1", {"dbops:created-by": "executor"}, False),  # not a dbops-* name: the policy can't restore it
+    ("snap-1", {}, False),
+    ("snap-1", {KEY: "false"}, False),
+])
+def test_restore_source_must_be_restorable_by_the_policy(fake, view, cfg, name, tags, ok):
+    """Fix round 1: IAM only restores from snapshots carrying the scope tag or the executor's own dbops-* ones."""
+    fake.add_instance("db1", tags={KEY: VAL})
+    fake.add_snapshot(name, "db1", tags=tags)
+    cr = restore_cr()
+    cr["params"]["source_snapshot"] = name
+    if ok:
+        check_restore_source(cr, view, cfg)
+        return
+    with pytest.raises(ApiProblem) as exc:
+        check_restore_source(cr, view, cfg)
+    assert exc.value.status == 409 and exc.value.code == "out_of_scope"
+    assert exc.value.message.startswith(f"DB Ops can't restore from snapshot {name}")
+    assert "CopyTagsToSnapshot" in exc.value.message and f"{KEY}={VAL}" in exc.value.message
+
+
+def test_restore_source_check_ignores_other_change_types(fake, view, cfg):
+    check_restore_source(tags_cr(), view, cfg)  # no AWS read at all
+    assert fake.calls == []

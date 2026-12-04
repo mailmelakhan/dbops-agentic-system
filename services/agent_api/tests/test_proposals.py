@@ -100,7 +100,7 @@ def test_snapshot_kind(proposer, mock, ident, kind):
     proposer.create_snapshot(SAFE, None, ident)
     p = mock.bodies[0]["params"]
     assert p["snapshot_kind"] == kind
-    assert p["snapshot_identifier"] == f"{ident}-dbops-202611201005"
+    assert p["snapshot_identifier"] == f"dbops-{ident}-202611201005"
     assert mock.bodies[0]["database"]["kind"] == kind
 
 
@@ -152,8 +152,13 @@ def test_resize_same_class_refused(proposer, aws, mock):
     assert mock.bodies == []
 
 
-def snaps(stub, op, key, rows, params):
-    stub.add_response(op, {key: rows}, params)
+SCOPE_TAG = [{"Key": "dbops:demo", "Value": "true"}]
+EXECUTOR_TAG = [{"Key": "dbops:created-by", "Value": "executor"}]
+
+
+def snaps(stub, op, key, rows, params, tag=True):
+    """Snapshot rows; by default each carries the scope tag (a restorable source) unless it sets TagList."""
+    stub.add_response(op, {key: [{"TagList": SCOPE_TAG, **r} if tag else r for r in rows]}, params)
 
 
 def orderable(stub, engine, classes):
@@ -235,7 +240,7 @@ def test_aws_error_becomes_proposal_error(proposer, aws, mock):
         proposer.modify_tags(SAFE, None, "pg-1", {"a": "b"}, [])
     assert str(e.value) == "Couldn't read tags for pg-1 from AWS"
     aws[1].add_response("describe_db_snapshots", {"DBSnapshots": [
-        {"DBSnapshotIdentifier": "s1", "SnapshotCreateTime": NOW, "Status": "available"}]},
+        {"DBSnapshotIdentifier": "s1", "SnapshotCreateTime": NOW, "Status": "available", "TagList": SCOPE_TAG}]},
         {"DBInstanceIdentifier": "pg-1"})
     aws[1].add_client_error("describe_orderable_db_instance_options", "Throttling", "secret detail")
     with pytest.raises(ProposalError) as e:
@@ -249,7 +254,8 @@ def test_bodies_validate(aws, proposer, contract, store):
     stub.add_response("list_tags_for_resource", {"TagList": [{"Key": "env", "Value": "prod"}]},
                       {"ResourceName": f"{ARN}db:pg-1"})
     stub.add_response("describe_db_cluster_snapshots", {"DBClusterSnapshots": [
-        {"DBClusterSnapshotIdentifier": "n", "SnapshotCreateTime": NOW, "Status": "available"}]},
+        {"DBClusterSnapshotIdentifier": "n", "SnapshotCreateTime": NOW, "Status": "available",
+         "TagList": SCOPE_TAG}]},
         {"DBClusterIdentifier": "aur-1"})
     orderable(stub, "aurora-postgresql", ["db.t4g.medium"])
     describe_instance(stub, "aur-1-r", "db.r6g.large", "sun:03:00-sun:03:30")
@@ -343,3 +349,49 @@ def test_restore_test_identifier_truncated(aws, store, mock):
     assert temp.startswith("restoretest-") and temp.endswith("-202611201005")
     d = {x["field"]: x["after"] for x in mock.bodies[0]["diff"]}
     assert d["temporary_instance"] == temp
+
+
+def _snap(ident, day, tags):
+    return {"DBSnapshotIdentifier": ident, "SnapshotCreateTime": datetime(2026, 11, day, tzinfo=UTC),
+            "Status": "available", "TagList": tags}
+
+
+def test_restore_picks_latest_restorable_source(proposer, aws, mock):
+    """Fix round 1: the executor's policy only restores from snapshots carrying the scope tag, or its own dbops-*
+    snapshots, so an untagged newer automated snapshot is skipped."""
+    rows = [_snap("dbops-pg-1-202611010000", 1, EXECUTOR_TAG), _snap("tagged", 5, SCOPE_TAG),
+            _snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("not-ours", 18, EXECUTOR_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    orderable(aws[1], "postgres", ["db.t4g.micro"])
+    proposer.restore_test(PRIV, None, "pg-1")
+    assert mock.bodies[0]["params"]["source_snapshot"] == "tagged"
+
+
+def test_restore_accepts_executor_snapshot(proposer, aws, mock):
+    rows = [_snap("dbops-pg-1-202611010000", 1, EXECUTOR_TAG), _snap("rds:pg-1-2026-11-19-03-00", 19, [])]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    orderable(aws[1], "postgres", ["db.t4g.micro"])
+    proposer.restore_test(PRIV, None, "pg-1")
+    assert mock.bodies[0]["params"]["source_snapshot"] == "dbops-pg-1-202611010000"
+
+
+def test_restore_refuses_when_no_source_is_restorable(proposer, aws, mock):
+    rows = [_snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("not-ours", 18, EXECUTOR_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    with pytest.raises(ProposalError) as e:
+        proposer.restore_test(PRIV, None, "pg-1")
+    msg = str(e.value)
+    assert "pg-1 has no snapshot DB Ops can restore from" in msg
+    assert "CopyTagsToSnapshot" in msg and "dbops:demo=true" in msg
+    assert mock.bodies == []
+
+
+def test_restore_refuses_named_untagged_snapshot(proposer, aws, mock):
+    rows = [_snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("tagged", 5, SCOPE_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    with pytest.raises(ProposalError) as e:
+        proposer.restore_test(PRIV, None, "pg-1", "rds:pg-1-2026-11-19-03-00")
+    msg = str(e.value)
+    assert msg.startswith("DB Ops can't restore from snapshot rds:pg-1-2026-11-19-03-00")
+    assert "CopyTagsToSnapshot" in msg and "dbops:demo=true" in msg
+    assert mock.bodies == []

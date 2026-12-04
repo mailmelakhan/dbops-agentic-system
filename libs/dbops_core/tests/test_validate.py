@@ -25,7 +25,7 @@ def base(change_type="modify_tags"):
         cr["params"] = {"from_class": "db.t3.medium", "to_class": "db.t3.large"}
         cr["diff"] = [{"field": "instance_class", "before": "db.t3.medium", "after": "db.t3.large"}]
     if change_type == "create_snapshot":
-        cr["params"] = {"snapshot_identifier": "snap-ok", "snapshot_kind": "instance"}
+        cr["params"] = {"snapshot_identifier": "dbops-snap-ok", "snapshot_kind": "instance"}
         cr["diff"] = []
     return cr
 
@@ -139,7 +139,7 @@ def test_whitelisted_optional_params_accepted():
     cr["params"]["cluster_identifier"] = "prod-aurora"
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     cr = base("create_snapshot")
-    cr["params"] = {"snapshot_identifier": "snap-ok"}  # rollback-style delete_snapshot has no kind
+    cr["params"] = {"snapshot_identifier": "dbops-snap-ok"}  # rollback-style delete_snapshot has no kind
     cr["change_type"] = "delete_snapshot"
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     cr["params"]["snapshot_kind"] = "cluster"
@@ -241,8 +241,8 @@ def test_database_kind_missing_is_invalid():
 
 
 @pytest.mark.parametrize("change_type,params", [
-    ("create_snapshot", {"snapshot_identifier": "snap-ok", "snapshot_kind": "cluster"}),
-    ("delete_snapshot", {"snapshot_identifier": "snap-ok", "snapshot_kind": "cluster"}),
+    ("create_snapshot", {"snapshot_identifier": "dbops-snap-ok", "snapshot_kind": "cluster"}),
+    ("delete_snapshot", {"snapshot_identifier": "dbops-snap-ok", "snapshot_kind": "cluster"}),
 ])
 def test_snapshot_kind_must_equal_database_kind(change_type, params):
     cr = base("create_snapshot")
@@ -256,5 +256,18 @@ def test_snapshot_kind_must_equal_database_kind(change_type, params):
 def test_delete_snapshot_without_snapshot_kind_is_fine():
     cr = base("create_snapshot")
     cr["change_type"] = "delete_snapshot"
-    cr["params"] = {"snapshot_identifier": "snap-ok"}
+    cr["params"] = {"snapshot_identifier": "dbops-snap-ok"}
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+@pytest.mark.parametrize("change_type", ["create_snapshot", "delete_snapshot"])
+@pytest.mark.parametrize("name", ["snap-ok", "pg-1-dbops-202611201005", "dbops", "pre-cr-0001-202611201005"])
+def test_snapshot_identifier_needs_dbops_prefix(change_type, name):
+    """The executor's IAM policy only creates, tags, deletes and restores-from-own snapshots named dbops-*."""
+    cr = base("create_snapshot")
+    cr["change_type"] = change_type
+    cr["params"] = {"snapshot_identifier": name, "snapshot_kind": "instance"}
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "params.snapshot_identifier"
+    assert "dbops-" in exc.value.message

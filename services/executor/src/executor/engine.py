@@ -29,7 +29,7 @@ from dbops_core.scope import ScopeResolver, ScopeUnavailable
 
 from executor import jobs
 from executor.aws import AwsError, RdsView, classify, readable
-from executor.checks import check_drift, check_scope, check_shape
+from executor.checks import check_drift, check_restore_source, check_scope, check_shape
 from executor.settings import ExecutorSettings
 from executor.steps.registry import NoPlan, plan_for
 
@@ -165,6 +165,7 @@ def _precheck(cr: dict, view: RdsView, factory: Callable[[str], Any], settings: 
     scope = ScopeResolver(factory, settings.aws_regions, settings.scope_tag_key, settings.scope_tag_value, ttl_s=0)
     check_scope(cr, scope.current(), settings)
     check_drift(cr, view)
+    check_restore_source(cr, view, settings)
 
 
 def _transient(exc: BaseException) -> str | None:

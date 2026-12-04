@@ -9,7 +9,15 @@ from botocore.exceptions import BotoCoreError, ClientError
 from dbops_core import crs
 from dbops_core.identity import Caller
 from dbops_core.scope import OutOfScope, ScopedDb, change_scope
-from dbops_core.validate import InvalidRequest, restore_identifier, validate_cr
+from dbops_core.validate import (
+    SNAPSHOT_PREFIX,
+    InvalidRequest,
+    restorable_source,
+    restore_identifier,
+    restore_source_guidance,
+    unrestorable_source_message,
+    validate_cr,
+)
 from dbops_core.window import window_state as _window_state
 
 log = logging.getLogger(__name__)
@@ -127,7 +135,7 @@ class Proposer:
     def create_snapshot(self, caller: Caller, conversation_id: str | None, identifier: str) -> dict:
         self._check_role(caller, "create_snapshot")
         db = self._resolve(identifier)
-        name = f"{db.identifier}-dbops-{self._stamp()}"
+        name = f"{SNAPSHOT_PREFIX}{db.identifier}-{self._stamp()}"  # the executor's policy reaches only dbops-*
         return self._submit(
             caller, conversation_id, "create_snapshot", db,
             summary=f"Snapshot {db.identifier} as {name}",
@@ -172,13 +180,27 @@ class Proposer:
             r for page in rds.get_paginator(op).paginate(**{filt: db.identifier})
             for r in page.get(key, [])])
         rows = [r for r in rows if r.get("Status", "available") == "available"]
+
+        def ok(r: dict) -> bool:  # what the executor's IAM policy can restore from (DescribeDB*Snapshots TagList)
+            tags = {t["Key"]: t["Value"] for t in r.get("TagList") or []}
+            return restorable_source(r[id_key], tags, self._tag_key, self._tag_value)
+
         if snapshot_id:
-            if not any(r[id_key] == snapshot_id for r in rows):
+            row = next((r for r in rows if r[id_key] == snapshot_id), None)
+            if row is None:
                 raise ProposalError(f"{db.identifier} has no available snapshot {snapshot_id}")
+            if not ok(row):
+                raise ProposalError(unrestorable_source_message(snapshot_id, self._tag_key, self._tag_value))
             return snapshot_id
         if not rows:
             raise ProposalError(f"{db.identifier} has no snapshot to restore from")
-        return max(rows, key=lambda r: r["SnapshotCreateTime"])[id_key]
+        usable = [r for r in rows if ok(r)]
+        if not usable:
+            raise ProposalError(
+                f"{db.identifier} has no snapshot DB Ops can restore from: none carries "
+                f"{self._tag_key}={self._tag_value} or was taken by DB Ops. "
+                f"{restore_source_guidance(self._tag_key, self._tag_value)}")
+        return max(usable, key=lambda r: r["SnapshotCreateTime"])[id_key]
 
     def _smallest_class(self, rds: Any, db: ScopedDb) -> str:
         orderable = _aws_read(f"orderable instance classes for {db.identifier}", lambda: {

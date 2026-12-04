@@ -47,7 +47,7 @@ def test_rollback_tags_creates_pending_rollback(store, aws):
 
 
 def test_rollback_snapshot_requires_executor_tag(store, aws):
-    snap = "pg-1-dbops-202611201005"
+    snap = "dbops-pg-1-202611201005"
     cr = add_cr(store.engine, snapshot_fields(), status="succeeded")
     _client, stub = aws
     stub.add_response("describe_db_snapshots", {"DBSnapshots": [
@@ -71,7 +71,7 @@ def test_rollback_snapshot_requires_executor_tag(store, aws):
 
 
 def test_rollback_cluster_snapshot_reads_cluster_snapshot_tags(store, aws):
-    snap = "aur-1-dbops-202611201005"
+    snap = "dbops-aur-1-202611201005"
     cr = add_cr(store.engine, snapshot_fields("cluster", "aur-1"), status="succeeded")
     _client, stub = aws
     stub.add_response("describe_db_cluster_snapshots", {"DBClusterSnapshots": [
@@ -86,7 +86,7 @@ def test_rollback_snapshot_gone_or_aws_error(store, aws):
     cr = add_cr(store.engine, snapshot_fields(), status="succeeded")
     _client, stub = aws
     stub.add_response("describe_db_snapshots", {"DBSnapshots": []},
-                      {"DBSnapshotIdentifier": "pg-1-dbops-202611201005"})
+                      {"DBSnapshotIdentifier": "dbops-pg-1-202611201005"})
     with pytest.raises(ApiProblem) as e:
         roll(store, aws, cr["id"])
     assert e.value.status == 409

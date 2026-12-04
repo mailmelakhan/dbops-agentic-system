@@ -25,7 +25,7 @@ def tags_fields(**over):
 
 
 def snapshot_fields(kind="instance", ident="pg-1", **over):
-    name = f"{ident}-dbops-202611201005"
+    name = f"dbops-{ident}-202611201005"
     fields = tags_fields(change_type="create_snapshot", database=db(ident, kind), summary=f"Snapshot {ident}",
                          params={"snapshot_identifier": name, "snapshot_kind": kind},
                          diff=[{"field": "snapshot", "before": None, "after": name}],

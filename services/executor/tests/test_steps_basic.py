@@ -18,7 +18,7 @@ from cr_helpers import add_cr, db, snapshot_fields, tags_fields
 
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)
 KEY, VAL = "dbops:demo", "true"
-SNAP = "pg-1-dbops-202611201005"
+SNAP = "dbops-pg-1-202611201005"
 
 
 def iso(ts):
@@ -132,7 +132,7 @@ def test_snapshot_instance_and_cluster_kinds(engine, fake, run):
     assert fake.tags[arn] == {"dbops:cr": inst_id, "dbops:created-by": "executor"}
     assert [op for op in ops(fake)] == ["create_db_snapshot"]
 
-    cname = "aur-1-dbops-202611201005"
+    cname = "dbops-aur-1-202611201005"
     cl_id = start(engine, snapshot_fields("cluster", "aur-1"), lock="us-east-1/cluster/aur-1")
     drain(run, n=3)
     fake.advance()
@@ -210,7 +210,7 @@ def test_snapshot_failed_status_fails(engine, fake, run):
     assert cr_row(engine, cr_id)["status"] == "failed"
 
 
-def delete_fields(kind="instance", ident="pg-1", name="old-snap"):
+def delete_fields(kind="instance", ident="pg-1", name="dbops-old-snap"):
     return tags_fields(change_type="delete_snapshot", database=db(ident, kind), summary=f"Delete {name}",
                        params={"snapshot_identifier": name, "snapshot_kind": kind},
                        diff=[{"field": "snapshot", "before": name, "after": None}])
@@ -220,18 +220,18 @@ def delete_fields(kind="instance", ident="pg-1", name="old-snap"):
 def test_delete_snapshot_until_gone(engine, fake, run, kind):
     if kind == "instance":
         fake.add_instance("pg-1", tags={KEY: VAL})
-        fake.snapshots["old-snap"] = {"DBSnapshotIdentifier": "old-snap", "DBInstanceIdentifier": "pg-1",
+        fake.snapshots["dbops-old-snap"] = {"DBSnapshotIdentifier": "dbops-old-snap", "DBInstanceIdentifier": "pg-1",
                                       "Engine": "postgres", "Status": "available", "SnapshotType": "manual",
-                                      "DBSnapshotArn": fake._arn("snapshot", "old-snap")}
-        fake.tags[fake.snapshots["old-snap"]["DBSnapshotArn"]] = {"dbops:created-by": "executor"}
+                                      "DBSnapshotArn": fake._arn("snapshot", "dbops-old-snap")}
+        fake.tags[fake.snapshots["dbops-old-snap"]["DBSnapshotArn"]] = {"dbops:created-by": "executor"}
         lock = "us-east-1/instance/pg-1"
     else:
         fake.add_cluster("aur-1", tags={KEY: VAL})
-        fake.cluster_snapshots["old-snap"] = {
-            "DBClusterSnapshotIdentifier": "old-snap", "DBClusterIdentifier": "aur-1", "Engine": "aurora-postgresql",
+        fake.cluster_snapshots["dbops-old-snap"] = {
+            "DBClusterSnapshotIdentifier": "dbops-old-snap", "DBClusterIdentifier": "aur-1", "Engine": "aurora-postgresql",
             "Status": "available", "SnapshotType": "manual",
-            "DBClusterSnapshotArn": fake._arn("cluster-snapshot", "old-snap")}
-        fake.tags[fake.cluster_snapshots["old-snap"]["DBClusterSnapshotArn"]] = {"dbops:created-by": "executor"}
+            "DBClusterSnapshotArn": fake._arn("cluster-snapshot", "dbops-old-snap")}
+        fake.tags[fake.cluster_snapshots["dbops-old-snap"]["DBClusterSnapshotArn"]] = {"dbops:created-by": "executor"}
         lock = "us-east-1/cluster/aur-1"
     cr_id = start(engine, delete_fields(kind, "pg-1" if kind == "instance" else "aur-1"), lock=lock)
     drain(run, n=4)
@@ -271,8 +271,8 @@ def test_each_aws_write_audited_with_request_id(engine, fake, run):
 
 def _old_snap(fake, snap_tags):
     fake.add_instance("pg-1", tags={KEY: VAL})
-    arn = fake._arn("snapshot", "old-snap")
-    fake.snapshots["old-snap"] = {"DBSnapshotIdentifier": "old-snap", "DBInstanceIdentifier": "pg-1",
+    arn = fake._arn("snapshot", "dbops-old-snap")
+    fake.snapshots["dbops-old-snap"] = {"DBSnapshotIdentifier": "dbops-old-snap", "DBInstanceIdentifier": "pg-1",
                                   "Engine": "postgres", "Status": "available", "SnapshotType": "manual",
                                   "DBSnapshotArn": arn}
     fake.tags[arn] = snap_tags
@@ -290,7 +290,7 @@ def test_delete_snapshot_refuses_untagged_at_execution(engine, fake, run):
     drain(run)
     row = cr_row(engine, cr_id)
     assert row["status"] == "failed"
-    assert row["status_reason"] == "old-snap wasn't created by DB Ops; not deleting it"
+    assert row["status_reason"] == "dbops-old-snap wasn't created by DB Ops; not deleting it"
     assert "delete_db_snapshot" not in ops(fake)
 
 

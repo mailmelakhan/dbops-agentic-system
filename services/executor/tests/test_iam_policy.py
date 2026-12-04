@@ -85,9 +85,8 @@ def test_only_non_rds_actions_are_conditioned_kms():
             continue
         assert len(_list(s["Action"])) == 1 and non_rds[0] in ("kms:CreateGrant", "kms:DescribeKey"), s["Sid"]
         cond = flat(s["Condition"])
-        op, via = cond["kms:ViaService"]
-        assert op == "StringEquals"
-        assert all(v.startswith("rds.") and v.endswith(".amazonaws.com") for v in _list(via))
+        # StringLike rds.*.amazonaws.com: follows DBOPS_AWS_REGIONS without editing the policy
+        assert cond["kms:ViaService"] == ("StringLike", "rds.*.amazonaws.com")
         assert all(r.startswith("arn:aws:kms:") and ":key/" in r for r in resources(s))
         if non_rds[0] == "kms:CreateGrant":
             assert cond["kms:GrantIsForAWSResource"] == ("Bool", "true")
@@ -194,3 +193,24 @@ def test_snapshot_creates_need_scoped_source_and_executor_tag(action):
             sources += 1
             assert cond[f"aws:ResourceTag/{SCOPE_KEY}"] == ("StringEquals", SCOPE_VALUE)
     assert sources == 1
+
+
+SNAPSHOT_SIDS = {"SnapshotTargetsTaggedByExecutor", "TagOnCreateExecutorSnapshots", "DeleteExecutorSnapshots",
+                 "RestoreFromExecutorSnapshots"}
+
+
+def test_executor_snapshot_statements_only_reach_dbops_named_snapshots():
+    """Fix round 1: a standalone AddTagsToResource could mark any manual snapshot created-by=executor and then
+    delete or restore it. Every statement that creates, tags, deletes or restores-from an executor snapshot is
+    limited to snapshots named dbops-* (dbops_core.validate requires the prefix)."""
+    by_sid = {s["Sid"]: s for s in statements()}
+    assert SNAPSHOT_SIDS <= set(by_sid)
+    for sid in SNAPSHOT_SIDS:
+        assert sorted(resources(by_sid[sid])) == ["arn:aws:rds:*:*:cluster-snapshot:dbops-*",
+                                                  "arn:aws:rds:*:*:snapshot:dbops-*"], sid
+    for s in statements():
+        cond = flat(s.get("Condition", {}))
+        if cond.get("aws:ResourceTag/dbops:created-by") or cond.get("aws:RequestTag/dbops:created-by"):
+            for r in resources(s):
+                if ":snapshot:" in r or ":cluster-snapshot:" in r:
+                    assert r.endswith(":dbops-*"), (s["Sid"], r)

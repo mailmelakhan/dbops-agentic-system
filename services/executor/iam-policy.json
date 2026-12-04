@@ -53,7 +53,7 @@
       "Sid": "SnapshotTargetsTaggedByExecutor",
       "Effect": "Allow",
       "Action": ["rds:CreateDBSnapshot", "rds:CreateDBClusterSnapshot"],
-      "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
       "Condition": {
         "StringEquals": { "aws:RequestTag/dbops:created-by": "executor" },
         "ForAllValues:StringEquals": { "aws:TagKeys": ["dbops:cr", "dbops:created-by"] },
@@ -64,7 +64,7 @@
       "Sid": "TagOnCreateExecutorSnapshots",
       "Effect": "Allow",
       "Action": "rds:AddTagsToResource",
-      "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
       "Condition": {
         "StringEquals": { "aws:RequestTag/dbops:created-by": "executor" },
         "ForAllValues:StringEquals": { "aws:TagKeys": ["dbops:cr", "dbops:created-by"] },
@@ -76,7 +76,7 @@
       "Sid": "DeleteExecutorSnapshots",
       "Effect": "Allow",
       "Action": ["rds:DeleteDBSnapshot", "rds:DeleteDBClusterSnapshot"],
-      "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
       "Condition": {
         "StringEquals": { "aws:ResourceTag/dbops:created-by": "executor" }
       }
@@ -152,7 +152,7 @@
       "Sid": "RestoreFromExecutorSnapshots",
       "Effect": "Allow",
       "Action": ["rds:RestoreDBInstanceFromDBSnapshot", "rds:RestoreDBClusterFromSnapshot"],
-      "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/dbops:created-by": "executor",
@@ -179,7 +179,7 @@
       "Action": "kms:CreateGrant",
       "Resource": "arn:aws:kms:*:*:key/*",
       "Condition": {
-        "StringEquals": { "kms:ViaService": ["rds.us-east-1.amazonaws.com"] },
+        "StringLike": { "kms:ViaService": "rds.*.amazonaws.com" },
         "Bool": { "kms:GrantIsForAWSResource": "true" }
       }
     },
@@ -189,7 +189,7 @@
       "Action": "kms:DescribeKey",
       "Resource": "arn:aws:kms:*:*:key/*",
       "Condition": {
-        "StringEquals": { "kms:ViaService": ["rds.us-east-1.amazonaws.com"] }
+        "StringLike": { "kms:ViaService": "rds.*.amazonaws.com" }
       }
     }
   ]

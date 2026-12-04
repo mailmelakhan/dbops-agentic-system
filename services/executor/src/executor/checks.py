@@ -5,7 +5,7 @@ from datetime import datetime
 
 from dbops_core.errors import ApiProblem
 from dbops_core.scope import OutOfScope, ScopedDb, ScopeSet, change_scope
-from dbops_core.validate import InvalidRequest, validate_cr
+from dbops_core.validate import InvalidRequest, restorable_source, unrestorable_source_message, validate_cr
 from dbops_core.window import window_state
 
 from executor.aws import AwsError, RdsView
@@ -149,6 +149,24 @@ _DRIFT = {
 
 def check_drift(cr: dict, view: RdsView) -> None:
     _DRIFT[cr["change_type"]](cr, view)
+
+
+def check_restore_source(cr: dict, view: RdsView, settings: ExecutorSettings) -> None:
+    """409 out_of_scope when IAM wouldn't let the executor restore from the CR's source snapshot (spec 11): it must
+    carry the scope tag, or be one of the executor's own dbops-* snapshots. Refused here rather than failing
+    AccessDenied after approval. Other change types: nothing to check."""
+    if cr["change_type"] != "restore_test":
+        return
+    db, name = cr["database"], cr["params"]["source_snapshot"]
+    with _reading(f"snapshot {name}"):
+        snap = view.snapshot(db["region"], db["kind"], name)
+    if snap is None:
+        raise _drifted(f"source snapshot {name} doesn't exist")
+    with _reading(f"the tags of snapshot {name}"):
+        tags = view.tags(db["region"], _arn(snap))
+    if not restorable_source(name, tags, settings.scope_tag_key, settings.scope_tag_value):
+        raise ApiProblem(409, "out_of_scope",
+                         unrestorable_source_message(name, settings.scope_tag_key, settings.scope_tag_value))
 
 
 def live_window(cr: dict, view: RdsView, now: datetime) -> tuple[bool, str]:

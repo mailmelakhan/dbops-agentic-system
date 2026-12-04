@@ -128,13 +128,14 @@ def up():
             AllocatedStorage=20, StorageType="gp3", MultiAZ=False, PubliclyAccessible=False,
             MasterUsername="spike", MasterUserPassword=pw(), DBSubnetGroupName=SUBNET_GROUP,
             VpcSecurityGroupIds=[sg], BackupRetentionPeriod=1, Tags=SPIKE_TAGS,
+            CopyTagsToSnapshot=True,  # snapshots carry the scope tag, so the executor may restore from them
         )
         log("creating", PG)
     if not get_cluster(AURORA):
         rds.create_db_cluster(
             DBClusterIdentifier=AURORA, Engine="aurora-postgresql", MasterUsername="spike",
             MasterUserPassword=pw(), DBSubnetGroupName=SUBNET_GROUP, VpcSecurityGroupIds=[sg],
-            BackupRetentionPeriod=1, Tags=SPIKE_TAGS,
+            BackupRetentionPeriod=1, Tags=SPIKE_TAGS, CopyTagsToSnapshot=True,
         )
         log("creating", AURORA)
     if not get_instance(AURORA_MEMBER):

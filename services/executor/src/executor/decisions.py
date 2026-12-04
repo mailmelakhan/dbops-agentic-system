@@ -17,7 +17,7 @@ from dbops_core.scope import ScopeUnavailable
 
 from executor import jobs, locks
 from executor.aws import RdsView
-from executor.checks import check_drift, check_scope, check_shape, live_window
+from executor.checks import check_drift, check_restore_source, check_scope, check_shape, live_window
 from executor.settings import ExecutorSettings
 from executor.steps import resize
 
@@ -139,6 +139,7 @@ def approve(conn: sa.Connection, cr_id: str, caller: Caller, mode: str, override
             raise ApiProblem(422, "window_override_reason_required",
                              "Applying now outside the maintenance window needs a written override reason")
     check_drift(cr, view)
+    check_restore_source(cr, view, settings)
 
     database = cr["database"]["identifier"]
     key = locks.lock_key_for(cr, effective, scoped.cluster)

@@ -259,7 +259,7 @@ def test_lock_key_integrity_error_rolls_back_and_names_holder(aws_client, engine
 
 
 def test_restore_test_does_not_lock_source(aws_client, engine, fake, pg1):
-    fake.create_db_snapshot(DBInstanceIdentifier="pg-1", DBSnapshotIdentifier="s1")
+    fake.create_db_snapshot(DBInstanceIdentifier="pg-1", DBSnapshotIdentifier="s1", Tags=[{"Key": KEY, "Value": VAL}])
     fake.advance()
     restore = add_cr(engine, restore_fields())
     tags = add_cr(engine, tags_fields())
@@ -283,3 +283,13 @@ def test_aurora_member_lock_is_cluster_key(aws_client, engine, fake):
     r = _approve(aws_client, two["id"], override_reason="x")
     assert r.status_code == 409 and r.json()["error"]["code"] == "database_busy"
     assert one["id"] in r.json()["error"]["message"]
+
+
+def test_restore_from_untagged_snapshot_refused_out_of_scope(aws_client, engine, fake, pg1):
+    """Fix round 1: an automated snapshot without the scope tag would fail AccessDenied after approval."""
+    fake.add_snapshot("s1", "pg-1")
+    cr = add_cr(engine, restore_fields())
+    r = _approve(aws_client, cr["id"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_scope"
+    assert "CopyTagsToSnapshot" in r.json()["error"]["message"]
+    assert_nothing_written(engine, cr["id"])

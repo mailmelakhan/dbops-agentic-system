@@ -142,7 +142,7 @@ def test_resize_now_snapshot_modify_available_succeeded(engine, fake, run):
     assert states(row) == {"pre_snapshot": "done", "modifying": "done", "available": "done"}
     assert writes(fake) == ["create_db_snapshot", "modify_db_instance"]
     snap = calls(fake, "create_db_snapshot")[0]
-    name = f"pre-{cr_id.lower()}-" + STAMP
+    name = f"dbops-pre-{cr_id.lower()}-" + STAMP
     assert snap["DBSnapshotIdentifier"] == name and snap["DBInstanceIdentifier"] == "pg-1"
     assert {t["Key"]: t["Value"] for t in snap["Tags"]} == {"dbops:cr": cr_id, "dbops:created-by": "executor"}
     assert calls(fake, "modify_db_instance") == [
@@ -170,7 +170,7 @@ def test_resize_snapshot_name_stable_across_a_crash(engine, fake, run, monkeypat
     run(200)  # the lease has expired; a minute later the stamp would differ if it were recomputed
     drive(run, fake)
     assert len(calls(fake, "create_db_snapshot")) == 1
-    assert list(fake.snapshots) == [f"pre-{cr_id.lower()}-202611201005"]
+    assert list(fake.snapshots) == [f"dbops-pre-{cr_id.lower()}-202611201005"]
     assert cr_row(engine, cr_id)["status"] == "succeeded"
 
 
@@ -183,7 +183,7 @@ def test_resize_member_takes_cluster_snapshot(engine, fake, run):
     assert writes(fake) == ["create_db_cluster_snapshot", "modify_db_instance"]
     snap = calls(fake, "create_db_cluster_snapshot")[0]
     assert snap["DBClusterIdentifier"] == "aur"
-    assert snap["DBClusterSnapshotIdentifier"] == f"pre-{cr_id.lower()}-" + STAMP
+    assert snap["DBClusterSnapshotIdentifier"] == f"dbops-pre-{cr_id.lower()}-" + STAMP
 
 
 def test_resize_member_cluster_param_disagreeing_with_aws_fails_before_any_write(engine, fake, run):
@@ -202,7 +202,7 @@ def test_resize_snapshot_failure_fails_nothing_modified(engine, fake, run):
     pg1(fake)
     cr_id = start(engine)
     run(0)  # creates the snapshot
-    fake.snapshots[f"pre-{cr_id.lower()}-202611201005"]["Status"] = "failed"
+    fake.snapshots[f"dbops-pre-{cr_id.lower()}-202611201005"]["Status"] = "failed"
     drive(run, fake, aws=False)
     row = cr_row(engine, cr_id)
     assert row["status"] == "failed" and states(row)["pre_snapshot"] == "failed"
@@ -633,7 +633,7 @@ def test_direct_cancel_during_pre_snapshot_names_kept_snapshot(engine, fake, run
     run(0)
     assert cancel(engine, cr_id) == "cancelled"
     row = cr_row(engine, cr_id)
-    assert f"pre-{cr_id.lower()}-202611201005" in row["status_reason"] and "kept" in row["status_reason"]
+    assert f"dbops-pre-{cr_id.lower()}-202611201005" in row["status_reason"] and "kept" in row["status_reason"]
     assert not {"active", "pending"} & set(states(row).values()), row["progress"]
 
 
@@ -737,7 +737,7 @@ def test_direct_cancel_snapshot_only_begun_may_have_been_kept(engine, fake, run,
         run(0)  # begun committed, the create may or may not have reached AWS
     cancel(engine, cr_id)
     row = cr_row(engine, cr_id)
-    assert f"pre-{cr_id.lower()}-202611201005 may have been kept" in row["status_reason"]
+    assert f"dbops-pre-{cr_id.lower()}-202611201005 may have been kept" in row["status_reason"]
 
 
 def test_end_progress_raising_does_not_wedge_the_end(engine, fake, run, monkeypatch):
