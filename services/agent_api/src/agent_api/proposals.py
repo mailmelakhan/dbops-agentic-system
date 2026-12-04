@@ -6,14 +6,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
-from dbops_core.identity import Caller, Role
-from dbops_core.scope import ScopedDb
+from dbops_core import crs
+from dbops_core.identity import Caller
+from dbops_core.scope import OutOfScope, ScopedDb, change_scope
+from dbops_core.validate import InvalidRequest, restore_identifier, validate_cr
 from dbops_core.window import window_state as _window_state
 
 log = logging.getLogger(__name__)
 _PREFERRED_CLASSES = ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro")
-_TIER = {"modify_tags": "LOW", "create_snapshot": "LOW", "restore_test": "MEDIUM",
-         "modify_instance_class": "HIGH"}
+_TIER = {t: crs.RISK_TIER[t] for t in ("modify_tags", "create_snapshot", "restore_test", "modify_instance_class")}
 NO_WINDOW = {"required": False, "window": None, "inside_now": None, "next_start": None}
 
 
@@ -21,8 +22,7 @@ class ProposalError(Exception):
     """A plain refusal returned to the model."""
 
 
-def required_role(tier: str) -> Role:
-    return Role.SAFE_WRITE if tier == "LOW" else Role.PRIVILEGED
+required_role = crs.required_role
 
 
 def _aws_read(what: str, fn: Callable[[], Any]) -> Any:
@@ -43,12 +43,16 @@ def window_state(window: str, now: datetime) -> tuple[bool, str]:
 
 
 class Proposer:
-    def __init__(self, scope, rds_client_factory: Callable[[str], Any], mock, prices: dict,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(self, scope, rds_client_factory: Callable[[str], Any], engine, prices: dict, *,
+                 regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:demo",
+                 scope_tag_value: str = "true", clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self._scope = scope
         self._factory = rds_client_factory
-        self._mock = mock
+        self._engine = engine
         self._prices = prices
+        self._regions = tuple(regions)
+        self._tag_key = scope_tag_key
+        self._tag_value = scope_tag_value
         self._clock = clock
 
     # ---- shared helpers
@@ -69,7 +73,11 @@ class Proposer:
         db = inst or clus
         if db is None:
             raise ProposalError("unknown database")
-        return db
+        try:
+            return change_scope(scope, db.identifier, db.region, db.kind, self._tag_key, self._tag_value)
+        except OutOfScope as exc:
+            # The same message the executor gives, but chat has no Approve button to press again.
+            raise ProposalError(exc.message.removesuffix("then approve again.") + "then ask again.") from exc
 
     def _stamp(self) -> str:
         return self._clock().astimezone(UTC).strftime("%Y%m%d%H%M")
@@ -77,21 +85,28 @@ class Proposer:
     def _submit(self, caller: Caller, conversation_id: str | None, change_type: str, db: ScopedDb, *,
                 summary: str, params: dict, diff: list[dict], impact: str, rollback: list[str],
                 window: dict | None = None) -> dict:
-        body = {
+        fields = {
             "change_type": change_type,
             "database": {"identifier": db.identifier, "kind": db.kind, "engine": db.engine,
                          "region": db.region},
             "requested_by": caller.username, "summary": summary, "params": params, "diff": diff,
             "impact": impact, "rollback_plan": rollback, "maintenance_window": window or dict(NO_WINDOW),
+            "conversation_id": conversation_id or None,
         }
-        if conversation_id:
-            body["conversation_id"] = conversation_id
-        return self._mock.create_change_request(body)
+        try:
+            validate_cr({**fields, "risk_tier": crs.RISK_TIER[change_type]}, regions=self._regions,
+                        scope_tag_key=self._tag_key)
+        except InvalidRequest as exc:
+            raise ProposalError(f"This change can't be proposed ({exc})") from exc
+        with self._engine.begin() as conn:
+            return crs.insert_pending(conn, fields, now=self._clock())
 
     # ---- tags
     def modify_tags(self, caller: Caller, conversation_id: str | None, identifier: str,
                     add: dict[str, str], remove: list[str]) -> dict:
         self._check_role(caller, "modify_tags")
+        if self._tag_key in add or self._tag_key in remove:
+            raise ProposalError(f"DB Ops can't change the {self._tag_key} tag")
         db = self._resolve(identifier)
         rds = self._factory(db.region)
         tags = _aws_read(f"tags for {db.identifier}",
@@ -129,7 +144,7 @@ class Proposer:
         rds = self._factory(db.region)
         snapshot = self._source_snapshot(rds, db, snapshot_id)
         cls = self._smallest_class(rds, db)
-        temp = f"restoretest-{db.identifier}-{self._stamp()}"
+        temp = restore_identifier(db.identifier, self._stamp())
         diff: list[dict] = []
         if db.kind == "cluster":
             diff.append({"field": "temporary_cluster", "before": None, "after": temp})

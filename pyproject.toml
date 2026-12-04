@@ -34,7 +34,7 @@ members = ["mock_backend", "frontend", "services/agent_api", "libs/dbops_core"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "mock_backend/tests", "frontend/tests", "services/agent_api/tests", "libs/dbops_core/tests"]
-pythonpath = ["libs/dbops_core/tests"]
+pythonpath = ["libs/dbops_core/tests", "services/agent_api/tests"]
 addopts = "--import-mode=importlib"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
