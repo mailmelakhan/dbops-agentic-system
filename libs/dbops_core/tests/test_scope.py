@@ -66,6 +66,7 @@ def test_tagged_cluster_brings_members():
     assert s.get("c1-r").cluster == "c1"
     assert s.get("c1").kind == "cluster"
     assert s.get("c1").members == (("c1-w", True), ("c1-r", False))
+    assert s.get("c1").tagged and not s.get("c1-w").tagged and not s.get("c1-r").tagged
 
 
 def test_tagged_member_alone():
@@ -76,6 +77,15 @@ def test_tagged_member_alone():
     assert [d.identifier for d in s.all()] == ["c2-r"]
     assert s.get("c2-r").cluster == "c2"
     assert not s.contains("c2")
+    assert s.get("c2-r").tagged
+
+
+def test_member_tagged_with_tagged_cluster_is_tagged():
+    e = Env()
+    e.add("us-east-1", [inst("c3-w", TAG, cluster="c3"), inst("c3-r", NOTAG, cluster="c3")],
+          [clus("c3", TAG, [("c3-w", True), ("c3-r", False)])])
+    s = e.resolver().current()
+    assert s.get("c3-w").tagged and not s.get("c3-r").tagged
 
 
 def test_case_insensitive_and_arn():

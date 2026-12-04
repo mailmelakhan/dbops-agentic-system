@@ -17,9 +17,9 @@ PRICES = {"aurora-postgresql": {"us-east-1": {"db.t4g.medium": 0.073}},
 ARN = "arn:aws:rds:us-east-1:123:"
 
 
-def sdb(ident, kind="instance", engine="postgres", cls="db.t3.micro", cluster=None, members=()):
+def sdb(ident, kind="instance", engine="postgres", cls="db.t3.micro", cluster=None, members=(), tagged=True):
     return ScopedDb("us-east-1", ident, kind, engine, cls, "available", cluster, tuple(members),
-                    f"{ARN}{'db' if kind == 'instance' else 'cluster'}:{ident}")
+                    f"{ARN}{'db' if kind == 'instance' else 'cluster'}:{ident}", tagged)
 
 
 SCOPE = ScopeSet([
@@ -270,15 +270,15 @@ def describe_cluster(stub, cluster, members):
         {"DBInstanceIdentifier": m, "IsClusterWriter": w} for m, w in members]}]}, {"DBClusterIdentifier": cluster})
 
 
-# Option C: the writer is tagged but its cluster isn't, so changes are refused with the chat wording.
+# Option A: the writer is tagged but its cluster isn't, so changes are refused with the chat wording.
 def test_member_only_tagged_writer_refused(aws, store, mock):
     scope = ScopeSet([sdb("aur-2-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-2")])
     resolver = type("R", (), {"current": lambda self: scope})()
     proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
     with pytest.raises(ProposalError) as e:
         proposer.modify_instance_class(PRIV, None, "aur-2-w", "db.r6g.xlarge")
-    assert str(e.value) == ("aur-2 must be tagged dbops:demo=true before DB Ops can change its instances. "
-                            "Add the tag in AWS, then ask again.")
+    assert str(e.value) == ("aur-2-w and its cluster aur-2 must both be tagged dbops:demo=true before DB Ops "
+                            "can change this instance. Add the tags in AWS, then ask again.")
     assert mock.bodies == []
 
 
@@ -302,6 +302,17 @@ def test_propose_tags_refuses_scope_tag(proposer, mock):
     assert mock.bodies == []
 
 
+def test_propose_untagged_member_of_tagged_cluster_refused(aws, store, mock):
+    scope = ScopeSet([sdb("aur-4-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-4", tagged=False),
+                      sdb("aur-4", "cluster", "aurora-postgresql", None, members=[("aur-4-w", True)])])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    with pytest.raises(ProposalError) as e:
+        proposer.create_snapshot(SAFE, None, "aur-4-w")
+    assert str(e.value).startswith("aur-4-w and its cluster aur-4 must both be tagged dbops:demo=true")
+    assert mock.bodies == []
+
+
 def test_propose_resize_member_of_untagged_cluster_refused_with_message(aws, store, mock):
     scope = ScopeSet([sdb("aur-3-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-3")])
     resolver = type("R", (), {"current": lambda self: scope})()
@@ -312,8 +323,8 @@ def test_propose_resize_member_of_untagged_cluster_refused_with_message(aws, sto
                  lambda: proposer.restore_test(PRIV, None, "aur-3-w")):
         with pytest.raises(ProposalError) as e:
             call()
-        assert str(e.value).startswith("aur-3 must be tagged dbops:demo=true before DB Ops can change")
-        assert str(e.value).endswith("Add the tag in AWS, then ask again.")
+        assert str(e.value).startswith("aur-3-w and its cluster aur-3 must both be tagged dbops:demo=true")
+        assert str(e.value).endswith("Add the tags in AWS, then ask again.")
     assert mock.bodies == []
 
 

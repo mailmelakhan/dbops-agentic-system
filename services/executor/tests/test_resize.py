@@ -54,7 +54,7 @@ def pg1(fake, window=INSIDE_T0, **kw):
 def member(fake):
     fake.add_cluster("aur", tags={KEY: VAL})
     return fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur", instance_class=FROM,
-                             window=INSIDE_T0)
+                             window=INSIDE_T0, tags={KEY: VAL})
 
 
 def start(engine, mode="now", override=None, ident="pg-1", engine_name="postgres", params=None,

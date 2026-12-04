@@ -127,7 +127,19 @@ def test_scope_member_of_untagged_cluster_out_of_scope_message(fake, cfg):
     with pytest.raises(ApiProblem) as exc:
         check_scope(cr_of("modify_tags", {}, identifier="member1"), scope, cfg)
     assert exc.value.status == 409 and exc.value.code == "out_of_scope"
-    assert exc.value.message.startswith("prod-aurora must be tagged dbops:demo=true")
+    assert exc.value.message == (
+        "member1 and its cluster prod-aurora must both be tagged dbops:demo=true before DB Ops can change "
+        "this instance. Add the tags in AWS, then approve again.")
+
+
+def test_scope_untagged_member_of_tagged_cluster_out_of_scope_message(fake, cfg):
+    fake.add_cluster("prod-aurora", tags={KEY: VAL})
+    fake.add_instance("member1", engine="aurora-postgresql", cluster="prod-aurora")  # member not tagged
+    scope = ScopeResolver(lambda r: fake, [REGION], KEY, VAL).current()
+    with pytest.raises(ApiProblem) as exc:
+        check_scope(cr_of("modify_tags", {}, identifier="member1"), scope, cfg)
+    assert exc.value.status == 409 and exc.value.code == "out_of_scope"
+    assert exc.value.message.startswith("member1 and its cluster prod-aurora must both be tagged")
 
 
 def test_scope_ok_and_unknown(fake, cfg):

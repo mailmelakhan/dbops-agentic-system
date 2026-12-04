@@ -33,7 +33,7 @@ and both services share one record. After part 3, the mock serves only the fleet
 | Data | CRs, audit and reports move to Postgres; agent-api writes pending CRs and chat audit; executor writes every transition after `pending`; "Execution is simulated" banner removed | user (accepted proposal) |
 | Login | Keep header identity + shared service token + `users.yaml` for part 3; real login is its own later part | user (option A) |
 | Execution engine | Own step runner on Postgres (option A, §4) | user |
-| Aurora member in scope, cluster not tagged | **Changes require the cluster to carry the scope tag** (option C). A member tagged on its own stays visible to chat (part 2 read scope), but any change to it, or to its cluster, is refused with a message telling the user to tag the cluster first (§7.3, §9) | user (option C) |
+| Aurora member in scope, member or cluster not tagged | **Changes to a member require the member AND its cluster to carry the scope tag** (options C + A). A member tagged on its own, or reached only through a tagged cluster, stays visible to chat (part 2 read scope), but any change to the member is refused with a message telling the user to tag both (§7.3, §9, §11) | user (options C and A) |
 | Real-AWS checks | Run as throwaway spikes with the `default` profile at the start of the build (§13) | user |
 | Customer-managed KMS keys | A narrow KMS permission, usable only through RDS, so restore tests work on CMK-encrypted sources (§11) | my call: proposed, not explicitly answered |
 
@@ -227,9 +227,10 @@ boto3 is configured with `retries={"mode": "adaptive"}` underneath.
 5. role for the tier (`403 forbidden_role`);
 6. **shape validation** of the CR (§7.6);
 7. the target is still in scope, from a live AWS read (`409 out_of_scope`). **For an Aurora member instance,
-   its cluster must carry the scope tag** (decided by user). The member's own tag is not enough for a change.
-   The message names the cluster and the tag, for example "prod-aurora must be tagged dbops:demo=true before
-   DB Ops can change its instances. Add the tag in AWS, then approve again.";
+   the member and its cluster must both carry the scope tag** (decided by user). Neither tag alone is enough for
+   a change. The message names the instance, the cluster and the tag, for example "prod-aurora-1 and its cluster
+   prod-aurora must both be tagged dbops:demo=true before DB Ops can change this instance. Add the tags in AWS,
+   then approve again.";
 8. the maintenance-window rule, for HIGH changes, using the **live** `PreferredMaintenanceWindow` rather than the
    value stored in the CR (`422 window_override_reason_required`);
 9. drift (`409 drifted`);
@@ -452,10 +453,11 @@ Automatic actions use the user `executor`.
   - `GET /reports/{id}` and `/download` fall through to the mock for ids not found in Postgres.
   - This bridge is removed in part 4, when health-analytics writes its reports to Postgres.
 - **The scope tag is protected:** `propose_modify_tags` refuses changes to the scope tag key (§7.4).
-- **Aurora members need a tagged cluster** (decided by user). Every `propose_*` tool refuses a change to an Aurora
-  member instance whose cluster lacks the scope tag. The refusal tells the user, in chat, to tag the cluster
-  first, naming the cluster and the tag, with the same wording as the executor (§7.3). Reads are unchanged: a
-  member tagged on its own is still visible to chat.
+- **Aurora members need their own tag and a tagged cluster** (decided by user). Every `propose_*` tool refuses a
+  change to an Aurora member instance unless the member and its cluster both carry the scope tag. The refusal
+  tells the user, in chat, to tag both, naming the instance, the cluster and the tag, with the executor's
+  wording except that it ends "then ask again." (§7.3). Reads are unchanged: a member tagged on its own, or
+  reached through a tagged cluster, is still visible to chat.
 
 ## 10. Configuration and deployment
 
@@ -507,12 +509,12 @@ added to `.gitignore` so it can't be committed by accident (my call).
 - every write action has a tag condition;
 - apart from the two conditioned KMS actions, no IAM, EC2, KMS or other non-RDS actions appear.
 
-**Aurora member instances.** IAM tag conditions see the instance's own tags, not its cluster's. A member of a
-tagged cluster may carry no tag itself, so an `aws:ResourceTag` condition alone would deny `ModifyDBInstance` and
-tag changes on it. During spike 2 (§13), check whether any RDS condition key can express "the parent cluster
-carries the scope tag". If none can, bring the choice back to the user rather than loosening the condition
-silently. The likely options are requiring members to carry the tag too, or relying on the executor's check
-alone for member writes.
+**Aurora member instances.** IAM tag conditions see the instance's own tags, not its cluster's, and no RDS
+condition key expresses "the parent cluster carries the scope tag" for an instance action (spike 2, §13 item 5).
+**Decision (user, option A, 2026-12-04):** a change to an Aurora member requires the member itself AND its
+cluster to carry the scope tag. The policy therefore conditions member writes (`ModifyDBInstance`, tag changes on
+the instance) on the member's own `aws:ResourceTag`, and the executor's scope check (§7.3 step 7) enforces the
+cluster tag, since IAM cannot. The loosening the condition would otherwise need is not made.
 
 The exact resource ARNs and condition keys must be checked against the AWS Service Authorization Reference for
 RDS during the build. Some create actions need permissions on several resource types (snapshot, subnet group, …),
@@ -610,14 +612,14 @@ improvised fallback.
    not treated as a failure category (it relates to point-in-time recovery; not confirmed on the cited page), and
    `failover` is Multi-AZ/Aurora failover.
    Task 12 treats a `failure`-category event as a failed restore and everything else as informational.
-5. **Parent-cluster tag condition: none exists for member instances (2026-12-03). Needs the user's decision before
-   Task 13.** The Service Authorization Reference for Amazon RDS lists, for `ModifyDBInstance`, resource type `db`
+5. **Parent-cluster tag condition: none exists for member instances (2026-12-03). Decided by the user: option A
+   (2026-12-04, §11).** The Service Authorization Reference for Amazon RDS lists, for `ModifyDBInstance`, resource type `db`
    only, with keys `aws:ResourceTag/${TagKey}`, `rds:db-tag/${TagKey}` and instance attributes (`rds:DatabaseClass`,
    `rds:DatabaseEngine`, ...). The `rds:cluster-tag/${TagKey}` key exists but is attached to the `cluster` resource
    type (e.g. `AddTagsToResource`/`RemoveTagsFromResource` on a cluster ARN), not to `ModifyDBInstance` on a member.
    Nothing in the reference expresses "the parent cluster carries tag X" for an instance action (read from the
-   documentation; not tested against a restricted principal). The §11 choice stands: require Aurora members to carry
-   the scope tag too, or rely on the executor's own check alone for member writes.
+   documentation; not tested against a restricted principal). Decision: Aurora members must carry the scope tag
+   too, alongside their cluster (§11).
 
 ## 14. Left to the builder
 

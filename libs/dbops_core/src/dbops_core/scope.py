@@ -26,6 +26,7 @@ class ScopedDb:
     cluster: str | None
     members: tuple[tuple[str, bool], ...]
     arn: str
+    tagged: bool = True  # the resource itself carries the scope tag (members of a tagged cluster may not)
 
 
 class ScopeSet:
@@ -100,18 +101,18 @@ class ScopeResolver:
         by_id = {i["DBInstanceIdentifier"].lower(): i for i in instances}
         chosen: dict[tuple[str, str], ScopedDb] = {}
 
-        def add_instance(i: dict) -> None:
+        def add_instance(i: dict, tagged: bool) -> None:
             ident = i["DBInstanceIdentifier"].lower()
             cluster = i.get("DBClusterIdentifier")
             chosen[("instance", ident)] = ScopedDb(
                 region=region, identifier=ident, kind="instance", engine=i.get("Engine", ""),
                 instance_class=i.get("DBInstanceClass"), status=i.get("DBInstanceStatus", ""),
                 cluster=cluster.lower() if cluster else None, members=(),
-                arn=i.get("DBInstanceArn", ""))
+                arn=i.get("DBInstanceArn", ""), tagged=tagged)
 
         for i in instances:
             if self._tagged(i):
-                add_instance(i)
+                add_instance(i, True)
         for c in clusters:
             if not self._tagged(c):
                 continue
@@ -121,10 +122,10 @@ class ScopeResolver:
             chosen[("cluster", ident)] = ScopedDb(
                 region=region, identifier=ident, kind="cluster", engine=c.get("Engine", ""),
                 instance_class=None, status=c.get("Status", ""), cluster=None, members=members,
-                arn=c.get("DBClusterArn", ""))
+                arn=c.get("DBClusterArn", ""), tagged=True)
             for member_id, _ in members:
                 if member_id in by_id and ("instance", member_id) not in chosen:
-                    add_instance(by_id[member_id])
+                    add_instance(by_id[member_id], False)
         return list(chosen.values())
 
 
@@ -134,18 +135,19 @@ class OutOfScope(Exception):
         self.message = message
 
 
-def untagged_cluster_message(cluster: str, key: str, value: str) -> str:
-    return (f"{cluster} must be tagged {key}={value} before DB Ops can change its instances. "
-            "Add the tag in AWS, then approve again.")
+def untagged_member_message(instance: str, cluster: str, key: str, value: str) -> str:
+    return (f"{instance} and its cluster {cluster} must both be tagged {key}={value} before DB Ops can "
+            "change this instance. Add the tags in AWS, then approve again.")
 
 
 def change_scope(scope: ScopeSet, identifier: str, region: str, kind: str, key: str, value: str) -> ScopedDb:
     """The in-scope database a change may touch, else OutOfScope.
 
-    An instance that belongs to a cluster is only changeable when the cluster itself is in scope."""
+    An Aurora member instance is only changeable when it and its cluster both carry the scope tag."""
     db = scope.get(identifier, region, kind)  # type: ignore[arg-type]
     if db is None:
         raise OutOfScope(f"{identifier} is not in scope")
-    if db.kind == "instance" and db.cluster and not scope.contains(db.cluster, db.region, "cluster"):
-        raise OutOfScope(untagged_cluster_message(db.cluster, key, value))
+    if db.kind == "instance" and db.cluster and not (
+            db.tagged and scope.contains(db.cluster, db.region, "cluster")):
+        raise OutOfScope(untagged_member_message(db.identifier, db.cluster, key, value))
     return db

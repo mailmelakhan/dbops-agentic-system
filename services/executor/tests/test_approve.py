@@ -143,7 +143,18 @@ def test_approve_member_of_untagged_cluster_out_of_scope(aws_client, engine, fak
     cr = add_cr(engine, tags_fields(database=db("aur-1")))
     r = _approve(aws_client, cr["id"])
     assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_scope"
-    assert r.json()["error"]["message"].startswith("aur must be tagged dbops:demo=true")
+    assert r.json()["error"]["message"] == (
+        "aur-1 and its cluster aur must both be tagged dbops:demo=true before DB Ops can change this "
+        "instance. Add the tags in AWS, then approve again.")
+
+
+def test_approve_untagged_member_of_tagged_cluster_out_of_scope(aws_client, engine, fake):
+    fake.add_cluster("aur", tags={KEY: VAL})
+    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur")
+    cr = add_cr(engine, tags_fields(database=db("aur-1")))
+    r = _approve(aws_client, cr["id"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_scope"
+    assert r.json()["error"]["message"].startswith("aur-1 and its cluster aur must both be tagged")
 
 
 @pytest.mark.parametrize("op", ["describe_db_clusters", "list_tags_for_resource"])
@@ -262,8 +273,8 @@ def test_restore_test_does_not_lock_source(aws_client, engine, fake, pg1):
 
 def test_aurora_member_lock_is_cluster_key(aws_client, engine, fake):
     fake.add_cluster("aur", tags={KEY: VAL})
-    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur")
-    fake.add_instance("aur-2", engine="aurora-postgresql", cluster="aur")
+    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur", tags={KEY: VAL})
+    fake.add_instance("aur-2", engine="aurora-postgresql", cluster="aur", tags={KEY: VAL})
     one = add_cr(engine, resize("aur-1"))  # no params.cluster_identifier: the live cluster decides
     two = add_cr(engine, resize("aur-2", params={"from_class": "db.t4g.micro", "to_class": "db.t4g.small",
                                                  "cluster_identifier": "aur"}))
