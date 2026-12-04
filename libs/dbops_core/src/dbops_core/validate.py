@@ -3,6 +3,7 @@
 Every malformed shape raises InvalidRequest naming the offending field; params keys are whitelisted per type.
 """
 
+import json
 import re
 
 from dbops_core.crs import RISK_TIER
@@ -147,11 +148,24 @@ def _diff(cr: dict, scope_tag_key: str) -> None:
                     raise InvalidRequest(f"diff[{i}].{side}", "tag value must be at most 256 characters")
 
 
+def _tags_diff_matches_params(cr: dict) -> None:
+    """The approver approves the diff but the executor applies params, so they must say the same thing."""
+    before, after = cr["params"]["before"], cr["params"]["after"]
+    expected = [{"field": f"tag:{k}", "before": before.get(k), "after": after.get(k)}
+                for k in set(before) | set(after) if before.get(k) != after.get(k)]
+
+    def order(entries: list) -> list:
+        return sorted(entries, key=lambda e: json.dumps(e, sort_keys=True, default=str))
+
+    if order(cr["diff"]) != order(expected):
+        raise InvalidRequest("diff", "doesn't match the tag change in params (before/after)")
+
+
 def validate_cr(cr: dict, *, regions: tuple[str, ...], scope_tag_key: str) -> None:
     if not isinstance(cr, dict):
         raise InvalidRequest("change_request", "must be an object")
     change_type = cr.get("change_type")
-    if change_type not in RISK_TIER:
+    if not isinstance(change_type, str) or change_type not in RISK_TIER:
         raise InvalidRequest("change_type", f"unknown change type {change_type!r}")
     if cr.get("risk_tier") != RISK_TIER[change_type]:
         raise InvalidRequest("risk_tier", f"{change_type} is {RISK_TIER[change_type]}, not {cr.get('risk_tier')!r}")
@@ -163,3 +177,5 @@ def validate_cr(cr: dict, *, regions: tuple[str, ...], scope_tag_key: str) -> No
         raise InvalidRequest("database.region", f"region {database.get('region')!r} is not allowed")
     _params(cr, scope_tag_key)
     _diff(cr, scope_tag_key)
+    if change_type == "modify_tags":
+        _tags_diff_matches_params(cr)

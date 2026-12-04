@@ -1,0 +1,161 @@
+"""Checks before acting (spec 7.3): shape, scope, drift and the live maintenance window."""
+
+from contextlib import contextmanager
+from datetime import datetime
+
+from dbops_core.errors import ApiProblem
+from dbops_core.scope import OutOfScope, ScopeSet, change_scope
+from dbops_core.validate import InvalidRequest, validate_cr
+from dbops_core.window import window_state
+
+from executor.aws import AwsError, RdsView
+from executor.settings import ExecutorSettings
+
+CREATED_BY = ("dbops:created-by", "executor")
+
+
+@contextmanager
+def _reading(what: str):
+    try:
+        yield
+    except AwsError as exc:
+        raise ApiProblem(502, "aws_unavailable", f"Couldn't read {what} from AWS; nothing was changed") from exc
+
+
+def _drifted(message: str) -> ApiProblem:
+    return ApiProblem(409, "drifted", message)
+
+
+def check_shape(cr: dict, settings: ExecutorSettings) -> None:
+    try:
+        validate_cr(cr, regions=settings.aws_regions, scope_tag_key=settings.scope_tag_key)
+    except InvalidRequest as exc:
+        raise ApiProblem(409, "invalid_request", f"{exc.field}: {exc.message}") from exc
+
+
+def check_scope(cr: dict, scope: ScopeSet, settings: ExecutorSettings) -> None:
+    db = cr["database"]
+    try:
+        change_scope(scope, db["identifier"], db["region"], db.get("kind", "instance"),
+                     settings.scope_tag_key, settings.scope_tag_value)
+    except OutOfScope as exc:
+        raise ApiProblem(409, "out_of_scope", exc.message) from exc
+
+
+def _status(item: dict) -> str:
+    return item.get("DBInstanceStatus") or item.get("Status") or ""
+
+
+def _arn(item: dict) -> str:
+    return next((item[k] for k in ("DBInstanceArn", "DBClusterArn", "DBSnapshotArn", "DBClusterSnapshotArn")
+                 if k in item), "")
+
+
+def _source(cr: dict, view: RdsView, kind: str) -> dict:
+    db = cr["database"]
+    with _reading(f"{db['identifier']}"):
+        read = view.cluster if kind == "cluster" else view.instance
+        item = read(db["region"], db["identifier"])
+    if item is None:
+        raise _drifted(f"{db['identifier']} no longer exists")
+    return item
+
+
+def _exists(view: RdsView, region: str, kind: str, identifier: str) -> bool:
+    read = view.cluster if kind == "cluster" else view.instance
+    return read(region, identifier) is not None
+
+
+def _drift_tags(cr: dict, view: RdsView) -> None:
+    db = cr["database"]
+    item = _source(cr, view, db.get("kind", "instance"))
+    with _reading(f"the tags of {db['identifier']}"):
+        current = view.tags(db["region"], _arn(item))
+    for entry in cr["diff"]:
+        key = entry["field"].removeprefix("tag:")
+        if current.get(key) != entry.get("before"):
+            raise _drifted(f"tag {key} is now {current.get(key)!r}, not {entry.get('before')!r}")
+
+
+def _drift_create_snapshot(cr: dict, view: RdsView) -> None:
+    db, params = cr["database"], cr["params"]
+    kind = params["snapshot_kind"]
+    item = _source(cr, view, kind)
+    if _status(item) != "available":
+        raise _drifted(f"{db['identifier']} status is {_status(item)!r}, not 'available'")
+    with _reading(f"snapshot {params['snapshot_identifier']}"):
+        taken = view.snapshot(db["region"], kind, params["snapshot_identifier"])
+    if taken is not None:
+        raise _drifted(f"snapshot {params['snapshot_identifier']} already exists")
+
+
+def _drift_delete_snapshot(cr: dict, view: RdsView) -> None:
+    db, params = cr["database"], cr["params"]
+    kind = params.get("snapshot_kind") or db.get("kind", "instance")
+    name = params["snapshot_identifier"]
+    with _reading(f"snapshot {name}"):
+        snap = view.snapshot(db["region"], kind, name)
+    if snap is None:
+        raise _drifted(f"snapshot {name} no longer exists")
+    if _status(snap) != "available":
+        raise _drifted(f"snapshot {name} status is {_status(snap)!r}, not 'available'")
+    with _reading(f"the tags of snapshot {name}"):
+        tags = view.tags(db["region"], _arn(snap))
+    if tags.get(CREATED_BY[0]) != CREATED_BY[1]:
+        raise _drifted(f"snapshot {name} doesn't carry {CREATED_BY[0]}={CREATED_BY[1]}")
+
+
+def _drift_restore_test(cr: dict, view: RdsView) -> None:
+    db, params = cr["database"], cr["params"]
+    kind = db.get("kind", "instance")
+    name = params["source_snapshot"]
+    with _reading(f"snapshot {name}"):
+        snap = view.snapshot(db["region"], kind, name)
+    if snap is None:
+        raise _drifted(f"source snapshot {name} doesn't exist")
+    if _status(snap) != "available":
+        raise _drifted(f"source snapshot {name} status is {_status(snap)!r}, not 'available'")
+    temp = params["temporary_identifier"]
+    with _reading(f"{temp}"):
+        taken = _exists(view, db["region"], kind, temp)
+    if taken:
+        raise _drifted(f"{temp} already exists")
+
+
+def _drift_resize(cr: dict, view: RdsView) -> None:
+    db, params = cr["database"], cr["params"]
+    inst = _source(cr, view, "instance")
+    if inst.get("DBInstanceClass") != params["from_class"]:
+        raise _drifted(f"instance class is now {inst.get('DBInstanceClass')!r}, not {params['from_class']!r}")
+    if _status(inst) != "available":
+        raise _drifted(f"status is {_status(inst)!r}, not 'available'")
+    if inst.get("PendingModifiedValues"):
+        raise _drifted(f"there are pending modifications: {inst['PendingModifiedValues']}")
+    with _reading(f"the orderable classes for {db['identifier']}"):
+        ok = view.orderable(db["region"], inst.get("Engine", ""), inst.get("EngineVersion"), params["to_class"])
+    if not ok:
+        raise _drifted(f"{params['to_class']} isn't available for this engine and version in {db['region']}")
+
+
+_DRIFT = {
+    "modify_tags": _drift_tags,
+    "create_snapshot": _drift_create_snapshot,
+    "delete_snapshot": _drift_delete_snapshot,
+    "restore_test": _drift_restore_test,
+    "modify_instance_class": _drift_resize,
+}
+
+
+def check_drift(cr: dict, view: RdsView) -> None:
+    _DRIFT[cr["change_type"]](cr, view)
+
+
+def live_window(cr: dict, view: RdsView, now: datetime) -> tuple[bool, str]:
+    """(inside, next_start) from the database's current PreferredMaintenanceWindow, not the CR's stored copy."""
+    item = _source(cr, view, cr["database"].get("kind", "instance"))
+    window = item.get("PreferredMaintenanceWindow")
+    try:
+        return window_state(window or "", now)
+    except ValueError as exc:
+        raise ApiProblem(502, "aws_unavailable",
+                         "Couldn't read the maintenance window from AWS; nothing was changed") from exc

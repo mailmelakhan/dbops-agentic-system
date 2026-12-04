@@ -181,3 +181,42 @@ def test_non_dict_cr_and_missing_change_type():
     _fail({}, "change_type")
     with pytest.raises(InvalidRequest):
         validate_cr("x", regions=REGIONS, scope_tag_key=KEY)
+
+
+def _tags_cr(before, after, diff):
+    cr = base("modify_tags")
+    cr["params"] = {"before": before, "after": after}
+    cr["diff"] = diff
+    return cr
+
+
+@pytest.mark.parametrize("diff", [
+    [],  # missing
+    [{"field": "tag:owner", "before": "a", "after": "b"}, {"field": "tag:env", "before": None, "after": "x"}],  # extra
+    [{"field": "tag:owner", "before": "a", "after": "c"}],  # different value
+    [{"field": "tag:owner", "before": "z", "after": "b"}],  # different before
+    [{"field": "tag:other", "before": "a", "after": "b"}],  # different key
+    [{"field": "tag:owner", "before": "a", "after": "b"}, {"field": "tag:owner", "before": "a", "after": "b"}],
+])
+def test_modify_tags_diff_must_match_params(diff):
+    cr = _tags_cr({"owner": "a", "dbops:demo": "true"}, {"owner": "b", "dbops:demo": "true"}, diff)
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "diff"
+
+
+def test_modify_tags_diff_matches_params_any_order_added_and_removed():
+    cr = _tags_cr({"a": "1", "gone": "x", "same": "s"}, {"a": "2", "new": "n", "same": "s"}, [
+        {"field": "tag:new", "before": None, "after": "n"},
+        {"field": "tag:gone", "before": "x", "after": None},
+        {"field": "tag:a", "before": "1", "after": "2"}])
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+@pytest.mark.parametrize("bad", [[], {}, 5, None])
+def test_non_str_change_type_is_invalid_request(bad):
+    cr = base("modify_tags")
+    cr["change_type"] = bad
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "change_type"
