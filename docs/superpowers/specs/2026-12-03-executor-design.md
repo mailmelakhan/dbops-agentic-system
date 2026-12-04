@@ -571,8 +571,21 @@ improvised fallback.
    `ForAllValues:StringNotEquals aws:TagKeys`; restore allowed only with `aws:RequestTag/dbops:restore-test=true`;
    snapshot create allowed on a tagged source and only for a target with `aws:RequestTag/dbops:created-by=executor`;
    snapshot delete only with `aws:ResourceTag/dbops:created-by=executor`. The simulator does not model real RDS
-   authorization (e.g. which resource types a call checks, or tag-on-create via `AddTagsToResource`), so this is
-   necessary, not sufficient. Task 13 should still re-check with a real restricted principal when possible.
+   authorization, so this is necessary, not sufficient. Re-check with a real restricted principal when possible.
+   **The draft in `spike_rds.py` is illustrative, not a policy to copy.** The 16 cases did not exercise the
+   following gaps; they are requirements for Task 13's real policy (all untested):
+   - `AddTagsToResource` on `db`/`cluster` is allowed in the draft's `RestoreCreate` statement with only
+     `aws:RequestTag/dbops:restore-test=true` and no `aws:ResourceTag` condition. A principal could then add
+     `dbops:restore-test=true` to an in-scope (`dbops:demo`) instance, making it deletable under the delete
+     statement, and the same call could carry `dbops:demo` in `aws:TagKeys`, bypassing the scope-tag guard. No case
+     combined `aws:RequestTag` with `aws:TagKeys` on `AddTagsToResource`. Requirement: tag-on-create is allowed only
+     in the same request as the create (e.g. a condition on `rds:TagsFromRequest`, or the create action carrying the
+     tags without a standalone `AddTagsToResource` grant on existing resources), the scope tag key is never settable
+     by it, and a test asserts both.
+   - `RestoreReadSources` is unconditioned on `snapshot:*`, `cluster-snapshot:*`, `subgrp:*` and `secgrp:*`, so any
+     snapshot in the account could be restored. Requirement: limit restore sources to snapshots of in-scope
+     databases or snapshots tagged `dbops:created-by=executor` (`aws:ResourceTag` or `rds:snapshot-tag`/
+     `rds:cluster-snapshot-tag` on the snapshot resource types), or record why that cannot be expressed.
 3. **Aurora restore: works with the planned parameters (2026-12-03).** `RestoreDBInstanceFromDBSnapshot` with the
    source's subnet group and security groups, `PubliclyAccessible=false` and tags went `available`.
    `RestoreDBClusterFromSnapshot(Engine=aurora-postgresql, DBSubnetGroupName, VpcSecurityGroupIds, Tags)` then
@@ -589,11 +602,14 @@ improvised fallback.
    `restoration` ("Restored from snapshot ..."), `availability` ("DB instance restarted"), `backup`; the Aurora member
    shows `creation` ("DB instance created") and `availability`; the Aurora cluster shows `creation` ("DB cluster
    created from snapshot ..."). Some events have an empty category list (the `max_wal_senders` adjustment) and
-   `notification` appeared ("Cluster topology is updated"). No `failure`, `recovery` or `low storage` event appeared, as
-   expected: failures could not be provoked cheaply, so `failure`/`recovery` as the failure set is not verified here;
-   it comes from the AWS event category list. Judge success by the status becoming `available`, and treat
-   `failure`/`failover`-free event history as supporting evidence only; do not require a `creation`/`restoration` event
-   (restored instances show `restoration`, not `creation`).
+   `notification` appeared ("Cluster topology is updated"). Do not require a particular success event: a restored
+   instance shows `restoration`, not `creation`, and judge success by the status becoming `available`.
+   **Failure set (unverified: no failure was provoked, so none appeared):** `failure`. The RDS event categories page
+   (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Events.Messages.html) defines a `failure` category
+   for both DB instance and DB cluster sources (e.g. RDS-EVENT-0354/0355, cluster cannot be created). `recovery` is
+   not treated as a failure category (it relates to point-in-time recovery; not confirmed on the cited page), and
+   `failover` is Multi-AZ/Aurora failover.
+   Task 12 treats a `failure`-category event as a failed restore and everything else as informational.
 5. **Parent-cluster tag condition: none exists for member instances (2026-12-03). Needs the user's decision before
    Task 13.** The Service Authorization Reference for Amazon RDS lists, for `ModifyDBInstance`, resource type `db`
    only, with keys `aws:ResourceTag/${TagKey}`, `rds:db-tag/${TagKey}` and instance attributes (`rds:DatabaseClass`,
