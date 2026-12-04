@@ -50,29 +50,33 @@ def _adopt_or_collide(ctx: StepContext, kind: str, identifier: str) -> Failed | 
     return None
 
 
+def take_snapshot(ctx: StepContext, kind: str, source: str, ident: str) -> Failed | None:
+    """Create snapshot `ident` of `source` (an instance, or a cluster for kind="cluster"), idempotently: adopt one
+    already tagged dbops:cr=<this CR>, name_collision for anything else."""
+    if ctx.view.snapshot(ctx.cr["database"]["region"], kind, ident) is not None:
+        return _adopt_or_collide(ctx, kind, ident)
+    tags = [{"Key": "dbops:cr", "Value": ctx.cr["id"]}, {"Key": "dbops:created-by", "Value": "executor"}]
+    try:
+        if kind == "cluster":
+            op, resp = "CreateDBClusterSnapshot", ctx.rds.create_db_cluster_snapshot(
+                DBClusterIdentifier=source, DBClusterSnapshotIdentifier=ident, Tags=tags)
+        else:
+            op, resp = "CreateDBSnapshot", ctx.rds.create_db_snapshot(
+                DBInstanceIdentifier=source, DBSnapshotIdentifier=ident, Tags=tags)
+    except ClientError as exc:
+        if _code(exc) in ALREADY_EXISTS:
+            return _adopt_or_collide(ctx, kind, ident)
+        raise
+    ctx.audit_write(op, ident, request_id(resp))
+    return None
+
+
 class CreateSnapshot:
     name = "creating"
     writes = True
 
     def begin(self, ctx: StepContext):
-        kind, ident = _kind(ctx), ctx.cr["params"]["snapshot_identifier"]
-        if ctx.view.snapshot(ctx.cr["database"]["region"], kind, ident) is not None:
-            return _adopt_or_collide(ctx, kind, ident)
-        source = ctx.cr["database"]["identifier"]
-        tags = [{"Key": "dbops:cr", "Value": ctx.cr["id"]}, {"Key": "dbops:created-by", "Value": "executor"}]
-        try:
-            if kind == "cluster":
-                op, resp = "CreateDBClusterSnapshot", ctx.rds.create_db_cluster_snapshot(
-                    DBClusterIdentifier=source, DBClusterSnapshotIdentifier=ident, Tags=tags)
-            else:
-                op, resp = "CreateDBSnapshot", ctx.rds.create_db_snapshot(
-                    DBInstanceIdentifier=source, DBSnapshotIdentifier=ident, Tags=tags)
-        except ClientError as exc:
-            if _code(exc) in ALREADY_EXISTS:
-                return _adopt_or_collide(ctx, kind, ident)
-            raise
-        ctx.audit_write(op, ident, request_id(resp))
-        return None
+        return take_snapshot(ctx, _kind(ctx), ctx.cr["database"]["identifier"], ctx.cr["params"]["snapshot_identifier"])
 
     def poll(self, ctx: StepContext):
         return Done()

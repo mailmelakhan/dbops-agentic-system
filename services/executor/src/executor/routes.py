@@ -40,10 +40,6 @@ def _decide(request: Request, fn: Callable[[sa.Connection], str]) -> dict:
     return {"status": status}
 
 
-def _not_implemented() -> ApiProblem:
-    return ApiProblem(501, "not_implemented", "Not implemented yet")
-
-
 @router.post("/change-requests/{id}/reject")
 def reject(id: str, body: ReasonBody, request: Request, caller: CallerDep):
     return _decide(request, lambda conn: decisions.reject(conn, id, caller, body.reason, _now(request)))
@@ -68,8 +64,8 @@ def approve(id: str, body: ApproveBody, request: Request, caller: CallerDep):
 
 
 @router.post("/change-requests/{id}/cancel", status_code=202)
-def cancel(id: str, body: ReasonBody, caller: CallerDep):
-    raise _not_implemented()
+def cancel(id: str, body: ReasonBody, request: Request, caller: CallerDep):
+    return _decide(request, lambda conn: decisions.cancel(conn, id, caller, body.reason, now=_now(request)))
 
 
 @router.post("/change-requests/{id}/retry-cleanup", status_code=202)

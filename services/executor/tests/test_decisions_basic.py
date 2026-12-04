@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 
-import pytest
 from dbops_core import audit, crs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
@@ -99,11 +98,10 @@ def test_unauthenticated_401(app, engine):
     assert r.status_code == 401 and r.json()["error"]["code"] == "unauthenticated"
 
 
-@pytest.mark.parametrize("path,body", [("cancel", {"reason": "x"})])
-def test_unimplemented_routes_501(client, engine, path, body):
+def test_cancel_a_pending_cr_409(client, engine):
     cr = add_cr(engine, tags_fields())
-    r = client("lakhan").post(f"/change-requests/{cr['id']}/{path}", **({"json": body} if body else {}))
-    assert r.status_code == 501 and r.json()["error"]["code"] == "not_implemented"
+    r = client("lakhan").post(f"/change-requests/{cr['id']}/cancel", json={"reason": "x"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "invalid_state"
 
 
 def test_healthz(client):

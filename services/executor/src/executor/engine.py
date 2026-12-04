@@ -135,6 +135,9 @@ class StepPlan:
     # (job kind, step states, cr, reason) -> (status, result fields merged into the CR's result, status_reason), or
     # None to end it as failed. Lets a type keep a CR with possibly live resources out of plain `failed`.
     on_abort: Callable[[str, list[dict], dict, str], tuple[str, dict, str] | None] | None = None
+    # step name -> the job kind the job takes once that step's begin() has returned (a next-window resize's job
+    # becomes the watch_scheduled watcher once the change is submitted)
+    handoff: dict[str, str] = field(default_factory=dict)
 
 
 # --- the tick ------------------------------------------------------------------------------------------------
@@ -217,13 +220,13 @@ def _failed_result(reason: str) -> dict:
 
 
 def _commit(engine: sa.Engine, job: dict, owner: str, jstate: dict, *, step: int | None = None,
-            next_run_at: datetime | None = None, status: str | None = None,
+            next_run_at: datetime | None = None, status: str | None = None, kind: str | None = None,
             change: Callable[[sa.Connection, dict], None] | None = None) -> None:
     """Save the job, apply `change` to the CR, release the lease: one transaction, refused once the lease is lost."""
     with engine.begin() as conn:
         cr = crs.get_cr(conn, job["cr_id"], for_update=True) if change is not None else None
         if not jobs.save(conn, job["id"], owner=owner, step=step, step_state=jstate, next_run_at=next_run_at,
-                         status=status):
+                         status=status, kind=kind):
             raise _LeaseLost(job["id"])
         if change is not None:
             if cr is None or cr["status"] not in RUNNABLE:  # cancelled (or gone) while the tick ran
@@ -275,7 +278,7 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
     state = ctxs[index].state if index < len(steps) else {}
 
     if outcome is None:  # begin() returned: poll right away
-        _commit(engine, job, owner, jstate, next_run_at=now)
+        _commit(engine, job, owner, jstate, next_run_at=now, kind=plan.handoff.get(name))
     elif isinstance(outcome, Wait):
         _commit(engine, job, owner, jstate, next_run_at=now + timedelta(seconds=outcome.seconds))
     elif isinstance(outcome, Done):

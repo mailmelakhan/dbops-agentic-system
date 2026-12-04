@@ -184,3 +184,46 @@ def retry_cleanup(conn: sa.Connection, cr_id: str, caller: Caller, now: datetime
                 database=cr["database"]["identifier"], change_request_id=cr_id)
     jobs.enqueue(conn, cr_id, "cleanup_retry", now=now)
     return "failed_cleanup_pending"
+
+
+def _modify_begun(step_state: dict | None) -> bool:
+    """Whether the resize job may have called ModifyDBInstance: its modify step has begun (begun is committed
+    before the call, so this errs towards "submitted")."""
+    states = (step_state or {}).get("states") or []
+    modify = states[1] if len(states) > 1 else {}
+    return bool(modify.get("begun") or modify.get("modify_submitted"))
+
+
+def cancel(conn: sa.Connection, cr_id: str, caller: Caller, reason: str, *, now: datetime) -> str:
+    """Spec 7.4: PRIVILEGED only, from scheduled. The resize job (execute or watch_scheduled) is stopped here, in
+    the transaction holding the CR row: its lease is revoked, so a tick in flight can neither call ModifyDBInstance
+    (the begun commit is fenced) nor end the CR. Before the modify began the CR is cancelled at once, without any
+    AWS write; after it, a cancel job clears the pending class and ends the CR."""
+    cr = get_locked(conn, cr_id)
+    if caller.role is not Role.PRIVILEGED:
+        deny(conn, cr, caller, now, "change.cancel_denied", "forbidden_role",
+             "Only PRIVILEGED users can cancel a scheduled change")
+    require_status(cr, "scheduled")
+    # locks the job rows: waits for a worker's in-flight begun commit, then reads what it committed
+    rows = [dict(r._mapping) for r in conn.execute(
+        sa.select(jobs_t).where(jobs_t.c.cr_id == cr_id).order_by(jobs_t.c.id).with_for_update())]
+    active = [r for r in rows if r["status"] == "active"]
+    if any(r["kind"] == "cancel" for r in active):
+        raise ApiProblem(409, "invalid_state", f"A cancel is already running for {cr_id}")
+    resize_jobs = [r for r in rows if r["kind"] in ("execute", "watch_scheduled")]
+    submitted = _modify_begun(resize_jobs[-1]["step_state"]) if resize_jobs else True  # unknown: assume it was
+    database = cr["database"]["identifier"]
+    write_audit(conn, ts=now, user=caller.username, action="change.cancel_requested", database=database,
+                change_request_id=cr_id, detail=reason)
+    for row in active:
+        conn.execute(sa.update(jobs_t).where(jobs_t.c.id == row["id"]).values(
+            status="failed", lease_owner=None, lease_until=None, updated_at=now))
+    if not submitted:
+        why = f"Cancelled by {caller.username}: {reason}"
+        crs.update_cr(conn, cr_id, {"status": "cancelled", "lock_key": None, "status_reason": why},
+                      expect_version=cr["version"])
+        write_audit(conn, ts=now, user=caller.username, action="change.cancelled", database=database,
+                    change_request_id=cr_id, detail=f"{reason}; nothing was submitted to AWS")
+        return "cancelled"
+    jobs.enqueue(conn, cr_id, "cancel", now=now, step_state={"states": [{"by": caller.username, "reason": reason}]})
+    return "scheduled"

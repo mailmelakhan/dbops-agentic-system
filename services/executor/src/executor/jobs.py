@@ -12,10 +12,11 @@ from dbops_core.schema import jobs as t
 _SQLITE_CLAIM = threading.Lock()  # sqlite has no SKIP LOCKED; serialise select-then-update in this process
 
 
-def enqueue(conn: sa.Connection, cr_id: str, kind: str, *, now: datetime, step: int = 0, delay_s: float = 0) -> int:
+def enqueue(conn: sa.Connection, cr_id: str, kind: str, *, now: datetime, step: int = 0, delay_s: float = 0,
+            step_state: dict | None = None) -> int:
     at = utc(now)
     res = conn.execute(sa.insert(t).values(
-        cr_id=cr_id, kind=kind, step=step, step_state={}, next_run_at=at + timedelta(seconds=delay_s),
+        cr_id=cr_id, kind=kind, step=step, step_state=step_state or {}, next_run_at=at + timedelta(seconds=delay_s),
         lease_owner=None, lease_until=None, status="active", created_at=at, updated_at=at))
     return res.inserted_primary_key[0]
 
@@ -42,8 +43,9 @@ def claim(engine: sa.Engine, owner: str, now: datetime, lease_s: float = 120) ->
 
 
 def save(conn: sa.Connection, job_id: int, *, owner: str, step: int | None = None, step_state: dict | None = None,
-         next_run_at: datetime | None = None, status: str | None = None) -> bool:
-    """Update the job only while `owner` holds its lease (fencing): False means another worker took it over."""
+         next_run_at: datetime | None = None, status: str | None = None, kind: str | None = None) -> bool:
+    """Update the job only while `owner` holds its lease (fencing): False means another worker took it over (or a
+    cancel revoked the lease)."""
     values = {"updated_at": db_now()}
     if step is not None:
         values["step"] = step
@@ -53,6 +55,8 @@ def save(conn: sa.Connection, job_id: int, *, owner: str, step: int | None = Non
         values["next_run_at"] = utc(next_run_at)
     if status is not None:
         values["status"] = status
+    if kind is not None:
+        values["kind"] = kind
     res = conn.execute(sa.update(t).where(t.c.id == job_id, t.c.lease_owner == owner).values(**values))
     return res.rowcount == 1
 
