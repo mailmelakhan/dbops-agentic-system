@@ -26,7 +26,7 @@ class ScopedDb:
     cluster: str | None
     members: tuple[tuple[str, bool], ...]
     arn: str
-    tagged: bool = True  # the resource itself carries the scope tag (members of a tagged cluster may not)
+    tagged: bool  # the resource itself carries the scope tag (members of a tagged cluster may not)
 
 
 class ScopeSet:

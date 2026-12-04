@@ -12,7 +12,8 @@ def _db(ident, kind, cluster=None, members=()):
     arn_kind = "db" if kind == "instance" else "cluster"
     return ScopedDb(region=REGION, identifier=ident, kind=kind, engine="postgres",
                     instance_class="db.t3.micro" if kind == "instance" else None, status="available",
-                    cluster=cluster, members=members, arn=f"arn:aws:rds:{REGION}:{ACCOUNT}:{arn_kind}:{ident}")
+                    cluster=cluster, members=members, arn=f"arn:aws:rds:{REGION}:{ACCOUNT}:{arn_kind}:{ident}",
+                    tagged=True)
 
 
 SCOPE = ScopeSet([

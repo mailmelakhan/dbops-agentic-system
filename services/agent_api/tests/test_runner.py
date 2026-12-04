@@ -28,7 +28,7 @@ DESCRIBE = {"rds describe-db-instances": {"DBInstances": [
     {"DBInstanceIdentifier": "other-db", "DBInstanceArn": f"{ARN}other-db", "DBInstanceStatus": "available"},
 ]}}
 SCOPE = ScopeSet([ScopedDb("us-east-1", "prod-a", "instance", "postgres", "db.t3.micro", "available", None, (),
-                           f"{ARN}prod-a")])
+                           f"{ARN}prod-a", True)])
 
 
 class FakeScope:

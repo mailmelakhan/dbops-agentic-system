@@ -19,7 +19,7 @@ from executor.steps import registry
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
-from cr_helpers import add_cr, tags_fields
+from cr_helpers import add_cr, db, tags_fields
 
 KEY, VAL = "dbops:demo", "true"
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)
@@ -366,6 +366,18 @@ def test_drift_rechecked_before_first_write_fails_cr_without_write(engine, fake,
     assert cr_row(engine, cr_id)["progress"][0] == {"step": "applying", "state": "failed", "at": iso(T0)}
     [step] = audits(engine, cr_id, "change.step")
     assert (step["user"], step["result"], step["detail"]) == ("executor", "error", f"applying: {reason}")
+
+
+def test_untagged_member_of_tagged_cluster_rechecked_before_first_write(engine, fake, plan, run):
+    fake.add_cluster("aur", tags={KEY: VAL})
+    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur")  # member carries no scope tag
+    plan([MakeSnapshot(), Finish()])
+    cr_id = start(engine, tags_fields(database=db("aur-1", engine="aurora-postgresql")))
+    run(T0)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"
+    assert row["status_reason"].startswith("aur-1 and its cluster aur must both be tagged")
+    assert writes(fake) == []
 
 
 def test_shape_rechecked_before_first_write(engine, fake, pg1, plan, run):

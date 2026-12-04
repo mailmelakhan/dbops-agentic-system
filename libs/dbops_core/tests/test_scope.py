@@ -157,7 +157,7 @@ def test_multi_region():
 def test_scopeset_direct_construction():
     db = ScopedDb(region="us-east-1", identifier="x", kind="instance", engine="postgres",
                   instance_class=None, status="available", cluster=None, members=(),
-                  arn="arn:aws:rds:us-east-1:1:db:x")
+                  arn="arn:aws:rds:us-east-1:1:db:x", tagged=True)
     assert ScopeSet([db]).contains("X")
 
 
