@@ -321,3 +321,40 @@ def test_restore_source_must_be_restorable_by_the_policy(fake, view, cfg, name, 
 def test_restore_source_check_ignores_other_change_types(fake, view, cfg):
     check_restore_source(tags_cr(), view, cfg)  # no AWS read at all
     assert fake.calls == []
+
+
+def invalid_code(cr, view):
+    with pytest.raises(ApiProblem) as exc:
+        check_drift(cr, view)
+    assert exc.value.status == 409 and exc.value.code == "invalid_request"
+    return exc.value.message
+
+
+def test_drift_create_snapshot_of_aurora_member_refused(fake, view):
+    """I-5: RDS refuses CreateDBSnapshot on an Aurora member; refuse before approval, naming the cluster."""
+    fake.add_cluster("aur")
+    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur")
+    cr = cr_of("create_snapshot", {"snapshot_identifier": "dbops-aur-1-202612031000", "snapshot_kind": "instance"},
+               identifier="aur-1")
+    assert invalid_code(cr, view) == ("aur-1 is an instance of Aurora cluster aur, and RDS can't snapshot a "
+                                      "cluster member; snapshot the cluster aur instead")
+
+
+def test_drift_restore_source_must_belong_to_the_database(fake, view):
+    """I-7: the source snapshot is the CR database's own (the approver approves restoring *this* database)."""
+    fake.add_instance("db1")
+    fake.add_instance("other")
+    fake.add_snapshot("snap-1", "other")
+    assert invalid_code(restore_cr(), view) == "source snapshot snap-1 was taken from other, not db1"
+    fake.snapshots.pop("snap-1")
+    fake.add_snapshot("snap-1", "db1")
+    check_drift(restore_cr(), view)
+
+
+def test_drift_cluster_restore_source_must_belong_to_the_cluster(fake, view):
+    fake.add_cluster("cl1")
+    fake.add_cluster("cl2")
+    fake.add_snapshot("csnap", "cl2", kind="cluster")
+    cr = cr_of("restore_test", {"source_snapshot": "csnap", "temporary_identifier": "restoretest-cl1-202612031000",
+                                "instance_class": "db.t4g.micro"}, identifier="cl1", kind="cluster")
+    assert invalid_code(cr, view) == "source snapshot csnap was taken from cl2, not cl1"

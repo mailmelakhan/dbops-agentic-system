@@ -26,6 +26,11 @@ def _drifted(message: str) -> ApiProblem:
     return ApiProblem(409, "drifted", message)
 
 
+def _invalid(message: str) -> ApiProblem:
+    """The CR can't work against the live database as written (not drift: approving again won't help)."""
+    return ApiProblem(409, "invalid_request", message)
+
+
 def check_shape(cr: dict, settings: ExecutorSettings) -> None:
     try:
         validate_cr(cr, regions=settings.aws_regions, scope_tag_key=settings.scope_tag_key)
@@ -82,6 +87,10 @@ def _drift_create_snapshot(cr: dict, view: RdsView) -> None:
     db, params = cr["database"], cr["params"]
     kind = db["kind"]
     item = _source(cr, view, kind)
+    cluster = item.get("DBClusterIdentifier") if kind == "instance" else None
+    if cluster:
+        raise _invalid(f"{db['identifier']} is an instance of Aurora cluster {cluster}, and RDS can't snapshot a "
+                       f"cluster member; snapshot the cluster {cluster} instead")
     if _status(item) != "available":
         raise _drifted(f"{db['identifier']} status is {_status(item)!r}, not 'available'")
     with _reading(f"snapshot {params['snapshot_identifier']}"):
@@ -114,6 +123,9 @@ def _drift_restore_test(cr: dict, view: RdsView) -> None:
         snap = view.snapshot(db["region"], kind, name)
     if snap is None:
         raise _drifted(f"source snapshot {name} doesn't exist")
+    taken_from = snap.get("DBClusterIdentifier" if kind == "cluster" else "DBInstanceIdentifier")
+    if taken_from != db["identifier"]:
+        raise _invalid(f"source snapshot {name} was taken from {taken_from}, not {db['identifier']}")
     if _status(snap) != "available":
         raise _drifted(f"source snapshot {name} status is {_status(snap)!r}, not 'available'")
     temp = params["temporary_identifier"]
