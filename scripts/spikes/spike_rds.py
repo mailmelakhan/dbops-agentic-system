@@ -13,6 +13,7 @@ import sys
 import time
 
 import boto3
+from botocore.exceptions import ClientError
 
 REGION = "us-east-1"
 SESSION = boto3.Session(profile_name="default")
@@ -346,7 +347,7 @@ def down():
             try:
                 rds.delete_db_instance(DBInstanceIdentifier=inst["DBInstanceIdentifier"],
                                        SkipFinalSnapshot=True, DeleteAutomatedBackups=True)
-            except Exception as e:
+            except ClientError as e:
                 log("  ", e)
     for _ in range(100):
         left = [i for i in rds.describe_db_instances()["DBInstances"] if is_spike(i.get("TagList"))]
@@ -359,14 +360,14 @@ def down():
                 try:
                     rds.delete_db_instance(DBInstanceIdentifier=inst["DBInstanceIdentifier"],
                                            SkipFinalSnapshot=True, DeleteAutomatedBackups=True)
-                except Exception:
-                    pass
+                except ClientError as e:
+                    log("  retry delete:", e)
     for c in rds.describe_db_clusters()["DBClusters"]:
         if is_spike(c.get("TagList")) and c["Status"] != "deleting":
             log("deleting cluster", c["DBClusterIdentifier"])
             try:
                 rds.delete_db_cluster(DBClusterIdentifier=c["DBClusterIdentifier"], SkipFinalSnapshot=True)
-            except Exception as e:
+            except ClientError as e:
                 log("  ", e)
     for _ in range(100):
         left = [c for c in rds.describe_db_clusters()["DBClusters"] if is_spike(c.get("TagList"))]
@@ -379,14 +380,14 @@ def down():
             log("deleting snapshot", s["DBSnapshotIdentifier"])
             try:
                 rds.delete_db_snapshot(DBSnapshotIdentifier=s["DBSnapshotIdentifier"])
-            except Exception as e:
+            except ClientError as e:
                 log("  ", e)
     for s in rds.describe_db_cluster_snapshots(SnapshotType="manual")["DBClusterSnapshots"]:
         if is_spike(s.get("TagList")):
             log("deleting cluster snapshot", s["DBClusterSnapshotIdentifier"])
             try:
                 rds.delete_db_cluster_snapshot(DBClusterSnapshotIdentifier=s["DBClusterSnapshotIdentifier"])
-            except Exception as e:
+            except ClientError as e:
                 log("  ", e)
     try:
         sg = rds.describe_db_subnet_groups(DBSubnetGroupName=SUBNET_GROUP)["DBSubnetGroups"][0]
@@ -396,7 +397,7 @@ def down():
             log("deleted subnet group")
     except rds.exceptions.DBSubnetGroupNotFoundFault:
         pass
-    except Exception as e:
+    except ClientError as e:
         log("subnet group:", e)
     remaining = leftovers()
     print("nothing left" if not remaining else f"REMAINING: {remaining}")
