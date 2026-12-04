@@ -75,3 +75,15 @@ def test_agent_iam_policy_read_only():
     for action in actions:
         assert allowed.match(action), action
         assert not any(word in action for word in forbidden), action
+
+
+def test_executor_conflict_codes_documented():
+    doc = load("executor")
+    conflict = doc["components"]["responses"]["Conflict"]["description"]
+    for code in ("invalid_state", "drifted", "database_busy", "out_of_scope", "invalid_request"):
+        assert code in conflict, code
+    for action in ("approve", "cancel"):
+        responses = doc["paths"][f"/change-requests/{{id}}/{action}"]["post"]["responses"]
+        assert "502" in responses, action
+        ref = responses["502"]["$ref"].rsplit("/", 1)[-1]
+        assert "aws_unavailable" in doc["components"]["responses"][ref]["description"]

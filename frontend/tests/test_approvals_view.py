@@ -221,17 +221,10 @@ def test_unreachable_banner(approvals_view):
     assert at.error[0].value == "agent-api unavailable, showing nothing rather than stale data"
 
 
-def test_simulated_banner(approvals_view, monkeypatch):
+def test_no_simulated_banner(approvals_view, monkeypatch):
+    """Part 3 runs real changes: the EXECUTOR_SIMULATED flag and its banner are gone, even if the env still sets it."""
     monkeypatch.setenv("EXECUTOR_SIMULATED", "true")
     at = approvals_view(logged_in="geeta")
     at.run()
     assert not at.exception
-    assert at.info[0].value.startswith("Execution is simulated")
-
-
-def test_no_simulated_banner_by_default(approvals_view, monkeypatch):
-    monkeypatch.delenv("EXECUTOR_SIMULATED", raising=False)
-    at = approvals_view(logged_in="geeta")
-    at.run()
-    assert not at.exception
-    assert not [i for i in at.info if i.value.startswith("Execution is simulated")]
+    assert not [i for i in at.info if "simulated" in i.value.lower()]

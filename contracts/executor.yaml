@@ -4,8 +4,19 @@ info:
   version: 0.1.0
   description: >
     The only service with write credentials. Approves, rejects, withdraws, cancels and retries cleanup of
-    change requests. Progress is read through agent-api GET /change-requests/{id}.
-    Spec: docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md §7.2.
+    change requests, and runs approved changes against AWS. Progress is read through agent-api
+    GET /change-requests/{id}.
+    Spec: docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md §7.2 and
+    docs/superpowers/specs/2026-12-03-executor-design.md §8.
+
+    Audit actions written by the executor (read through agent-api GET /audit): change.approved,
+    change.rejected, change.withdrawn; change.approve_denied, change.reject_denied, change.withdraw_denied,
+    change.cancel_denied, change.retry_denied; change.approve_invalid (an approve refused because the CR's
+    contents failed the executor's shape checks, invalid_request); change.cancel_requested, change.cancelled;
+    change.executed, change.failed; change.step (one row per step finished or failed, step name in detail);
+    aws.write (one row per AWS write call: operation in tool, resource and request ID in detail);
+    change.cleanup_retry, change.cleanup_retried, change.cleanup_failed; executor.inconsistent (the worker
+    found a CR whose jobs and status disagree). Automatic actions use the user "executor".
 security:
   - dbopsUser: []
     serviceToken: []
@@ -16,7 +27,9 @@ paths:
       description: >
         Re-checks status (409 invalid_state), the self-approval rule (403 self_approval), role (403 forbidden_role),
         the maintenance-window rule (422 window_override_reason_required) and drift against the diff's before values
-        (409 drifted). mode is only meaningful for HIGH changes.
+        (409 drifted), the CR's shape (409 invalid_request), the scope tag on the target (409 out_of_scope) and
+        that no other change holds the database (409 database_busy). 502 aws_unavailable when AWS couldn't be
+        read; nothing was changed. mode is only meaningful for HIGH changes.
       operationId: approve
       parameters:
         - $ref: "#/components/parameters/Id"
@@ -36,6 +49,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/AwsUnavailable" }
   /change-requests/{id}/reject:
     post:
       summary: Reject a pending change request
@@ -96,6 +110,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/AwsUnavailable" }
   /change-requests/{id}/retry-cleanup:
     post:
       summary: Retry cleanup of a stuck restore test (PRIVILEGED)
@@ -145,7 +160,15 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Conflict:
-      description: "invalid_state or drifted"
+      description: >
+        invalid_state, drifted, database_busy (another change holds this database), out_of_scope (the database,
+        or for an Aurora member the member or its cluster, doesn't carry the scope tag) or invalid_request (the
+        CR's contents failed the executor's own shape checks)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AwsUnavailable:
+      description: "aws_unavailable: AWS couldn't be reached or read; nothing was changed"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

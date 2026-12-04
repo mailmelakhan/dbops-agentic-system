@@ -115,11 +115,19 @@ ERROR_COPY = {
     "not_requester": "Only the requester can withdraw this request.",
     "rate_limited": "A refresh was already requested in the last minute.",
     "run_active": "This conversation already has a run in progress.",
+    "database_busy": "This database already has another change running or scheduled, so nothing was changed. "
+                     "Try again once that one has finished.",
+    "out_of_scope": "This database isn't managed by DB Ops, so nothing was changed: {message}",
+    "invalid_request": "This request isn't valid, so nothing was changed: {message}",
+    "aws_unavailable": "AWS couldn't be reached just now, so nothing was changed. Try again in a minute.",
 }
 
 
 def plain_error(err: ApiError) -> str:
-    return ERROR_COPY.get(err.code, f"{err.message} ({err.code})")
+    copy = ERROR_COPY.get(err.code)
+    if copy is None:
+        return f"{err.message} ({err.code})"
+    return copy.replace("{message}", err.message)  # not str.format: the message is backend text
 
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$])")

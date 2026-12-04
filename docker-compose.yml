@@ -1,4 +1,5 @@
-# Part 2: frontend, agent-api (+ Postgres) and the mock backend. Later parts add the executor and health-analytics.
+# Parts 1-3: frontend, agent-api, executor (+ Postgres and its one-shot migrate step) and the mock backend (fleet
+# source until part 4 adds health-analytics). Only the frontend publishes a port.
 name: db-ops
 
 services:
@@ -36,6 +37,18 @@ services:
       timeout: 3s
       retries: 10
 
+  # One-shot: brings the shared schema to head (Alembic), then exits. agent-api and executor start after it.
+  migrate:
+    build:
+      context: .
+      dockerfile: services/agent_api/Dockerfile
+    command: ["dbops-migrate"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://dbops:dbops@postgres:5432/dbops
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   agent-api:
     build:
       context: .
@@ -56,6 +69,7 @@ services:
       AWS_MCP_ENDPOINT: ${AWS_MCP_ENDPOINT:-https://aws-mcp.us-east-1.api.aws/mcp}
       AWS_MCP_MODE: ${AWS_MCP_MODE:-self-hosted}
       AWS_PROFILE: ${AWS_PROFILE:?set AWS_PROFILE in .env}
+      # Fleet-health reports still come from the mock until part 4 (spec 2026-12-03 §9, fleet report bridge).
       MOCK_BACKEND_URL: http://mock-backend:8000
       DBOPS_USERS_FILE: /config/users.yaml
       DBOPS_PRICES_FILE: /config/prices.yaml
@@ -72,10 +86,44 @@ services:
       timeout: 3s
       retries: 10
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       mock-backend:
         condition: service_healthy
+
+  # The only service with AWS write permissions: a different principal from agent-api's (iam-policy.json).
+  executor:
+    build:
+      context: .
+      dockerfile: services/executor/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://dbops:dbops@postgres:5432/dbops
+      DBOPS_USERS_FILE: /config/users.yaml
+      DBOPS_SERVICE_TOKEN: ${DBOPS_SERVICE_TOKEN:?set DBOPS_SERVICE_TOKEN in .env}
+      DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:demo}
+      DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
+      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
+      EXECUTOR_WORKERS: ${EXECUTOR_WORKERS:-4}
+      RESTORE_TEST_TIMEOUT_MINUTES: ${RESTORE_TEST_TIMEOUT_MINUTES:-60}
+      SNAPSHOT_TIMEOUT_HOURS: ${SNAPSHOT_TIMEOUT_HOURS:-12}
+      MODIFY_TIMEOUT_HOURS: ${MODIFY_TIMEOUT_HOURS:-3}
+      # The container's profile is the executor's own; the executor refuses to start if it equals agent-api's.
+      AWS_PROFILE: ${EXECUTOR_AWS_PROFILE:?set EXECUTOR_AWS_PROFILE in .env}
+      EXECUTOR_AWS_PROFILE: ${EXECUTOR_AWS_PROFILE:?set EXECUTOR_AWS_PROFILE in .env}
+      AGENT_API_AWS_PROFILE: ${AWS_PROFILE:?set AWS_PROFILE in .env}
+    volumes:
+      - ./config/users.yaml:/config/users.yaml:ro
+      - ~/.aws:/root/.aws:ro
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   frontend:
     build:
@@ -83,10 +131,9 @@ services:
       dockerfile: frontend/Dockerfile
     environment:
       AGENT_API_URL: http://agent-api:8000
-      EXECUTOR_URL: http://mock-backend:8000
+      EXECUTOR_URL: http://executor:8000
       HEALTH_URL: http://mock-backend:8000
       DBOPS_USERS_FILE: /config/users.yaml
-      EXECUTOR_SIMULATED: "true"
       DBOPS_SERVICE_TOKEN: ${DBOPS_SERVICE_TOKEN:?set DBOPS_SERVICE_TOKEN in .env}
     volumes:
       - ./config/users.yaml:/config/users.yaml:ro
@@ -96,6 +143,8 @@ services:
       mock-backend:
         condition: service_healthy
       agent-api:
+        condition: service_healthy
+      executor:
         condition: service_healthy
 
 volumes:

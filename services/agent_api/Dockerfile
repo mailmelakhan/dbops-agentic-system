@@ -13,7 +13,7 @@ RUN uv pip install --system --no-cache -r services/agent_api/requirements.lock
 COPY libs/dbops_core/ ./libs/dbops_core/
 RUN uv pip install --system --no-cache --no-deps ./libs/dbops_core
 COPY services/agent_api/ ./services/agent_api/
-RUN uv pip install --system --no-cache --no-deps ./services/agent_api
-COPY scripts/smoke_agent_api.py ./scripts/smoke_agent_api.py
+RUN uv pip install --system --no-cache --no-deps --no-sources ./services/agent_api
+COPY scripts/smoke_agent_api.py scripts/smoke_executor.py ./scripts/
 EXPOSE 8000
 CMD ["uvicorn", "agent_api.main:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000"]

@@ -3,7 +3,8 @@
 An agentic assistant for operating AWS RDS and Aurora databases. DBAs ask questions in chat, see fleet health at a
 glance, and make a small set of AWS-level changes through an explicit approval step.
 
-This repository currently holds **part 1 of 4** (see the [design spec](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md)):
+This repository holds **parts 1-3 of 4** (design specs: [part 1](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md),
+[part 2](docs/superpowers/specs/2026-11-19-agent-api-design.md), [part 3](docs/superpowers/specs/2026-12-03-executor-design.md)):
 
 | Path | What it is |
 |---|---|
@@ -11,9 +12,12 @@ This repository currently holds **part 1 of 4** (see the [design spec](docs/supe
 | `config/users.yaml` | The hardcoded test users (bcrypt hashes) |
 | `mock_backend/` | A FastAPI mock that implements all three contracts in memory |
 | `frontend/` | The Streamlit app: Chat, Approvals, Audit & reports, with a fleet health panel on every page |
+| `services/agent_api/` | Part 2: the chat agent (read-only AWS), change-request reads, audit and reports |
+| `services/executor/` | Part 3: approves, rejects and runs change requests against AWS (the only write principal) |
+| `libs/dbops_core/` | Shared schema and migrations, identity, scope, validation and audit code |
 
-The real `agent-api`, `executor` and `health-analytics` services come in parts 2–4 and replace the mock by changing
-three URLs.
+`health-analytics` comes in part 4; until then the mock backend still serves the fleet panel and fleet-health
+reports.
 
 ## Run it with Docker Compose
 
@@ -25,7 +29,7 @@ docker compose up --build
 Alternatively pass environment variables explicitly. following example uses gemini model and token, currently deepseek is default, pass `DEEPSEEK_API_KEY` to use that.
 
 ```bash
-AWS_PROFILE=default DBOPS_SERVICE_TOKEN=secret-token-value LLM_MODEL=gemini/gemini-3.1-flash-lite GEMINI_API_KEY=<your-api-key> docker compose up --build
+AWS_PROFILE=default EXECUTOR_AWS_PROFILE=dbops-executor DBOPS_SERVICE_TOKEN=secret-token-value LLM_MODEL=gemini/gemini-3.1-flash-lite GEMINI_API_KEY=<your-api-key> docker compose up --build
 ```
 
 Open http://127.0.0.1:8501. Only the frontend publishes a port, and only on localhost.
@@ -46,8 +50,8 @@ cd frontend && DBOPS_USERS_FILE=../config/users.yaml DBOPS_SERVICE_TOKEN=dev \
 ## Agent Api
 
 `agent-api` runs the chat agent (DeepSeek by default, through the Strands SDK and LiteLLM) against your real AWS account, read-only, and
-keeps conversations in Postgres. Change requests, audit and reports are still served by the mock backend, and
-approving a change does **not** touch AWS yet (Approvals shows an "Execution is simulated" banner).
+keeps conversations, change requests, audit and reports in Postgres. Approving a change goes to the executor
+(Part 3 below), which **does** change AWS.
 
 1. **Tag the databases the agent may see** with `dbops:demo=true` (key and value are `DBOPS_SCOPE_TAG_KEY` and
    `DBOPS_SCOPE_TAG_VALUE`). Untagged databases are invisible to the agent. A tagged Aurora cluster brings in its members.
@@ -109,6 +113,128 @@ approving a change does **not** touch AWS yet (Approvals shows an "Execution is 
 Postgres tests are skipped unless you point them at a database:
 `DBOPS_TEST_PG_URL=postgresql+psycopg://user:pw@host/db uv run pytest services/agent_api/tests/test_store_postgres.py`.
 
+## Part 3: executor
+
+`executor` is the only service with AWS write permissions. It approves, rejects, withdraws and cancels change
+requests (`contracts/executor.yaml`) and runs approved ones on worker threads: tag changes, snapshots, restore tests
+and instance resizes, each with its own checks before it acts and its progress shown on the Approvals page. The
+one-shot `migrate` service brings the shared Postgres schema to head before agent-api and the executor start.
+
+1. **A second AWS principal.** The executor must not use agent-api's read-only principal. Create a separate IAM user
+   or role (for example `dbops-executor`) and attach
+   [`services/executor/iam-policy.json`](services/executor/iam-policy.json) to it, for example as an inline policy:
+
+   ```bash
+   aws iam put-user-policy --user-name dbops-executor --policy-name dbops-executor \
+     --policy-document file://services/executor/iam-policy.json
+   ```
+
+   Put its credentials in a second profile in `~/.aws` and set `EXECUTOR_AWS_PROFILE` in `.env`. Compose maps it to
+   the executor container's `AWS_PROFILE`; `~/.aws` is mounted read-only. The executor refuses to start if
+   `EXECUTOR_AWS_PROFILE` is unset or equals agent-api's `AWS_PROFILE`.
+2. **What the policy allows** (every write is narrowed by tags; the executor's own checks are the first line, the
+   policy is the backstop):
+   - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:demo=true`). Tag changes
+     can never add or remove the scope tag, `dbops:restore-test` or `dbops:created-by`;
+   - snapshots of in-scope databases, created with `dbops:created-by=executor`; deletes only of snapshots carrying
+     that tag;
+   - restore tests: new resources named `restoretest-*` and created with `dbops:restore-test=true`; restored only
+     from snapshots carrying the scope tag or `dbops:created-by=executor`; deleted only when they carry
+     `dbops:restore-test=true` and `dbops:created-by=executor` and not the scope tag;
+   - `kms:CreateGrant` (for AWS resources only) and `kms:DescribeKey`, only through RDS, for restoring snapshots
+     encrypted with a customer-managed key.
+3. **Tagging rules that follow from it.**
+   - An **Aurora member** instance can only be resized or retagged if the member itself **and** its cluster carry
+     the scope tag (IAM sees only the instance's own tags). The executor and agent-api both say so when a tag is
+     missing.
+   - A **restore test** of an existing snapshot needs that snapshot to carry the scope tag. Turn on
+     `CopyTagsToSnapshot` on the database (automated snapshots then carry its tags), or restore from a snapshot the
+     executor took.
+4. **Changing the scope tag or regions in the policy.** The policy hard-codes the default scope tag
+   `dbops:demo=true`. If you set a different `DBOPS_SCOPE_TAG_KEY`/`DBOPS_SCOPE_TAG_VALUE`, replace every
+   `dbops:demo` in the policy (the `aws:ResourceTag/dbops:demo` condition keys and the `aws:TagKeys` lists) and the
+   value `"true"` next to `aws:ResourceTag/dbops:demo`, for example:
+
+   ```bash
+   sed -e 's#dbops:demo#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json
+   ```
+
+   then check the three `"aws:ResourceTag/myteam:managed": "true"` values by hand. The KMS statements allow
+   `kms:ViaService` = `rds.us-east-1.amazonaws.com`; add `rds.<region>.amazonaws.com` for every other region in
+   `DBOPS_AWS_REGIONS`.
+5. **Local Postgres data.** If you bind-mount Postgres data to `./pgdata`, that directory is in `.gitignore`.
+6. **Smoke script.** It changes real databases, so it is run by hand, never in CI. It needs a small instance and a
+   small Aurora cluster, both tagged with the scope tag (members too). With the stack up:
+
+   ```bash
+   docker compose exec agent-api python /app/scripts/smoke_executor.py \
+     --base-url http://localhost:8000 --executor-url http://executor:8000 \
+     --user ankit --approver lakhan --instance my-tagged-db --cluster my-tagged-aurora
+   ```
+
+   It proposes each change through an agent-api run (add `--direct` to skip the LLM and insert the CRs directly),
+   approves it as `--approver`, prints the progress and audit rows, and exits non-zero on any unexpected status.
+   It covers a tag change and its rollback, a snapshot and its delete, a restore test of each kind, a
+   `next_window` resize then cancel, and a `now` resize and its rollback (`--only <scenario>` runs a subset).
+   **Cost:** two restored copies for up to an hour each, and a resize of the instance: a few dollars of instance
+   time. The resize restarts the instance.
+7. **Audit.** The executor writes these audit actions (user `executor` for automatic ones): `change.approved`,
+   `change.rejected`, `change.withdrawn`, `change.approve_denied`, `change.reject_denied`,
+   `change.withdraw_denied`, `change.cancel_denied`, `change.retry_denied`, `change.approve_invalid`,
+   `change.cancel_requested`, `change.cancelled`, `change.executed`, `change.failed`, `change.step` (one per step,
+   step name in the detail), `aws.write` (one per AWS write call: operation, resource and request ID),
+   `change.cleanup_retry`, `change.cleanup_retried`, `change.cleanup_failed` and `executor.inconsistent`.
+
+### Executor IAM notes (checked against the Service Authorization Reference, 2026-12-04)
+
+Every action, resource type and condition key in `iam-policy.json` was checked against the SAR pages for
+[Amazon RDS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html) and
+[AWS KMS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awskeymanagementservice.html):
+
+- RDS keys used: `aws:ResourceTag/${TagKey}`, `aws:RequestTag/${TagKey}`, `aws:TagKeys` and `rds:TagsFromRequest`
+  (listed for `AddTagsToResource`; true when tags are given explicitly in the request, false when they are
+  inherited from a source). KMS keys used: `kms:ViaService` and `kms:GrantIsForAWSResource` (both listed for
+  `CreateGrant`; `kms:ViaService` also for `DescribeKey`).
+- `rds:snapshot-tag/${TagKey}` and `rds:cluster-snapshot-tag/${TagKey}` exist too, but the policy uses
+  `aws:ResourceTag` throughout.
+- Resource types: `ModifyDBInstance` needs `db`; `CreateDBSnapshot` needs `db` and `snapshot`;
+  `CreateDBClusterSnapshot` needs `cluster` and `cluster-snapshot`; the two restores need `og`, `subgrp` and, for
+  instances, `pg` (`cluster-pg` for clusters), with the source `snapshot`/`cluster-snapshot` optional;
+  `CreateDBInstance` needs `db`; the deletes need `db`, `cluster`, `snapshot` or `cluster-snapshot`.
+  The create and restore API calls also authorize `rds:AddTagsToResource` when they carry tags.
+
+Known limits (none of this was tested against a real restricted principal; re-run the smoke script with the
+executor's own profile to confirm):
+
+- **Tag-on-create can't be tied to "the same request as a create".** No SAR key says a tag call is part of a
+  create: `rds:TagsFromRequest` is also true for a plain `AddTagsToResource`. The tag-on-create statements are
+  bounded instead: only `dbops:cr`, `dbops:created-by` and `dbops:restore-test` may be set, `dbops:created-by` must
+  be `executor`, the target must not carry the scope tag, and databases must be named `restoretest-*`. A
+  standalone call could still add `dbops:created-by=executor` to an **out-of-scope** snapshot, which the delete
+  statement would then allow deleting. In-scope snapshots, and all databases outside `restoretest-*`, can't be
+  affected.
+- **"A snapshot of an in-scope database" can't be expressed.** IAM sees the snapshot's own tags, not its source
+  database's, so restores are allowed from snapshots carrying the scope tag or `dbops:created-by=executor`
+  (item 3 above).
+- `DeleteDBCluster` lists `cluster-snapshot` as a required resource (the final snapshot). The executor always
+  passes `SkipFinalSnapshot=true`, so no final snapshot is created and the policy doesn't grant one.
+- The restore calls list optional dependent actions (`iam:PassRole`, `rds:AddRoleToDBCluster`,
+  `rds:CreateTenantDatabase`, VPC-networking actions) that apply only to parameters the executor never passes, so
+  they are not granted.
+
+### Running the executor on ECS (or EKS)
+
+- **Credentials:** a separate task definition with its own **task role** carrying
+  `services/executor/iam-policy.json`, never agent-api's role. Don't set `AWS_PROFILE`, `EXECUTOR_AWS_PROFILE` or
+  `AGENT_API_AWS_PROFILE`: the profile check is skipped when the container credentials endpoint (ECS) or a web
+  identity token (EKS IRSA) is present. On EKS, use IRSA or Pod Identity with a service account of its own.
+- **Proxy:** as for agent-api, add `169.254.170.2,169.254.170.23` to `NO_PROXY` if `HTTPS_PROXY` is set.
+- **Secrets:** inject `DBOPS_SERVICE_TOKEN` and the database password from Secrets Manager or SSM Parameter Store.
+- **Everything compose provided:** the same managed Postgres as agent-api for `DATABASE_URL`; run `dbops-migrate`
+  (in the agent-api image) as a one-off task before deploying either service; `users.yaml` at `DBOPS_USERS_FILE`;
+  a service discovery (or Service Connect) name for the frontend's `EXECUTOR_URL`. Run one executor task: the
+  workers coordinate through Postgres leases, but one task is what has been tested.
+
 ## Test users
 
 The password for every test user is `dbops-demo`. Change the hashes in `config/users.yaml` with
@@ -125,14 +251,17 @@ The password for every test user is `dbops-demo`. Change the hashes in `config/u
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `AGENT_API_URL`, `EXECUTOR_URL`, `HEALTH_URL` | frontend | Base URLs of the three services (agent-api and the mock) |
-| `EXECUTOR_SIMULATED` | frontend | `true` shows the "Execution is simulated" banner on Approvals (compose sets it) |
+| `AGENT_API_URL`, `EXECUTOR_URL`, `HEALTH_URL` | frontend | Base URLs of agent-api, the executor and (until part 4) the mock |
 | `LLM_MODEL`, `LLM_API_KEY`, `LLM_API_BASE`, `DEEPSEEK_API_KEY` (or another provider's key), `AWS_PROFILE`, `AWS_MCP_MODE`, `AWS_MCP_ENDPOINT`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE`, `DBOPS_AWS_REGIONS` | agent-api | See Part 2 and `.env.example` |
 | `DBOPS_SERVICE_TOKEN` | all | Shared secret sent as `X-DBOps-Service-Token` |
 | `DBOPS_USERS_FILE` | all | Path to `users.yaml` (default `/config/users.yaml`) |
+| `EXECUTOR_AWS_PROFILE`, `EXECUTOR_WORKERS`, `RESTORE_TEST_TIMEOUT_MINUTES`, `SNAPSHOT_TIMEOUT_HOURS`, `MODIFY_TIMEOUT_HOURS` | executor | See Part 3 and `.env.example`; the executor also reads `DATABASE_URL`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE` and `DBOPS_AWS_REGIONS` |
 | `MOCK_TIME_SCALE` | mock | `1.0` for realistic delays, `0` to make runs and changes finish instantly |
 
 ## Mock behaviour worth knowing
+
+When the frontend runs against the mock alone ("Run it without Docker"); in compose only the fleet panel and
+fleet-health reports come from it.
 
 - Chat messages containing `snapshot`, `tag`, `restore` or `resize` propose that change (if your role allows it);
   `fail` makes the run fail; anything else gets a read-only answer with two tool calls.
@@ -145,6 +274,16 @@ The password for every test user is `dbops-demo`. Change the hashes in `config/u
 
 ```bash
 uv sync
-uv run pytest          # contracts, mock backend and frontend (Streamlit AppTest against a live mock)
+uv run pytest          # contracts, mock backend, frontend, agent-api, executor and dbops_core
 uv run ruff check .
+```
+
+**Postgres tests** (migrations, locking, the executor's concurrent-approval tests) are skipped unless
+`DBOPS_TEST_PG_URL` points at a database. A throwaway container:
+
+```bash
+docker run -d --rm --name dbops-pg-test -e POSTGRES_USER=t -e POSTGRES_PASSWORD=t -e POSTGRES_DB=t \
+  -p 127.0.0.1:55432:5432 postgres:16
+DBOPS_TEST_PG_URL=postgresql+psycopg://t:t@127.0.0.1:55432/t uv run pytest -q
+docker stop dbops-pg-test
 ```
