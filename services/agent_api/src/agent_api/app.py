@@ -3,6 +3,7 @@ from typing import Any, Protocol
 
 import boto3
 import httpx
+from dbops_core import reports
 from dbops_core.errors import install_error_handlers
 from dbops_core.identity import Caller, load_roles
 from fastapi import FastAPI
@@ -32,6 +33,8 @@ def create_app(settings: Settings, store: Store, runner: RunnerProtocol, *,
     app.state.rds_client_factory = rds_client_factory
     install_error_handlers(app)
     store.fail_running_runs("agent-api restarted")
+    with store.engine.begin() as conn:  # their builder threads died with the old process
+        reports.fail_generating(conn, "change_history", "agent-api restarted")
 
     @app.get("/healthz")
     def healthz():

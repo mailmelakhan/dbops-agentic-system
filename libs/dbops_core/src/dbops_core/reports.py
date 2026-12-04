@@ -33,6 +33,12 @@ def fail_report(conn: sa.Connection, report_id: str, error: str) -> None:
     conn.execute(sa.update(reports).where(reports.c.id == report_id).values(status="failed", error=error))
 
 
+def fail_generating(conn: sa.Connection, kind: str, error: str) -> int:
+    """Mark every `generating` report of `kind` failed: on startup, the thread that was building it is gone."""
+    return conn.execute(sa.update(reports).where(reports.c.kind == kind, reports.c.status == "generating")
+                        .values(status="failed", error=error)).rowcount
+
+
 def get_report(conn: sa.Connection, report_id: str) -> dict | None:
     row = conn.execute(sa.select(reports).where(reports.c.id == report_id)).first()
     return _public(row) if row else None
