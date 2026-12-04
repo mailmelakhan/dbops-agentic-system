@@ -1,5 +1,6 @@
 """AWS reads for the executor: plain-dict results, error classification and readable messages (spec 7.2)."""
 
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
@@ -60,9 +61,21 @@ CALL_BOUND_S = MAX_ATTEMPTS * (CONNECT_TIMEOUT_S + READ_TIMEOUT_S) + (MAX_ATTEMP
 
 
 def rds_client_factory() -> Callable[[str], Any]:
+    """One cached RDS client per region, all from one boto3 Session. Clients are thread-safe and shared by the
+    RdsView, the scope resolver and every worker; Session.client() isn't, so creation is under a lock."""
     config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=CONNECT_TIMEOUT_S,
                     read_timeout=READ_TIMEOUT_S)
-    return lambda region: boto3.client("rds", region_name=region, config=config)
+    session = boto3.session.Session()
+    clients: dict[str, Any] = {}
+    lock = threading.Lock()
+
+    def client(region: str) -> Any:
+        with lock:
+            if region not in clients:
+                clients[region] = session.client("rds", region_name=region, config=config)
+            return clients[region]
+
+    return client
 
 
 def _code(exc: BaseException) -> str:

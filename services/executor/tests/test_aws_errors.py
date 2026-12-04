@@ -58,3 +58,55 @@ def test_view_reads_plain_dicts():
     assert view.orderable("us-east-1", "postgres", "16.4", "db.nope.huge") is False
     events = view.events("us-east-1", "db-instance", "db1", datetime(2020, 1, 1, tzinfo=UTC))
     assert events[0]["Message"] == "hello"
+
+
+def test_factory_caches_one_client_per_region_from_one_session(monkeypatch):
+    """I-4: building a boto3 client per call is slow and not thread-safe via the default session; clients are."""
+    import boto3
+    from executor import aws
+    sessions = []
+    real = boto3.session.Session
+
+    def counting(*a, **kw):
+        sessions.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(boto3.session, "Session", counting)
+    factory = aws.rds_client_factory()
+    east = factory("us-east-1")
+    assert factory("us-east-1") is east
+    assert factory("us-west-2") is not east and factory("us-west-2") is factory("us-west-2")
+    assert len(sessions) == 1
+
+
+def test_factory_concurrent_first_calls_create_one_client(monkeypatch):
+    import threading
+    import time
+
+    import boto3
+    from executor import aws
+    made = []
+    real = boto3.session.Session
+
+    class SlowSession(real):
+        def client(self, *a, **kw):
+            made.append(kw.get("region_name"))
+            time.sleep(0.05)  # widen the race window
+            return super().client(*a, **kw)
+
+    monkeypatch.setattr(boto3.session, "Session", SlowSession)
+    factory = aws.rds_client_factory()
+    barrier = threading.Barrier(8)
+    got = []
+
+    def call():
+        barrier.wait()
+        got.append(factory("us-east-1"))
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert made == ["us-east-1"]
+    assert len({id(c) for c in got}) == 1
