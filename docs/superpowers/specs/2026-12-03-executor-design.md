@@ -485,8 +485,8 @@ Automatic actions use the user `executor`.
 **Compose:**
 - Adds `migrate` and `executor`.
 - The executor mounts `~/.aws` read-only, like agent-api, but uses a **different profile**. Compose refuses to
-  start if `EXECUTOR_AWS_PROFILE` is unset or equals `AWS_PROFILE`. The check runs in the executor's startup
-  (my call).
+  start if `EXECUTOR_AWS_PROFILE` is unset or equals `AGENT_API_AWS_PROFILE` (compose passes agent-api's
+  `AWS_PROFILE` under that name). The check runs in the executor's startup (my call).
 - The frontend's `EXECUTOR_URL` becomes `http://executor:8000`.
 - Only the frontend publishes a port, as before.
 

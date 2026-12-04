@@ -108,7 +108,8 @@ def _submit(ctx: StepContext, apply_now: bool) -> Failed | None:
 
 
 class PreSnapshot:
-    """`pre-<cr_id>-<yyyymmddhhmm>`; a cluster snapshot of the live cluster for an Aurora member."""
+    """`dbops-pre-<cr_id lower>-<yyyymmddhhmm>` (see snapshot_name); a cluster snapshot of the live cluster for
+    an Aurora member."""
     name = "pre_snapshot"
     writes = True
 

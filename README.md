@@ -132,6 +132,11 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    Put its credentials in a second profile in `~/.aws` and set `EXECUTOR_AWS_PROFILE` in `.env`. Compose maps it to
    the executor container's `AWS_PROFILE`; `~/.aws` is mounted read-only. The executor refuses to start if
    `EXECUTOR_AWS_PROFILE` is unset or equals agent-api's `AWS_PROFILE`.
+
+   **SSO profiles:** an IAM Identity Center (SSO) profile refreshes its token by writing to `~/.aws/sso/cache`,
+   which the read-only mount forbids, so the executor fails once the cached token expires. Use access keys for the
+   executor's profile, or mount `~/.aws/sso/cache` read-write in addition (and run `aws sso login --profile
+   <executor profile>` on the host when it expires).
 2. **What the policy allows** (every write is narrowed by tags; the executor's own checks are the first line, the
    policy is the backstop):
    - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:demo=true`). Tag changes
