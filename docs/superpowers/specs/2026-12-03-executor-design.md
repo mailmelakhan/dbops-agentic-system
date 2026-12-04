@@ -558,6 +558,51 @@ improvised fallback.
 3. **Aurora:** cluster restore plus `CreateDBInstance` works with the source's subnet group and security groups.
 4. **`DescribeEvents`:** the categories used to judge a restore test.
 
+### Results (spikes run 2026-12-03, us-east-1, `scripts/spikes/spike_rds.py`)
+
+1. **Cancel: works (2026-12-03).** `ModifyDBInstance(DBInstanceClass=db.t4g.small, ApplyImmediately=false)` showed
+   `PendingModifiedValues={DBInstanceClass: db.t4g.small}`. Resubmitting the current class (`db.t4g.micro`,
+   `ApplyImmediately=false`) cleared it: `PendingModifiedValues` was `{}` on the first re-read after the call. The §7.4
+   cancel design stands.
+2. **Tag conditions (2026-12-03):** simulated with `iam simulate-custom-policy` only (no IAM resources created), draft
+   statements in `spike_rds.py`. All 16 cases behaved as intended: `ModifyDBInstance` allowed with
+   `aws:ResourceTag/dbops:demo=true`, denied untagged or `=false`; `DeleteDBInstance`/`DeleteDBCluster` denied without
+   `dbops:restore-test`; `AddTagsToResource`/`RemoveTagsFromResource` on the scope tag denied via
+   `ForAllValues:StringNotEquals aws:TagKeys`; restore allowed only with `aws:RequestTag/dbops:restore-test=true`;
+   snapshot create allowed on a tagged source and only for a target with `aws:RequestTag/dbops:created-by=executor`;
+   snapshot delete only with `aws:ResourceTag/dbops:created-by=executor`. The simulator does not model real RDS
+   authorization (e.g. which resource types a call checks, or tag-on-create via `AddTagsToResource`), so this is
+   necessary, not sufficient. Task 13 should still re-check with a real restricted principal when possible.
+3. **Aurora restore: works with the planned parameters (2026-12-03).** `RestoreDBInstanceFromDBSnapshot` with the
+   source's subnet group and security groups, `PubliclyAccessible=false` and tags went `available`.
+   `RestoreDBClusterFromSnapshot(Engine=aurora-postgresql, DBSubnetGroupName, VpcSecurityGroupIds, Tags)` then
+   `CreateDBInstance(DBInstanceIdentifier=<cluster id>, DBClusterIdentifier=<cluster id>, Engine=aurora-postgresql,
+   DBInstanceClass=db.t4g.medium, PubliclyAccessible=false, Tags)` went `available`. Notes for Task 11:
+   - the cluster restore needs `Engine` (required), and `DBSubnetGroupName` is a name string
+     (`DescribeDBClusters.DBSubnetGroup`) while the instance's is `DBSubnetGroup.DBSubnetGroupName`;
+   - the cluster restore does not restore the member: the instance class must be supplied from the source member;
+   - the restored resources carried only the tags passed in the request: the snapshot's own tags
+     (`dbops:demo`) were not inherited, so the restore must pass its tags explicitly;
+   - nothing beyond the plan was required. Wall time: instance restore about 6 min, Aurora cluster plus member about
+     4 min (the cluster went `available` before the member was created).
+4. **`DescribeEvents` categories (2026-12-03; event times are UTC):** on a successful restore the instance shows
+   `restoration` ("Restored from snapshot ..."), `availability` ("DB instance restarted"), `backup`; the Aurora member
+   shows `creation` ("DB instance created") and `availability`; the Aurora cluster shows `creation` ("DB cluster
+   created from snapshot ..."). Some events have an empty category list (the `max_wal_senders` adjustment) and
+   `notification` appeared ("Cluster topology is updated"). No `failure`, `recovery` or `low storage` event appeared, as
+   expected: failures could not be provoked cheaply, so `failure`/`recovery` as the failure set is not verified here;
+   it comes from the AWS event category list. Judge success by the status becoming `available`, and treat
+   `failure`/`failover`-free event history as supporting evidence only; do not require a `creation`/`restoration` event
+   (restored instances show `restoration`, not `creation`).
+5. **Parent-cluster tag condition: none exists for member instances (2026-12-03). Needs the user's decision before
+   Task 13.** The Service Authorization Reference for Amazon RDS lists, for `ModifyDBInstance`, resource type `db`
+   only, with keys `aws:ResourceTag/${TagKey}`, `rds:db-tag/${TagKey}` and instance attributes (`rds:DatabaseClass`,
+   `rds:DatabaseEngine`, ...). The `rds:cluster-tag/${TagKey}` key exists but is attached to the `cluster` resource
+   type (e.g. `AddTagsToResource`/`RemoveTagsFromResource` on a cluster ARN), not to `ModifyDBInstance` on a member.
+   Nothing in the reference expresses "the parent cluster carries tag X" for an instance action (read from the
+   documentation; not tested against a restricted principal). The §11 choice stands: require Aurora members to carry
+   the scope tag too, or rely on the executor's own check alone for member writes.
+
 ## 14. Left to the builder
 
 - Table column types, indexes beyond those named here, module layout inside `services/executor`.
