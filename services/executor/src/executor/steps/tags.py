@@ -63,12 +63,15 @@ class VerifyTags:
         if isinstance(found, Failed):
             return found
         _, tags = found
-        have = {k: v for k, v in tags.items() if not k.startswith("aws:")}
-        want = ctx.cr["params"]["after"]
+        scope = ctx.settings.scope_tag_key
+        have = {k: v for k, v in tags.items() if not k.startswith("aws:") and k != scope}
+        want = {k: v for k, v in ctx.cr["params"]["after"].items() if k != scope}
         if have != want:
             wrong = sorted(k for k in set(have) | set(want) if have.get(k) != want.get(k))
-            return Failed(f"The tags don't match what was requested after the change (differs on: {', '.join(wrong)})",
-                          "verify_failed")
+            outside = sorted(set(wrong) - set(ctx.cr["params"]["before"]) - set(want))
+            note = (f"The tag set changed outside DB Ops (unexpected keys: {', '.join(outside)})" if outside
+                    else "The tags don't match what was requested after the change")
+            return Failed(f"{note} (differs on: {', '.join(wrong)})", "verify_failed")
         return Done({"message": f"Tags on {ctx.cr['database']['identifier']} now match the request"})
 
 

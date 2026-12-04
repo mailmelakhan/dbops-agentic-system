@@ -95,9 +95,13 @@ class DeleteSnapshot:
 
     def begin(self, ctx: StepContext):
         kind, ident = _kind(ctx), ctx.cr["params"]["snapshot_identifier"]
-        if ctx.view.snapshot(ctx.cr["database"]["region"], kind, ident) is None:
+        region = ctx.cr["database"]["region"]
+        snap = ctx.view.snapshot(region, kind, ident)
+        if snap is None:
             ctx.state["already_gone"] = True
             return
+        if ctx.view.tags(region, _arn(snap)).get("dbops:created-by") != "executor":
+            return Failed(f"{ident} wasn't created by DB Ops; not deleting it", "not_allowed")
         try:
             if kind == "cluster":
                 op, resp = "DeleteDBClusterSnapshot", ctx.rds.delete_db_cluster_snapshot(
@@ -127,6 +131,9 @@ class AwaitDeleted:
         ident = ctx.cr["params"]["snapshot_identifier"]
         if ctx.view.snapshot(ctx.cr["database"]["region"], _kind(ctx), ident) is None:
             return Done({"message": f"Snapshot {ident} was deleted"})
+        started = ctx.state.get("started_at")
+        if started and ctx.now - datetime.fromisoformat(started) >= _timeout(ctx):
+            return Failed("AWS is still deleting the snapshot; check the console", "timeout")
         return Wait(POLL_S)
 
 

@@ -41,6 +41,7 @@ class FakeRds:
             for e in ("postgres", "mysql", "aurora-postgresql")
             for c in ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro", "db.r6g.large")]
         self.calls: list[tuple[str, dict]] = []
+        self.request_id: str | None = None  # fixed RequestId for write responses (default fake-req-<n>)
         self._fail: dict[str, list[str]] = {}
 
     # test hooks -------------------------------------------------------------------------------
@@ -117,7 +118,7 @@ class FakeRds:
             self._fail_with(op, queue.pop(0))
 
     def _meta(self) -> dict:
-        return {"RequestId": f"fake-req-{len(self.calls)}", "HTTPStatusCode": 200}
+        return {"RequestId": self.request_id or f"fake-req-{len(self.calls)}", "HTTPStatusCode": 200}
 
     def _fail_with(self, op: str, code: str, message: str | None = None):
         raise ClientError({"Error": {"Code": code, "Message": message or f"{code} (fake)"}}, _pascal(op))

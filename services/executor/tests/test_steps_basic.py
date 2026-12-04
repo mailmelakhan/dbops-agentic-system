@@ -267,3 +267,60 @@ def test_each_aws_write_audited_with_request_id(engine, fake, run):
     drain(run, n=3)
     [w] = audits(engine, sid, "aws.write")
     assert (w["tool"], w["detail"].startswith(f"{SNAP}; request_id=fake-req-")) == ("CreateDBSnapshot", True)
+
+
+def _old_snap(fake, snap_tags):
+    fake.add_instance("pg-1", tags={KEY: VAL})
+    arn = fake._arn("snapshot", "old-snap")
+    fake.snapshots["old-snap"] = {"DBSnapshotIdentifier": "old-snap", "DBInstanceIdentifier": "pg-1",
+                                  "Engine": "postgres", "Status": "available", "SnapshotType": "manual",
+                                  "DBSnapshotArn": arn}
+    fake.tags[arn] = snap_tags
+
+
+def _prechecked(engine, cr_id):
+    with engine.begin() as conn:
+        conn.execute(sa.update(jobs_t).where(jobs_t.c.cr_id == cr_id).values(step_state={"prechecked": True}))
+
+
+def test_delete_snapshot_refuses_untagged_at_execution(engine, fake, run):
+    _old_snap(fake, {"owner": "someone"})
+    cr_id = start(engine, delete_fields())
+    _prechecked(engine, cr_id)
+    drain(run)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"
+    assert row["status_reason"] == "old-snap wasn't created by DB Ops; not deleting it"
+    assert "delete_db_snapshot" not in ops(fake)
+
+
+def test_delete_snapshot_timeout(engine, fake, run, settings):
+    _old_snap(fake, {"dbops:created-by": "executor"})
+    cr_id = start(engine, delete_fields())
+    drain(run, n=4)
+    assert cr_row(engine, cr_id)["status"] == "executing"
+    run.clock["now"] += timedelta(hours=settings.snapshot_timeout_h)
+    drain(run, advance=30)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"
+    assert row["status_reason"] == "AWS is still deleting the snapshot; check the console"
+
+
+def test_tags_verify_ignores_scope_key(engine, fake, run):
+    inst = fake.add_instance("pg-1", tags={KEY: VAL, "env": "dev"})
+    cr_id = tag_cr(engine, {"env": "dev"}, {"env": "prod"})  # the CR's sets omit the scope tag
+    drain(run)
+    assert cr_row(engine, cr_id)["status"] == "succeeded"
+    assert fake.tags[inst["DBInstanceArn"]][KEY] == VAL
+
+
+def test_tags_verify_reports_outside_changes(engine, fake, run):
+    inst = fake.add_instance("pg-1", tags={KEY: VAL, "env": "dev"})
+    cr_id = tag_cr(engine, {"env": "dev"}, {"env": "prod"})
+    run()
+    run()
+    fake.tags[inst["DBInstanceArn"]]["surprise"] = "1"
+    drain(run)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"
+    assert "changed outside DB Ops" in row["status_reason"] and "surprise" in row["status_reason"]

@@ -181,6 +181,7 @@ def assert_failed(engine, cr_id, reason):
 
 
 def test_tick_runs_begin_then_polls_until_done(engine, fake, pg1, plan, run):
+    fake.request_id = "req-1"
     plan([MakeSnapshot(), Finish()])
     cr_id = start(engine)
 
@@ -192,7 +193,7 @@ def test_tick_runs_begin_then_polls_until_done(engine, fake, pg1, plan, run):
     assert (utc(job["next_run_at"]), job["lease_owner"], job["lease_until"]) == (T0, None, None)
     [write] = audits(engine, cr_id, "aws.write")
     assert (write["user"], write["tool"], write["database"]) == ("executor", "CreateDBSnapshot", "pg-1")
-    assert write["detail"].startswith(f"thing-{cr_id.lower()}; request_id=fake-req-")
+    assert write["detail"] == f"thing-{cr_id.lower()}; request_id=req-1"
 
     run(T0)  # poll: still creating
     assert job_row(engine, cr_id)["step"] == 0
