@@ -395,7 +395,8 @@ validation rejects anything longer.
 Nothing special happens at startup: active jobs with expired or absent leases are simply due.
 - A CR in `executing` whose job is `done` or `failed` is inconsistent. A startup check reports it in the log and
   in an audit row; it is never silently "fixed".
-- The executor's `/healthz` reports whether the worker threads are alive and whether the database is reachable.
+- The executor's `/healthz` reports whether the worker threads are alive and whether the database is reachable,
+  answering 503 when either is not (compose and ECS health checks read the status code).
 
 ## 8. Executor API
 

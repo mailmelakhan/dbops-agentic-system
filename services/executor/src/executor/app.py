@@ -9,6 +9,7 @@ from dbops_core.db import now as db_now
 from dbops_core.errors import install_error_handlers
 from dbops_core.identity import load_roles
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from executor import routes
 from executor.engine import Worker, startup_consistency_check
@@ -76,7 +77,9 @@ def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope
         except sa.exc.SQLAlchemyError:
             db_ok = False
         alive = sum(t.is_alive() for t in app.state.worker_threads)
-        return {"ok": db_ok and alive == app.state.worker_count, "workers": alive, "db": db_ok}
+        ok = db_ok and alive == app.state.worker_count
+        # 503 when not ok: compose's and ECS's health checks look at the status code, not the body
+        return JSONResponse({"ok": ok, "workers": alive, "db": db_ok}, status_code=200 if ok else 503)
 
     app.include_router(routes.router)
     return app

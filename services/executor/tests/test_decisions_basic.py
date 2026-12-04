@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 
+import sqlalchemy as sa
 from dbops_core import audit, crs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
@@ -107,3 +108,19 @@ def test_cancel_a_pending_cr_409(client, engine):
 def test_healthz(client):
     r = client("lakhan").get("/healthz")
     assert r.status_code == 200 and r.json() == {"ok": True, "workers": 0, "db": True}
+
+
+def test_healthz_503_when_a_worker_died(app, client):
+    """I-9: compose (and ECS) treat non-2xx as unhealthy; a 200 with ok=false hid the outage."""
+    app.state.worker_count = 2  # expected two threads, none alive
+    r = client("lakhan").get("/healthz")
+    assert r.status_code == 503 and r.json() == {"ok": False, "workers": 0, "db": True}
+
+
+def test_healthz_503_when_postgres_is_down(app, client, engine, monkeypatch):
+    def broken(*a, **kw):
+        raise sa.exc.OperationalError("SELECT 1", {}, Exception("down"))
+
+    monkeypatch.setattr(engine, "connect", broken)
+    r = client("lakhan").get("/healthz")
+    assert r.status_code == 503 and r.json() == {"ok": False, "workers": 0, "db": False}
