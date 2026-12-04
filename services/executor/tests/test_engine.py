@@ -362,6 +362,9 @@ def test_drift_rechecked_before_first_write_fails_cr_without_write(engine, fake,
     assert_failed(engine, cr_id, reason)
     assert writes(fake) == []
     assert job_row(engine, cr_id)["step_state"].get("states", [{}])[0].get("begun") is not True
+    assert cr_row(engine, cr_id)["progress"][0] == {"step": "applying", "state": "failed", "at": iso(T0)}
+    [step] = audits(engine, cr_id, "change.step")
+    assert (step["user"], step["result"], step["detail"]) == ("executor", "error", f"applying: {reason}")
 
 
 def test_shape_rechecked_before_first_write(engine, fake, pg1, plan, run):
@@ -408,6 +411,98 @@ def test_missing_plan_fails_cr_before_any_write(engine, fake, pg1, run):
     run(T0)
     assert_failed(engine, cr_id, "DB Ops can't run modify_tags changes yet")
     assert writes(fake) == []
+    assert cr_row(engine, cr_id)["progress"][0] == {"step": "applying", "state": "failed", "at": iso(T0)}
+
+
+INTERNAL = "DB Ops hit an internal error running {}; see the executor log"
+
+
+def test_plan_builder_error_fails_cr(engine, fake, pg1, run, monkeypatch):
+    def broken(cr):
+        raise RuntimeError("bug in the plan builder")
+
+    monkeypatch.setitem(registry.PLANS, ("modify_tags", "execute"), broken)
+    cr_id = start(engine)
+    run(T0)
+    assert_failed(engine, cr_id, INTERNAL.format(cr_id))
+    assert cr_row(engine, cr_id)["progress"][0]["state"] == "failed"
+    assert writes(fake) == []
+
+
+def test_precheck_internal_error_fails_cr_without_write(engine, fake, pg1, plan, run, monkeypatch):
+    plan([MakeSnapshot(), Finish()])
+    cr_id = start(engine)
+
+    def broken(cr, view):
+        raise KeyError("params")
+
+    monkeypatch.setattr(eng, "check_drift", broken)
+    run(T0)
+    assert_failed(engine, cr_id, INTERNAL.format(cr_id))
+    assert writes(fake) == []
+
+
+def test_on_failed_raising_ends_cr_failed(engine, fake, pg1, plan, run):
+    def broken(ctxs, i, reason):
+        raise RuntimeError("bug in on_failed")
+
+    plan([Scripted("applying", [Failed("boom")]), Finish()], on_failed=broken)
+    cr_id = start(engine)
+    run(T0)
+    run(T0)
+    assert_failed(engine, cr_id, "boom")
+
+
+def test_repeated_tick_errors_fail_cr_after_five(engine, fake, pg1, plan, settings):
+    def broken(conn, cr, states):
+        raise RuntimeError("bug in finish")
+
+    plan([Scripted("applying", [Done()] * 10)], finish=broken)
+    cr_id = start(engine)
+    now = [T0]
+    w = Worker(engine, view=RdsView(lambda r: fake), factory=lambda r: fake, settings=settings, owner="w1",
+               clock=lambda: now[0], sleep=lambda s: None)
+    assert w.run_once()  # begin
+    for n in range(1, 5):
+        assert w.run_once()  # poll -> Done -> finish raises
+        assert job_row(engine, cr_id)["step_state"]["tick_errors"] == n
+        assert cr_row(engine, cr_id)["status"] == "executing"
+        assert w.run_once() is False  # backed off a minute
+        now[0] += timedelta(seconds=60)
+    assert w.run_once()  # the 5th error in a row ends the CR
+    assert_failed(engine, cr_id, INTERNAL.format(cr_id))
+    assert cr_row(engine, cr_id)["progress"][0]["state"] == "failed"
+
+
+def test_lease_renewed_before_begin_after_slow_precheck(engine, fake, pg1, plan, settings, monkeypatch):
+    now = [T0]
+    common = {"view": RdsView(lambda r: fake), "factory": lambda r: fake, "settings": settings,
+              "clock": lambda: now[0], "sleep": lambda s: None}
+    w1, w2 = Worker(engine, owner="w1", **common), Worker(engine, owner="w2", **common)
+    real_drift = eng.check_drift
+
+    def slow_drift(cr, view):  # throttled reads: the pre-write check takes 100 s
+        now[0] += timedelta(seconds=100)
+        return real_drift(cr, view)
+
+    took_over, racing = [], []
+
+    class Racing(MakeSnapshot):
+        def begin(self, ctx):
+            if not racing:  # (asserting here would be swallowed: a step's exception fails the step)
+                racing.append(True)
+                now[0] += timedelta(seconds=30)  # 130 s after the claim, but only 30 s after the renewal
+                took_over.append(w2.run_once())
+            return super().begin(ctx)
+
+    monkeypatch.setattr(eng, "check_drift", slow_drift)
+    plan([Racing(), Finish()])
+    cr_id = start(engine)
+    assert w1.run_once()
+    assert took_over == [False]  # w2 couldn't take the job while w1's create was in flight
+    assert writes(fake) == ["create_db_snapshot"]
+    job = job_row(engine, cr_id)
+    assert job["step_state"]["states"][0]["called"] is True and cr_row(engine, cr_id)["status"] == "executing"
 
 
 def test_on_failed_jumps_to_cleanup_then_finish_decides(engine, fake, pg1, plan, run):

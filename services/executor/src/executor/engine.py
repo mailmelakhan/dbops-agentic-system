@@ -39,6 +39,8 @@ USER = "executor"
 LEASE_S = 120.0
 IDLE_S = 2.0
 TRANSIENT_LIMIT = 8
+TICK_ERROR_LIMIT = 5  # ticks in a row that raised outside a step's begin/poll; then the CR fails
+TICK_ERROR_RETRY_S = 60
 BACKOFF_FIRST_S, BACKOFF_CAP_S = 15, 600
 RUNNABLE = frozenset({"executing", "scheduled", "failed_cleanup_pending"})
 _END_AUDIT = {"succeeded": "change.executed", "failed_cleanup_pending": "change.cleanup_failed",
@@ -196,6 +198,10 @@ def _db_name(cr: dict) -> str | None:
     return (cr.get("database") or {}).get("identifier")
 
 
+def _internal(cr_id: str) -> str:
+    return f"DB Ops hit an internal error running {cr_id}; see the executor log"
+
+
 def _failed_result(reason: str) -> dict:
     return {"outcome": "failed", "message": reason, "report_id": None}
 
@@ -220,9 +226,15 @@ def _commit(engine: sa.Engine, job: dict, owner: str, jstate: dict, *, step: int
 
 def _fail_now(engine: sa.Engine, job: dict, owner: str, jstate: dict, reason: str, step_name: str | None,
               now: datetime) -> None:
-    """End the CR as failed before anything was written to AWS (no plan, or a pre-write check refused)."""
+    """End the CR as failed outside a step's outcome (no plan, a pre-write check refused, repeated tick errors).
+    The named step, or else whichever progress step is active, is marked failed with its change.step row."""
     def change(conn, cr):
-        progress = _mark(cr["progress"], step_name, "failed", now) if step_name else cr["progress"]
+        progress = cr["progress"] or []
+        names = [step_name] if step_name else [p["step"] for p in progress if p.get("state") == "active"]
+        for name in names:
+            progress = _mark(progress, name, "failed", now)
+            write_audit(conn, ts=now, user=USER, action="change.step", result="error", change_request_id=cr["id"],
+                        database=_db_name(cr), detail=f"{name}: {reason}")
         _end(conn, cr, "failed", _failed_result(reason), reason, progress, now)
 
     _commit(engine, job, owner, jstate, status="done", change=change)
@@ -264,7 +276,11 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
     else:  # Failed
         state["failed"] = {"reason": outcome.reason, "code": outcome.code, "at": iso(now)}
         jstate.setdefault("failure", {"step": name, "reason": outcome.reason, "code": outcome.code})
-        target = plan.on_failed(ctxs, index, outcome.reason)
+        try:
+            target = plan.on_failed(ctxs, index, outcome.reason)
+        except Exception:  # a broken failure path ends the CR as failed
+            log.exception("job %s: on_failed raised; ending %s as failed", job["id"], job["cr_id"])
+            target = None
 
         def change(conn, cr):
             progress = _mark(cr["progress"], name, "failed", now)
@@ -281,12 +297,14 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
 
 
 def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings,
-         now: datetime, lease_s: float = LEASE_S) -> None:
+         now: datetime, lease_s: float = LEASE_S, clock: Callable[[], datetime] | None = None) -> None:
     """Run one tick of a claimed job (spec 7.2). `job` is the row jobs.claim returned; its lease_owner fences
     every write. Exceptions other than AWS/check errors raised by a step become Failed; BaseExceptions propagate
-    (the lease then expires and the next tick resumes from what was committed)."""
+    (the lease then expires and the next tick resumes from what was committed). `clock` gives the current time
+    for renewing the lease right before begin() (default: `now`)."""
     owner = job["lease_owner"]
     jstate = copy.deepcopy(job.get("step_state") or {})
+    jstate.pop("tick_errors", None)  # this tick's first commit resets the count of failed ticks
     with engine.connect() as conn:
         cr = crs.get_cr(conn, job["cr_id"])
     try:
@@ -299,6 +317,10 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
             plan = plan_for(cr, job["kind"])
         except NoPlan as exc:
             _fail_now(engine, job, owner, jstate, str(exc), None, now)
+            return
+        except Exception:  # a broken plan builder fails the CR before any write
+            log.exception("job %s: building the plan for %s failed", job["id"], job["cr_id"])
+            _fail_now(engine, job, owner, jstate, _internal(job["cr_id"]), None, now)
             return
 
         states = jstate.setdefault("states", [])
@@ -318,7 +340,11 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
             try:
                 _precheck(cr, view, factory, settings)
                 jstate["prechecked"] = True
-            except (ApiProblem, ScopeUnavailable, *AwsError) as exc:
+            except Exception as exc:  # anything unexpected refuses the write
+                if not isinstance(exc, (ApiProblem, ScopeUnavailable, *AwsError)):
+                    log.exception("job %s: the pre-write check raised", job["id"])
+                    _fail_now(engine, job, owner, jstate, _internal(job["cr_id"]), step.name, now)
+                    return
                 reason = _transient(exc)
                 if reason is None:
                     _fail_now(engine, job, owner, jstate, getattr(exc, "message", None) or readable(exc),
@@ -331,8 +357,9 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
                 if not state.get("begun"):
                     state.update(begun=True, started_at=iso(now))
                     with engine.begin() as conn:  # committed on its own, before the AWS call
+                        # renew from the current time: the pre-write check may have taken a while
                         if not (jobs.save(conn, job["id"], owner=owner, step_state=jstate)
-                                and jobs.renew(conn, job["id"], owner, now, lease_s)):
+                                and jobs.renew(conn, job["id"], owner, (clock or (lambda: now))(), lease_s)):
                             raise _LeaseLost(job["id"])
                 if not state.get("called"):
                     outcome = step.begin(ctx)
@@ -371,16 +398,29 @@ class Worker:
             return False
         try:
             tick(self.engine, job, view=self.view, factory=self.factory, settings=self.settings, now=now,
-                 lease_s=self.lease_s)
+                 lease_s=self.lease_s, clock=self.clock)
         except Exception:
-            log.exception("job %s: tick failed; retrying in a minute", job["id"])
+            log.exception("job %s: tick failed", job["id"])
             try:
-                with self.engine.begin() as conn:
-                    if jobs.save(conn, job["id"], owner=self.owner, next_run_at=now + timedelta(seconds=60)):
-                        jobs.release(conn, job["id"], owner=self.owner)
+                self._tick_failed(job, now)
             except Exception:
-                log.exception("job %s: couldn't release the lease; it will expire", job["id"])
+                log.exception("job %s: couldn't record the failed tick; the lease will expire", job["id"])
         return True
+
+    def _tick_failed(self, job: dict, now: datetime) -> None:
+        """Count ticks that raised in a row (in step_state, re-read: the tick may have committed part of its work).
+        Retry in a minute; the TICK_ERROR_LIMIT-th ends the CR as failed, clearing its lock."""
+        with self.engine.begin() as conn:
+            stored = conn.execute(sa.select(jobs_t.c.step_state).where(jobs_t.c.id == job["id"])).scalar()
+            jstate = dict(stored or {})
+            n = jstate["tick_errors"] = jstate.get("tick_errors", 0) + 1
+            if n < TICK_ERROR_LIMIT:
+                if jobs.save(conn, job["id"], owner=self.owner, step_state=jstate,
+                             next_run_at=now + timedelta(seconds=TICK_ERROR_RETRY_S)):
+                    jobs.release(conn, job["id"], owner=self.owner)
+                return
+        log.error("job %s: %d failed ticks in a row; ending %s as failed", job["id"], n, job["cr_id"])
+        _fail_now(self.engine, job, self.owner, jstate, _internal(job["cr_id"]), None, now)
 
     def run_forever(self, stop: threading.Event) -> None:
         sleep = self.sleep or stop.wait
