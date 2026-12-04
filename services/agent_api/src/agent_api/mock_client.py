@@ -3,8 +3,7 @@
 import logging
 
 import httpx
-
-from agent_api.errors import ApiProblem
+from dbops_core.errors import ApiProblem
 
 log = logging.getLogger(__name__)
 

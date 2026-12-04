@@ -1,8 +1,9 @@
 """The agent's system prompt (design §7.6)."""
 
+from dbops_core.identity import Role
+from dbops_core.scope import ScopeSet
+
 from agent_api.guard import ALLOWED_OPERATIONS
-from agent_api.identity import Role
-from agent_api.scope import ScopeSet
 
 _PROPOSE = {
     Role.READ: [],

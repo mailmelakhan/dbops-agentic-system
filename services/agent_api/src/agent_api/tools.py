@@ -5,12 +5,12 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from dbops_core.errors import ApiProblem
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopeResolver, ScopeUnavailable
 from strands import tool
 
-from agent_api.errors import ApiProblem
-from agent_api.identity import Caller, Role
 from agent_api.proposals import ProposalError, Proposer
-from agent_api.scope import ScopeResolver, ScopeUnavailable
 
 log = logging.getLogger(__name__)
 PENDING_NOTE = "Needs approval on the Approvals page"

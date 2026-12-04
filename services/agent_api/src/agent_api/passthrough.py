@@ -1,10 +1,9 @@
 """Forward change-request, audit and report endpoints to the mock backend unchanged."""
 
 import httpx
+from dbops_core.errors import ApiProblem
+from dbops_core.identity import CallerDep
 from fastapi import APIRouter, Depends, Request, Response
-
-from agent_api.errors import ApiProblem
-from agent_api.identity import CallerDep
 
 _FORWARD_HEADERS = ("X-DBOps-Service-Token", "X-DBOps-User")
 _RETURN_HEADERS = ("Content-Type", "Content-Disposition")

@@ -3,8 +3,8 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from agent_api.app import create_app
-from agent_api.errors import ApiProblem
 from agent_api.mock_client import MockClient
+from dbops_core.errors import ApiProblem
 from fastapi.testclient import TestClient
 from mock_backend.app import create_app as create_mock_app
 from mock_backend.clock import FakeClock

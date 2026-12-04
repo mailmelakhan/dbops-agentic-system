@@ -2,7 +2,7 @@ import json
 
 import pytest
 from agent_api.guard import ALLOWED_OPERATIONS, check_command, step_name, target_region
-from agent_api.scope import ScopedDb, ScopeSet
+from dbops_core.scope import ScopedDb, ScopeSet
 
 REGIONS = ("us-east-1",)
 UNKNOWN = "unknown database"

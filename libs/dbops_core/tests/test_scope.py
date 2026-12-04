@@ -1,8 +1,8 @@
 import boto3
 import pytest
-from agent_api.scope import ScopedDb, ScopeResolver, ScopeSet, ScopeUnavailable
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
+from dbops_core.scope import ScopedDb, ScopeResolver, ScopeSet, ScopeUnavailable
 
 TAG = [{"Key": "dbops:demo", "Value": "true"}]
 NOTAG = []

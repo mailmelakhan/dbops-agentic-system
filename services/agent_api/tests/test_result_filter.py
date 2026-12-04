@@ -2,7 +2,7 @@ import json
 
 import pytest
 from agent_api.result_filter import WITHHELD, filter_result, truncate, unwrap_tool_result
-from agent_api.scope import ScopedDb, ScopeSet
+from dbops_core.scope import ScopedDb, ScopeSet
 
 REGION = "us-east-1"
 ACCOUNT = "123"

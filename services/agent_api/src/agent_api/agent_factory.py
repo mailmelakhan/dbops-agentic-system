@@ -2,12 +2,12 @@
 
 from typing import Any
 
+from dbops_core.identity import Caller
 from strands import Agent
 from strands.models.litellm import LiteLLMModel
 from strands.tools.executors import SequentialToolExecutor
 
 from agent_api.hooks import RunHooks
-from agent_api.identity import Caller
 from agent_api.prompt import system_prompt
 from agent_api.settings import Settings
 

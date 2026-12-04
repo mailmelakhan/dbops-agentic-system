@@ -2,11 +2,11 @@ from datetime import UTC, datetime
 
 import boto3
 import pytest
-from agent_api.identity import Caller, Role
 from agent_api.mock_client import MockClient
-from agent_api.proposals import ProposalError, Proposer, window_state
-from agent_api.scope import ScopedDb, ScopeSet
+from agent_api.proposals import ProposalError, Proposer
 from botocore.stub import Stubber
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb, ScopeSet
 from jsonschema import Draft202012Validator
 from mock_backend.app import create_app as create_mock_app
 from mock_backend.clock import FakeClock
@@ -225,22 +225,6 @@ def test_out_of_scope_refused(proposer, mock):
 def test_ambiguous_id_refused(proposer):
     with pytest.raises(ProposalError, match="both is both an instance and a cluster; say which"):
         proposer.create_snapshot(SAFE, None, "both")
-
-
-def test_window_wraps_sunday_to_monday():
-    w = "sun:23:30-mon:00:30"
-    sun_2345 = datetime(2026, 11, 22, 23, 45, tzinfo=UTC)
-    mon_0015 = datetime(2026, 11, 23, 0, 15, tzinfo=UTC)
-    mon_0100 = datetime(2026, 11, 23, 1, 0, tzinfo=UTC)
-    assert window_state(w, sun_2345) == (True, "2026-11-29T23:30:00Z")
-    assert window_state(w, mon_0015) == (True, "2026-11-29T23:30:00Z")
-    assert window_state(w, mon_0100) == (False, "2026-11-29T23:30:00Z")
-
-
-def test_window_wraps_week_end():
-    w = "sat:23:00-sun:01:00"
-    assert window_state(w, datetime(2026, 11, 22, 0, 30, tzinfo=UTC)) == (True, "2026-11-28T23:00:00Z")
-    assert window_state(w, datetime(2026, 11, 22, 2, 0, tzinfo=UTC)) == (False, "2026-11-28T23:00:00Z")
 
 
 def test_aws_error_becomes_proposal_error(proposer, aws, mock):

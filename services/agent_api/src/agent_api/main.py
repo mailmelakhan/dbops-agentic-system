@@ -5,6 +5,7 @@ from functools import partial
 
 import boto3
 import yaml
+from dbops_core.scope import ScopeResolver
 from fastapi import FastAPI
 
 from agent_api.app import create_app
@@ -13,7 +14,6 @@ from agent_api.mcp import aws_tools_provider
 from agent_api.mock_client import MockClient
 from agent_api.proposals import Proposer
 from agent_api.runner import Runner
-from agent_api.scope import ScopeResolver
 from agent_api.settings import load_settings
 from agent_api.store import Store
 

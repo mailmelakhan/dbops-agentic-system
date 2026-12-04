@@ -1,9 +1,11 @@
 """Persistence for conversations, messages, runs and run events (design §8). Sync SQLAlchemy 2 Core."""
 
 import uuid
-from datetime import UTC, datetime
 
 import sqlalchemy as sa
+from dbops_core.db import iso as _iso
+from dbops_core.db import make_engine
+from dbops_core.db import now as _now
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 
@@ -58,23 +60,6 @@ class RunActive(Exception):
     """The conversation already has a running run."""
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _iso(ts: datetime) -> str:
-    if ts.tzinfo is None:  # sqlite drops the zone
-        ts = ts.replace(tzinfo=UTC)
-    return ts.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _normalize_url(url: str) -> str:
-    for prefix in ("postgresql://", "postgres://"):
-        if url.startswith(prefix):
-            return "postgresql+psycopg://" + url[len(prefix):]
-    return url
-
-
 def _conversation(row) -> dict:
     return {"id": row.id, "title": row.title, "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at)}
@@ -87,9 +72,7 @@ def _run(row) -> dict:
 
 class Store:
     def __init__(self, url: str):
-        url = _normalize_url(url)
-        kwargs = {"connect_args": {"timeout": 30}} if url.startswith("sqlite") else {"pool_pre_ping": True}
-        self.engine = sa.create_engine(url, **kwargs)
+        self.engine = make_engine(url)
         metadata.create_all(self.engine)
 
     # conversations and messages

@@ -9,12 +9,13 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
+from dbops_core.identity import Caller
+from dbops_core.scope import ScopeResolver, ScopeUnavailable
+
 from agent_api.agent_factory import build_agent
 from agent_api.hooks import RunHooks
-from agent_api.identity import Caller
 from agent_api.mock_client import MockClient
 from agent_api.proposals import Proposer
-from agent_api.scope import ScopeResolver, ScopeUnavailable
 from agent_api.settings import Settings
 from agent_api.store import Store
 from agent_api.tools import build_tools

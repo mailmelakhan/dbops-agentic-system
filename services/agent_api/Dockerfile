@@ -10,6 +10,8 @@ RUN uv tool install --no-cache awslabs.aws-api-mcp-server==1.6.1 \
 WORKDIR /app
 COPY services/agent_api/requirements.lock ./services/agent_api/requirements.lock
 RUN uv pip install --system --no-cache -r services/agent_api/requirements.lock
+COPY libs/dbops_core/ ./libs/dbops_core/
+RUN uv pip install --system --no-cache --no-deps ./libs/dbops_core
 COPY services/agent_api/ ./services/agent_api/
 RUN uv pip install --system --no-cache --no-deps ./services/agent_api
 COPY scripts/smoke_agent_api.py ./scripts/smoke_agent_api.py

@@ -126,3 +126,26 @@ class ScopeResolver:
                 if member_id in by_id and ("instance", member_id) not in chosen:
                     add_instance(by_id[member_id])
         return list(chosen.values())
+
+
+class OutOfScope(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def untagged_cluster_message(cluster: str, key: str, value: str) -> str:
+    return (f"{cluster} must be tagged {key}={value} before DB Ops can change its instances. "
+            "Add the tag in AWS, then approve again.")
+
+
+def change_scope(scope: ScopeSet, identifier: str, region: str, kind: str, key: str, value: str) -> ScopedDb:
+    """The in-scope database a change may touch, else OutOfScope.
+
+    An instance that belongs to a cluster is only changeable when the cluster itself is in scope."""
+    db = scope.get(identifier, region, kind)  # type: ignore[arg-type]
+    if db is None:
+        raise OutOfScope(f"{identifier} is not in scope")
+    if db.kind == "instance" and db.cluster and not scope.contains(db.cluster, db.region, "cluster"):
+        raise OutOfScope(untagged_cluster_message(db.cluster, key, value))
+    return db

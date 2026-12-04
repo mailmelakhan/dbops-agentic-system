@@ -2,17 +2,15 @@
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
-
-from agent_api.identity import Caller, Role
-from agent_api.scope import ScopedDb
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb
+from dbops_core.window import window_state as _window_state
 
 log = logging.getLogger(__name__)
-_WEEK = 7 * 24 * 60
-_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 _PREFERRED_CLASSES = ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro")
 _TIER = {"modify_tags": "LOW", "create_snapshot": "LOW", "restore_test": "MEDIUM",
          "modify_instance_class": "HIGH"}
@@ -36,28 +34,12 @@ def _aws_read(what: str, fn: Callable[[], Any]) -> Any:
         raise ProposalError(f"Couldn't read {what} from AWS") from None
 
 
-def _iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _minute_of_week(spec: str) -> int:
-    day, hh, mm = spec.strip().lower().split(":")
-    return _DAYS.index(day) * 1440 + int(hh) * 60 + int(mm)
-
-
 def window_state(window: str, now: datetime) -> tuple[bool, str]:
-    """(inside_now, next_start ISO) for a "ddd:hh:mm-ddd:hh:mm" UTC window; may wrap past the week end."""
+    """(inside_now, next_start ISO) for a UTC maintenance window; a bad spec is a plain refusal."""
     try:
-        start_s, end_s = window.split("-")
-        start, end = _minute_of_week(start_s), _minute_of_week(end_s)
-    except (ValueError, IndexError) as exc:
-        raise ProposalError(f"Couldn't read the maintenance window {window!r}") from exc
-    now = now.astimezone(UTC).replace(second=0, microsecond=0)
-    now_mow = ((now.weekday() + 1) % 7) * 1440 + now.hour * 60 + now.minute
-    length = (end - start) % _WEEK or _WEEK
-    inside = (now_mow - start) % _WEEK < length
-    delta = (start - now_mow) % _WEEK or _WEEK
-    return inside, _iso(now + timedelta(minutes=delta))
+        return _window_state(window, now)
+    except ValueError as exc:
+        raise ProposalError(str(exc)) from exc
 
 
 class Proposer:

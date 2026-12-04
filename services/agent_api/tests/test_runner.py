@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_api.identity import Caller, Role
 from agent_api.proposals import Proposer
 from agent_api.runner import Runner
-from agent_api.scope import ScopedDb, ScopeSet, ScopeUnavailable
 from agent_api.settings import load_settings
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb, ScopeSet, ScopeUnavailable
 
 _spec = importlib.util.spec_from_file_location("agent_api_test_fakes", Path(__file__).with_name("fakes.py"))
 fakes = importlib.util.module_from_spec(_spec)

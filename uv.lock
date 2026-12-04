@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "agent-api",
     "db-ops",
+    "dbops-core",
     "dbops-frontend",
     "mock-backend",
 ]
@@ -21,6 +22,7 @@ version = "0.1.0"
 source = { editable = "services/agent_api" }
 dependencies = [
     { name = "boto3" },
+    { name = "dbops-core" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
@@ -33,6 +35,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "boto3" },
+    { name = "dbops-core", editable = "libs/dbops_core" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
@@ -373,6 +376,7 @@ source = { virtual = "." }
 dev = [
     { name = "agent-api" },
     { name = "bcrypt" },
+    { name = "dbops-core" },
     { name = "dbops-frontend" },
     { name = "httpx" },
     { name = "jsonschema" },
@@ -389,6 +393,7 @@ dev = [
 dev = [
     { name = "agent-api", editable = "services/agent_api" },
     { name = "bcrypt", specifier = ">=4.2" },
+    { name = "dbops-core", editable = "libs/dbops_core" },
     { name = "dbops-frontend", editable = "frontend" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.23" },
@@ -397,6 +402,27 @@ dev = [
     { name = "pytest", specifier = ">=8.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.8" },
+]
+
+[[package]]
+name = "dbops-core"
+version = "0.1.0"
+source = { editable = "libs/dbops_core" }
+dependencies = [
+    { name = "boto3" },
+    { name = "fastapi" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pyyaml" },
+    { name = "sqlalchemy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "boto3" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "sqlalchemy", specifier = ">=2" },
 ]
 
 [[package]]
