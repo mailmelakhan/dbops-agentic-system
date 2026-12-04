@@ -6,7 +6,9 @@ import uuid
 
 import pytest
 import sqlalchemy as sa
-from agent_api.store import RunActive, Store, metadata
+from agent_api.store import RunActive, Store
+from dbops_core.migrate import upgrade
+from dbops_core.schema import metadata
 
 URL = os.environ.get("DBOPS_TEST_PG_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="DBOPS_TEST_PG_URL not set")
@@ -14,9 +16,12 @@ pytestmark = pytest.mark.skipif(not URL, reason="DBOPS_TEST_PG_URL not set")
 
 @pytest.fixture
 def pg_store():
+    upgrade(URL)
     store = Store(URL)
     yield store
     metadata.drop_all(store.engine)  # leave the database as found
+    with store.engine.begin() as c:
+        c.execute(sa.text("DROP TABLE IF EXISTS alembic_version"))
     store.engine.dispose()
 
 

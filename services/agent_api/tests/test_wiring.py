@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 from agent_api import main, mcp
 from agent_api.settings import load_settings
+from dbops_core.migrate import upgrade
 from fastapi.testclient import TestClient
 
 
@@ -106,6 +107,7 @@ def test_build_from_env(monkeypatch, users_file, tmp_path):
            "DBOPS_USERS_FILE": str(users_file), "DBOPS_SERVICE_TOKEN": "tok", "DBOPS_PRICES_FILE": str(prices)}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    upgrade(env["DATABASE_URL"])
     with TestClient(main.build_from_env()) as client:
         assert client.get("/healthz").status_code == 200
 
@@ -134,6 +136,7 @@ def test_build_from_env_llm_api_key_is_enough(monkeypatch, users_file, tmp_path)
            "DBOPS_SERVICE_TOKEN": "tok", "DBOPS_PRICES_FILE": str(prices)}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    upgrade(env["DATABASE_URL"])
     with TestClient(main.build_from_env()) as client:
         assert client.get("/healthz").status_code == 200
 

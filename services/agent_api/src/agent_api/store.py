@@ -6,54 +6,8 @@ import sqlalchemy as sa
 from dbops_core.db import iso as _iso
 from dbops_core.db import make_engine
 from dbops_core.db import now as _now
-from sqlalchemy.dialects.postgresql import JSONB
+from dbops_core.schema import conversations, messages, metadata, run_events, runs  # noqa: F401
 from sqlalchemy.exc import IntegrityError
-
-metadata = sa.MetaData()
-JSONType = sa.JSON().with_variant(JSONB(), "postgresql")
-TS = sa.DateTime(timezone=True)
-
-conversations = sa.Table(
-    "conversations", metadata,
-    sa.Column("id", sa.String, primary_key=True),
-    sa.Column("username", sa.String, nullable=False, index=True),
-    sa.Column("title", sa.String, nullable=False),
-    sa.Column("created_at", TS, nullable=False),
-    sa.Column("updated_at", TS, nullable=False),
-)
-messages = sa.Table(
-    "messages", metadata,
-    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
-    sa.Column("conversation_id", sa.String, sa.ForeignKey("conversations.id"), nullable=False, index=True),
-    sa.Column("role", sa.String, nullable=False),
-    sa.Column("text", sa.Text, nullable=False),
-    sa.Column("tool_steps", JSONType, nullable=False),
-    sa.Column("change_request_ids", JSONType, nullable=False),
-    sa.Column("run_id", sa.String, nullable=True),
-    sa.Column("created_at", TS, nullable=False),
-)
-runs = sa.Table(
-    "runs", metadata,
-    sa.Column("run_id", sa.String, primary_key=True),
-    sa.Column("conversation_id", sa.String, sa.ForeignKey("conversations.id"), nullable=False, index=True),
-    sa.Column("username", sa.String, nullable=False),
-    sa.Column("status", sa.String, nullable=False),
-    sa.Column("error", sa.Text, nullable=True),
-    sa.Column("cancel_requested", sa.Boolean, nullable=False, default=False),
-    sa.Column("started_at", TS, nullable=False),
-    sa.Column("ended_at", TS, nullable=True),
-)
-run_events = sa.Table(
-    "run_events", metadata,
-    sa.Column("run_id", sa.String, sa.ForeignKey("runs.run_id"), primary_key=True),
-    sa.Column("seq", sa.Integer, primary_key=True),
-    sa.Column("payload", JSONType, nullable=False),
-    sa.Column("created_at", TS, nullable=False),
-)
-_one_active = sa.Index(
-    "runs_one_active", runs.c.conversation_id, unique=True,
-    postgresql_where=runs.c.status == "running", sqlite_where=runs.c.status == "running",
-)
 
 
 class RunActive(Exception):
@@ -73,7 +27,6 @@ def _run(row) -> dict:
 class Store:
     def __init__(self, url: str):
         self.engine = make_engine(url)
-        metadata.create_all(self.engine)
 
     # conversations and messages
     def create_conversation(self, user: str) -> dict:

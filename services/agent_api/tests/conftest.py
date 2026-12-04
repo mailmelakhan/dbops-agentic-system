@@ -8,6 +8,7 @@ import yaml
 from agent_api.app import create_app
 from agent_api.settings import load_settings
 from agent_api.store import Store
+from dbops_core.migrate import upgrade
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
@@ -33,6 +34,7 @@ def settings(users_file, tmp_path):
 
 @pytest.fixture
 def store(settings):
+    upgrade(settings.database_url)
     return Store(settings.database_url)
 
 

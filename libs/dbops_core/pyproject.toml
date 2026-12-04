@@ -9,7 +9,11 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "PyYAML>=6",
     "boto3",
+    "alembic>=1.13",
 ]
+
+[project.scripts]
+dbops-migrate = "dbops_core.migrate:main"
 
 [build-system]
 requires = ["hatchling"]
