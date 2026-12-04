@@ -30,6 +30,8 @@ CLEANUP = 3  # index of cleaned_up in the plan
 BAD_STATUSES = {"failed", "storage-full", "restore-error"}
 INSTANCE_EXISTS = ("DBInstanceAlreadyExists",)
 CLUSTER_EXISTS = ("DBClusterAlreadyExistsFault",)
+INVALID_STATE = ("InvalidDBInstanceState", "InvalidDBInstanceStateFault", "InvalidDBClusterStateFault")
+DELETABLE = {"available", "failed", "stopped", "storage-full", "restore-error"}
 NOT_FOUND = ("DBInstanceNotFound", "DBInstanceNotFoundFault", "DBClusterNotFoundFault", "DBClusterNotFound")
 
 
@@ -66,6 +68,11 @@ def _status(item: dict) -> str:
 
 def _bad(status: str) -> bool:
     return status in BAD_STATUSES or status.startswith(("incompatible", "inaccessible"))
+
+
+def _deletable(status: str) -> bool:
+    """A status AWS accepts a delete in; anything else (creating, modifying, backing-up, ...) is waited out."""
+    return status in DELETABLE or status.startswith(("incompatible", "inaccessible"))
 
 
 def _restore_started(ctx: StepContext) -> datetime:
@@ -227,10 +234,18 @@ class Verified:
 # --- cleaned_up ----------------------------------------------------------------------------------------------
 
 
+class _NotYet(Exception):
+    """The resource is in a state that can't be deleted yet (creating, modifying, backing-up, ...)."""
+
+
 class CleanedUp:
     """Always runs. Deletes only what carries dbops:restore-test=true and dbops:cr=<this CR>, re-reading the tags
     right before each delete. The deletes happen in poll, so `writes` is False: no pre-write check (the drift
-    check would refuse, because the temporary resources exist by now)."""
+    check would refuse, because the temporary resources exist by now).
+
+    A resource in a transitional state (or a delete refused with InvalidDB*State) is waited out without counting,
+    until `restore_timeout_min` after cleanup started; after that it counts as a failure. Failures in a row retry
+    after 60, 300 and 900 s; the next one records `cleanup = "stuck"`."""
 
     name = "cleaned_up"
     writes = False
@@ -240,18 +255,31 @@ class CleanedUp:
 
     def poll(self, ctx: StepContext):
         try:
-            return self._step(ctx)
+            outcome = self._step(ctx)
         except Exception as exc:  # every failure counts against the retry budget
-            if isinstance(exc, AwsError):
+            if isinstance(exc, _NotYet):
+                reason = str(exc)
+            elif isinstance(exc, AwsError):
                 reason = readable(exc)
+                if _code(exc) in INVALID_STATE:
+                    exc = _NotYet(reason)
             else:
                 log.exception("restore cleanup for %s raised", ctx.cr["id"])
                 reason = "DB Ops hit an internal error during cleanup; see the executor log"
+            if isinstance(exc, _NotYet) and not self._past_deadline(ctx):
+                return Wait(POLL_S)
             n = ctx.state["failures"] = ctx.state.get("failures", 0) + 1
             ctx.state["last_error"] = reason
             if n <= len(CLEANUP_RETRIES_S):
                 return Wait(CLEANUP_RETRIES_S[n - 1])
             return self._stuck(ctx, f"cleanup failed {n} times in a row, last: {reason}")
+        ctx.state["failures"] = 0  # progress: the count is of failures in a row
+        return outcome
+
+    def _past_deadline(self, ctx: StepContext) -> bool:
+        started = ctx.state.get("started_at")
+        return bool(started) and ctx.now - datetime.fromisoformat(started) >= timedelta(
+            minutes=ctx.settings.restore_timeout_min)
 
     def _stuck(self, ctx: StepContext, why: str) -> Done:
         left = [f"{kind} {_temp(ctx)}" for kind in self._kinds(ctx)]
@@ -272,8 +300,11 @@ class CleanedUp:
             if not _ours(ctx, ctx.view.tags(region, _arn(item))):
                 skipped.append(f"left {kind} {temp} alone: it wasn't created by this change")
                 continue
-            if _status(item) == "deleting":
+            status = _status(item)
+            if status == "deleting":
                 return self._waiting(ctx)
+            if not _deletable(status):
+                raise _NotYet(f"{kind} {temp} is {status}; waiting before deleting it")
             try:
                 if kind == "instance":
                     op, resp = "DeleteDBInstance", ctx.rds.delete_db_instance(
@@ -294,8 +325,7 @@ class CleanedUp:
         return Done({"message": f"Cleanup finished: {detail}"})
 
     def _waiting(self, ctx: StepContext):
-        started = ctx.state.get("started_at")
-        if started and ctx.now - datetime.fromisoformat(started) >= timedelta(minutes=ctx.settings.restore_timeout_min):
+        if self._past_deadline(ctx):
             return self._stuck(ctx, f"AWS was still deleting after {ctx.settings.restore_timeout_min} minutes")
         return Wait(POLL_S)
 
@@ -360,6 +390,23 @@ def _finish_retry(conn: sa.Connection, cr: dict, states: list[dict]) -> tuple:
     return _status_and_result(cr, result, stuck, test, test_reason)
 
 
+def _on_abort(job_kind: str, states: list[dict], cr: dict, reason: str) -> tuple | None:
+    """Repeated internal errors: once restoring has begun (or during a cleanup retry), temporary resources may
+    exist, so the CR goes red (failed_cleanup_pending) rather than failed. A refusal before any write stays failed."""
+    if job_kind == "execute" and not (states and states[0].get("begun")):
+        return None
+    temp = cr["params"]["temporary_identifier"]
+    kinds = ["cluster", "instance"] if cr["database"]["kind"] == "cluster" else ["instance"]
+    detail = f"{' and '.join(f'{k} {temp}' for k in kinds)} may still exist"
+    why = (f"{reason}. The temporary resources ({detail}) may still exist and need cleanup; a PRIVILEGED user can "
+           "retry cleanup.")
+    merge = {"outcome": "failed", "message": why, "cleanup": "stuck", "cleanup_detail": detail}
+    if job_kind == "execute":
+        test, test_reason = restore_report.outcome(states)
+        merge.update(test_outcome=test, test_reason=test_reason, report_id=None)
+    return "failed_cleanup_pending", merge, why
+
+
 def _retry_audit(status: str) -> tuple[str, str]:
     if status == "failed_cleanup_pending":
         return "change.cleanup_failed", "error"
@@ -367,6 +414,7 @@ def _retry_audit(status: str) -> tuple[str, str]:
 
 
 register("restore_test", "execute", lambda cr: StepPlan(
-    steps=[Restoring(), Available(), Verified(), CleanedUp()], on_failed=_on_failed, finish=_finish))
+    steps=[Restoring(), Available(), Verified(), CleanedUp()], on_failed=_on_failed, finish=_finish,
+    on_abort=_on_abort))
 register("restore_test", "cleanup_retry", lambda cr: StepPlan(
-    steps=[CleanedUp()], finish=_finish_retry, end_audit=_retry_audit))
+    steps=[CleanedUp()], finish=_finish_retry, end_audit=_retry_audit, on_abort=_on_abort))

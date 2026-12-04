@@ -179,3 +179,18 @@ def test_describe_events_honours_start_time():
     found = rds.describe_events(SourceType="db-instance", SourceIdentifier="pg-1",
                                 StartTime=datetime(2026, 1, 15, tzinfo=UTC))["Events"]
     assert [e["Message"] for e in found] == ["new"]
+
+
+def test_deleting_a_creating_resource_is_refused():
+    rds = FakeRds()
+    rds.add_instance("pg-1", status="creating")
+    rds.add_cluster("c-1", status="creating")
+    with pytest.raises(ClientError) as e:
+        rds.delete_db_instance(DBInstanceIdentifier="pg-1", SkipFinalSnapshot=True)
+    assert e.value.response["Error"]["Code"] == "InvalidDBInstanceState"
+    with pytest.raises(ClientError) as e:
+        rds.delete_db_cluster(DBClusterIdentifier="c-1", SkipFinalSnapshot=True)
+    assert e.value.response["Error"]["Code"] == "InvalidDBClusterStateFault"
+    rds.advance()
+    rds.delete_db_instance(DBInstanceIdentifier="pg-1", SkipFinalSnapshot=True)
+    rds.delete_db_cluster(DBClusterIdentifier="c-1", SkipFinalSnapshot=True)

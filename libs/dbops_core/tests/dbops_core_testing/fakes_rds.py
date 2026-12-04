@@ -6,7 +6,8 @@ Deleted resources go ``deleting`` and disappear on ``advance()``; instances modi
 ``available``) until ``apply_pending(id)`` simulates the maintenance window. ``fail_next(op, code)`` makes the next call of ``op`` raise a
 botocore ``ClientError``. ``calls`` records every call as ``(op, kwargs)``, failed ones included.
 Instances and clusters carry their subnet group and security groups (an instance's ``DBSubnetGroup`` is a dict, a
-cluster's a plain name, as in AWS); restores take them from the request. A cluster with members can't be deleted.
+cluster's a plain name, as in AWS); restores take them from the request. A cluster with members, or a
+resource still ``creating``, can't be deleted (InvalidDBInstanceState / InvalidDBClusterStateFault).
 """
 
 from datetime import UTC, datetime
@@ -402,6 +403,9 @@ class FakeRds:
         inst = self.instances.get(kw["DBInstanceIdentifier"].lower())
         if inst is None:
             self._fail_with("delete_db_instance", "DBInstanceNotFound", f"DBInstance {kw['DBInstanceIdentifier']} not found.")
+        if inst["DBInstanceStatus"] == "creating":
+            self._fail_with("delete_db_instance", "InvalidDBInstanceState",
+                            f"Instance {inst['DBInstanceIdentifier']} is not in available state.")
         inst["DBInstanceStatus"] = "deleting"
         return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
@@ -410,6 +414,9 @@ class FakeRds:
         cl = self.clusters.get(kw["DBClusterIdentifier"].lower())
         if cl is None:
             self._fail_with("delete_db_cluster", "DBClusterNotFoundFault", f"DBCluster {kw['DBClusterIdentifier']} not found.")
+        if cl["Status"] == "creating":
+            self._fail_with("delete_db_cluster", "InvalidDBClusterStateFault",
+                            f"Cluster {cl['DBClusterIdentifier']} is not in available state.")
         if cl["DBClusterMembers"]:
             self._fail_with("delete_db_cluster", "InvalidDBClusterStateFault",
                             f"Cluster {cl['DBClusterIdentifier']} still has instances.")

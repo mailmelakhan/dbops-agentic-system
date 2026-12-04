@@ -6,13 +6,14 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from botocore.exceptions import ClientError
 from dbops_core import audit, crs, reports
 from dbops_core.identity import Caller, Role
 from dbops_core.schema import jobs as jobs_t
 from executor import decisions, jobs, restore_report
 from executor.aws import RdsView
-from executor.engine import tick
-from executor.steps import restore  # noqa: F401  (registers the plans)
+from executor.engine import TICK_ERROR_LIMIT, Worker, tick
+from executor.steps import restore  # also registers the plans
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
 from cr_helpers import add_cr, db, restore_fields
@@ -114,7 +115,7 @@ def report_text(engine, row, fmt="md"):
 def make_stuck(engine, fake, run):
     """A restore test whose cleanup fails four times in a row (the first try and three retries)."""
     for _ in range(4):
-        fake.fail_next("delete_db_instance", "InvalidDBInstanceState")
+        fake.fail_next("delete_db_instance", "AccessDenied")
     cr_id = start(engine)
     drive(run, fake, n=40, advance=1000)
     return cr_id
@@ -273,7 +274,7 @@ def test_cluster_failure_event_marks_test_failed(engine, fake, run):
 def test_cleanup_three_failures_failed_cleanup_pending(engine, fake, run):
     source_instance(fake)
     for _ in range(4):
-        fake.fail_next("delete_db_instance", "InvalidDBInstanceState")
+        fake.fail_next("delete_db_instance", "AccessDenied")
     cr_id = start(engine)
     waits = []
     for _ in range(40):
@@ -291,9 +292,11 @@ def test_cleanup_three_failures_failed_cleanup_pending(engine, fake, run):
     assert waits[:3] == [60, 300, 900]
     assert states(row)["cleaned_up"] == "failed"
     assert row["result"]["cleanup"] == "stuck" and row["result"]["test_outcome"] == "passed"
-    assert TEMP in row["status_reason"] and "InvalidDBInstanceState" in row["status_reason"]
+    assert TEMP in row["status_reason"] and "AccessDenied" in row["status_reason"]
     assert [a["result"] for a in audits(engine, cr_id, "change.cleanup_failed")] == ["error"]
     assert TEMP in fake.instances  # still there: a person has to look
+    cleanup_steps = [a for a in audits(engine, cr_id, "change.step") if a["detail"].startswith("cleaned_up")]
+    assert [a["result"] for a in cleanup_steps] == ["error"]  # stuck is not a successful step
     assert "stuck" in report_text(engine, row)
 
 
@@ -421,3 +424,197 @@ def test_restore_report_build_unit():
         assert "failed" in text and "cleaned" in text
     assert "| cleaned_up |" in files["md"]
     assert files["csv"].splitlines()[0].startswith("section,")
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------
+
+
+class Crash(BaseException):
+    """The process dies right after an AWS call, before the tick commits."""
+
+
+def after(fake, op, exc):
+    """Make `op` do its real work, then raise `exc` (a crash, or AWS saying the resource already exists)."""
+    real = getattr(fake, op)
+
+    def wrapped(**kw):
+        real(**kw)
+        setattr(fake, op, real)  # once
+        raise exc
+
+    setattr(fake, op, wrapped)
+
+
+def exists(code):
+    return ClientError({"Error": {"Code": code, "Message": "exists"}}, "Op")
+
+
+def test_restoring_adopts_our_instance_after_a_crash(engine, fake, run):
+    source_instance(fake)
+    cr_id = start(engine)
+    after(fake, "restore_db_instance_from_db_snapshot", Crash())
+    with pytest.raises(Crash):
+        run()
+    drive(run, fake, advance=200)  # the lease expires; begin() runs again and finds our instance
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row
+    assert len(calls(fake, "restore_db_instance_from_db_snapshot")) == 1
+    assert TEMP not in fake.instances
+
+
+def test_restoring_adopts_our_instance_on_already_exists(engine, fake, run):
+    source_instance(fake)
+    cr_id = start(engine)
+    after(fake, "restore_db_instance_from_db_snapshot", exists("DBInstanceAlreadyExists"))
+    drive(run, fake)
+    assert cr_row(engine, cr_id)["status"] == "succeeded"
+    assert len(calls(fake, "restore_db_instance_from_db_snapshot")) == 1
+
+
+@pytest.mark.parametrize("exc", [Crash(), exists("DBInstanceAlreadyExists")], ids=["crash", "already_exists"])
+def test_cluster_member_adopted_when_ours(engine, fake, run, exc):
+    source_cluster(fake)
+    cr_id = start(engine, "cluster")
+    after(fake, "create_db_instance", exc)
+    for _ in range(60):
+        try:
+            run(200)
+        except Crash:
+            pass
+        fake.advance()
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row
+    assert len(calls(fake, "create_db_instance")) == 1
+    assert CTEMP not in fake.instances and CTEMP not in fake.clusters
+
+
+def test_cluster_member_not_ours_collides(engine, fake, run):
+    source_cluster(fake)
+    cr_id = start(engine, "cluster")
+    run()  # cluster restore call
+    fake.advance()
+    fake.add_instance(CTEMP, engine="aurora-postgresql", cluster=CTEMP)  # someone else's, untagged
+    drive(run, fake, n=120, advance=120)  # cleanup waits out "has members" until its deadline, then retries
+    row = cr_row(engine, cr_id)
+    assert states(row)["restoring"] == "failed"
+    assert calls(fake, "create_db_instance") == []
+    assert calls(fake, "delete_db_instance") == [] and CTEMP in fake.instances  # never touched
+    # our cluster can't be deleted while someone else's instance is in it: a person has to look
+    assert row["status"] == "failed_cleanup_pending" and "wasn't created by this change" in row["status_reason"]
+
+
+def test_cleanup_waits_for_a_creating_cluster_after_timeout(engine, fake, run, settings):
+    source_cluster(fake)
+    cr_id = start(engine, "cluster")
+    for _ in range(20):  # AWS never finishes the cluster restore
+        run(600)
+        if states(cr_row(engine, cr_id))["cleaned_up"] == "active":
+            break
+    assert states(cr_row(engine, cr_id))["restoring"] == "failed"
+    for _ in range(5):  # cleanup waits; the cluster is still creating
+        run(30)
+    assert calls(fake, "delete_db_cluster") == []
+    drive(run, fake, advance=30)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row  # the test failed (timeout), cleanup finished
+    assert row["result"]["cleanup"] == "cleaned"
+    assert CTEMP not in fake.clusters
+    assert len(calls(fake, "delete_db_cluster")) == 1
+
+
+def test_cleanup_invalid_state_is_waited_out_not_counted(engine, fake, run):
+    source_instance(fake)
+    for _ in range(6):  # more than the retry budget
+        fake.fail_next("delete_db_instance", "InvalidDBInstanceState")
+    cr_id = start(engine)
+    drive(run, fake, advance=30)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row
+    assert len(calls(fake, "delete_db_instance")) == 7
+
+
+def test_cleanup_invalid_state_past_the_deadline_counts(engine, fake, run, settings):
+    source_instance(fake)
+    for _ in range(40):
+        fake.fail_next("delete_db_instance", "InvalidDBInstanceState")
+    cr_id = start(engine)
+    drive(run, fake, n=80, advance=300)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed_cleanup_pending", row
+    assert "InvalidDBInstanceState" in row["status_reason"]
+
+
+def test_cleanup_failures_counted_in_a_row(engine, fake, run):
+    source_cluster(fake)
+    for _ in range(3):
+        fake.fail_next("delete_db_instance", "AccessDenied")
+        fake.fail_next("delete_db_cluster", "AccessDenied")
+    cr_id = start(engine, "cluster")
+    drive(run, fake, n=80, advance=1000)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row  # 3 + 3 failures, never 4 in a row
+    assert CTEMP not in fake.clusters
+
+
+def worker(engine, fake, settings, clock):
+    return Worker(engine, view=RdsView(lambda r: fake), factory=lambda r: fake, settings=settings, owner="w1",
+                  clock=lambda: clock["now"], sleep=lambda s: None)
+
+
+def work(w, fake, clock, n=60, advance=61):
+    for _ in range(n):
+        clock["now"] += timedelta(seconds=advance)
+        w.run_once()
+        fake.advance()
+
+
+def test_repeated_tick_errors_after_restoring_began_end_failed_cleanup_pending(engine, fake, settings,
+                                                                              monkeypatch):
+    source_instance(fake)
+    cr_id = start(engine)
+    monkeypatch.setattr(restore.restore_report, "build", lambda cr, states: 1 / 0)  # finish always raises
+    clock = {"now": T0}
+    work(worker(engine, fake, settings, clock), fake, clock)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed_cleanup_pending", row
+    assert row["lock_key"] is None
+    assert "temporary" in row["status_reason"] and TEMP in row["status_reason"]
+    assert row["result"]["cleanup"] == "stuck" and row["result"]["outcome"] == "failed"
+    assert states(row)["cleaned_up"] == "failed"
+    assert [a["result"] for a in audits(engine, cr_id, "change.cleanup_failed")] == ["error"]
+    assert audits(engine, cr_id, "change.failed") == []
+
+
+def test_repeated_tick_errors_before_any_write_stay_failed(engine, fake, settings, monkeypatch):
+    source_instance(fake)
+    cr_id = start(engine)
+    monkeypatch.setattr(restore.Restoring, "begin", lambda self, ctx: None)  # nothing is ever created
+    monkeypatch.setattr(restore.restore_report, "build", lambda cr, states: 1 / 0)
+    with engine.begin() as conn:  # the job never reached restoring's begin
+        conn.execute(sa.update(jobs_t).where(jobs_t.c.cr_id == cr_id).values(step_state={"tick_errors": 4}))
+    clock = {"now": T0}
+    w = worker(engine, fake, settings, clock)
+    monkeypatch.setattr("executor.engine.plan_for", lambda cr, kind: 1 / 0)  # a broken builder, then the limit
+    work(w, fake, clock, n=1)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row
+
+
+def test_repeated_tick_errors_in_cleanup_retry_keep_failed_cleanup_pending(engine, fake, run, settings,
+                                                                           monkeypatch):
+    source_instance(fake)
+    cr_id = make_stuck(engine, fake, run)
+    before = cr_row(engine, cr_id)["result"]
+    with engine.begin() as conn:
+        decisions.retry_cleanup(conn, cr_id, Caller("ankit", Role.PRIVILEGED), run.clock["now"])
+    monkeypatch.setattr(restore.restore_report, "add_retry", lambda *a: 1 / 0)
+    clock = {"now": run.clock["now"]}
+    work(worker(engine, fake, settings, clock), fake, clock, n=TICK_ERROR_LIMIT + 10)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed_cleanup_pending", row
+    assert row["result"]["report_id"] == before["report_id"]
+    assert row["result"]["test_outcome"] == before["test_outcome"]
+    assert audits(engine, cr_id, "change.failed") == []
+    with engine.begin() as conn:  # a person can still retry
+        assert decisions.retry_cleanup(conn, cr_id, Caller("ankit", Role.PRIVILEGED), clock["now"]) == \
+            "failed_cleanup_pending"

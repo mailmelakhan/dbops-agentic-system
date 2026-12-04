@@ -131,6 +131,10 @@ class StepPlan:
     finish: Callable[[sa.Connection, dict, list[dict]], tuple] = default_finish
     # final status -> (audit action, audit result), overriding the default end audit row (e.g. cleanup retries)
     end_audit: Callable[[str], tuple[str, str]] | None = None
+    # When the CR must end outside a step's outcome (a pre-write refusal, repeated tick errors):
+    # (job kind, step states, cr, reason) -> (status, result fields merged into the CR's result, status_reason), or
+    # None to end it as failed. Lets a type keep a CR with possibly live resources out of plain `failed`.
+    on_abort: Callable[[str, list[dict], dict, str], tuple[str, dict, str] | None] | None = None
 
 
 # --- the tick ------------------------------------------------------------------------------------------------
@@ -230,10 +234,21 @@ def _commit(engine: sa.Engine, job: dict, owner: str, jstate: dict, *, step: int
         jobs.release(conn, job["id"], owner=owner)
 
 
+def _abort(plan: "StepPlan | None", job: dict, jstate: dict, cr: dict, reason: str) -> tuple | None:
+    if plan is None or plan.on_abort is None:
+        return None
+    try:
+        return plan.on_abort(job["kind"], jstate.get("states") or [], cr, reason)
+    except Exception:  # fall back to failed
+        log.exception("job %s: on_abort raised", job["id"])
+        return None
+
+
 def _fail_now(engine: sa.Engine, job: dict, owner: str, jstate: dict, reason: str, step_name: str | None,
-              now: datetime) -> None:
-    """End the CR as failed outside a step's outcome (no plan, a pre-write check refused, repeated tick errors).
-    The named step, or else whichever progress step is active, is marked failed with its change.step row."""
+              now: datetime, plan: "StepPlan | None" = None) -> None:
+    """End the CR outside a step's outcome (no plan, a pre-write check refused, repeated tick errors): failed,
+    unless the plan's on_abort chooses another status. The named step, or else whichever progress step is active,
+    is marked failed with its change.step row."""
     def change(conn, cr):
         progress = cr["progress"] or []
         names = [step_name] if step_name else [p["step"] for p in progress if p.get("state") == "active"]
@@ -241,7 +256,14 @@ def _fail_now(engine: sa.Engine, job: dict, owner: str, jstate: dict, reason: st
             progress = _mark(progress, name, "failed", now)
             write_audit(conn, ts=now, user=USER, action="change.step", result="error", change_request_id=cr["id"],
                         database=_db_name(cr), detail=f"{name}: {reason}")
-        _end(conn, cr, "failed", _failed_result(reason), reason, progress, now)
+        aborted = _abort(plan, job, jstate, cr, reason)
+        if aborted is None:
+            _end(conn, cr, "failed", _failed_result(reason), reason, progress, now)
+            return
+        status, merge, why = aborted
+        if status == "failed_cleanup_pending" and plan.steps:
+            progress = _mark(progress, plan.steps[-1].name, "failed", now)
+        _end(conn, cr, status, {**(cr.get("result") or {}), **merge}, why, progress, now, plan.end_audit)
 
     _commit(engine, job, owner, jstate, status="done", change=change)
 
@@ -264,18 +286,21 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
 
         def change(conn, cr):
             progress = cr["progress"]
+            ended = plan.finish(conn, cr, [c.state for c in ctxs]) if final else None
+            stuck = ended is not None and ended[0] == "failed_cleanup_pending"  # the cleanup (last) step is stuck
             if name is not None:
-                progress = _mark(progress, name, "done", now)
-                write_audit(conn, ts=now, user=USER, action="change.step", change_request_id=cr["id"],
-                            database=_db_name(cr), detail=name)
+                progress = _mark(progress, name, "failed" if stuck else "done", now)
+                write_audit(conn, ts=now, user=USER, action="change.step", result="error" if stuck else "ok",
+                            change_request_id=cr["id"], database=_db_name(cr),
+                            detail=f"{name}: cleanup is stuck" if stuck else name)
             if not final:
                 crs.update_cr(conn, cr["id"], {"progress": _mark(progress, steps[nxt].name, "active", now)},
                               expect_version=cr["version"])
                 return
-            status, result, *rest = plan.finish(conn, cr, [c.state for c in ctxs])
+            status, result, *rest = ended
             failure = jstate.get("failure")
             reason = rest[0] if rest else (failure["reason"] if failure and status != "succeeded" else None)
-            if status == "failed_cleanup_pending" and steps:  # the cleanup (last) step is what is stuck
+            if stuck and steps:
                 progress = _mark(progress, steps[-1].name, "failed", now)
             _end(conn, cr, status, result, reason, progress, now, plan.end_audit)
 
@@ -351,12 +376,12 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
             except Exception as exc:  # anything unexpected refuses the write
                 if not isinstance(exc, (ApiProblem, ScopeUnavailable, *AwsError)):
                     log.exception("job %s: the pre-write check raised", job["id"])
-                    _fail_now(engine, job, owner, jstate, _internal(job["cr_id"]), step.name, now)
+                    _fail_now(engine, job, owner, jstate, _internal(job["cr_id"]), step.name, now, plan)
                     return
                 reason = _transient(exc)
                 if reason is None:
                     _fail_now(engine, job, owner, jstate, getattr(exc, "message", None) or readable(exc),
-                              step.name, now)
+                              step.name, now, plan)
                     return
                 outcome = _backoff(state, reason)
 
@@ -427,8 +452,15 @@ class Worker:
                              next_run_at=now + timedelta(seconds=TICK_ERROR_RETRY_S)):
                     jobs.release(conn, job["id"], owner=self.owner)
                 return
-        log.error("job %s: %d failed ticks in a row; ending %s as failed", job["id"], n, job["cr_id"])
-        _fail_now(self.engine, job, self.owner, jstate, _internal(job["cr_id"]), None, now)
+        log.error("job %s: %d failed ticks in a row; ending %s", job["id"], n, job["cr_id"])
+        try:
+            with self.engine.connect() as conn:
+                cr = crs.get_cr(conn, job["cr_id"])
+            plan = plan_for(cr, job["kind"]) if cr is not None else None
+        except Exception:  # no plan: plain failed
+            log.exception("job %s: couldn't build the plan for the abort", job["id"])
+            plan = None
+        _fail_now(self.engine, job, self.owner, jstate, _internal(job["cr_id"]), None, now, plan)
 
     def run_forever(self, stop: threading.Event) -> None:
         sleep = self.sleep or stop.wait
