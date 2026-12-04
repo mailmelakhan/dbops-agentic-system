@@ -118,6 +118,44 @@ def test_tags_verify_mismatch_fails(engine, fake, run, monkeypatch):
     assert "env" in row["status_reason"]
 
 
+def test_tags_unrelated_change_during_run_is_reported_not_failed(engine, fake, run):
+    """I-3 (spec 7.3 wins over 7.4): only the diff's keys are verified; other differences go in the message."""
+    inst = fake.add_instance("pg-1", tags={KEY: VAL, "env": "dev", "owner": "ann"})
+    cr_id = tag_cr(engine, {KEY: VAL, "env": "dev", "owner": "ann"}, {KEY: VAL, "env": "prod", "owner": "ann"})
+    run()  # applying begin
+    run()  # applying poll -> done
+    fake.tags[inst["DBInstanceArn"]]["team"] = "data"  # someone else, unrelated keys
+    fake.tags[inst["DBInstanceArn"]]["owner"] = "bob"
+    drain(run)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row
+    assert row["result"]["message"] == ("Tags on pg-1 now match the request. Tags outside this change differ from "
+                                        "the request (changed outside DB Ops): owner, team")
+
+
+def test_tags_rollback_after_unrelated_tag_change_succeeds(engine, fake, run):
+    """A rollback CR re-applies the old values of its diff keys even though other tags moved on since."""
+    inst = fake.add_instance("pg-1", tags={KEY: VAL, "env": "prod", "team": "data"})
+    cr_id = tag_cr(engine, {KEY: VAL, "env": "prod"}, {KEY: VAL, "env": "dev"})  # params know nothing of team
+    drain(run)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "succeeded", row
+    assert fake.tags[inst["DBInstanceArn"]] == {KEY: VAL, "env": "dev", "team": "data"}
+    assert "team" in row["result"]["message"]
+
+
+def test_tags_verify_removed_key_back_fails(engine, fake, run):
+    inst = fake.add_instance("pg-1", tags={KEY: VAL, "env": "dev", "owner": "ann"})
+    cr_id = tag_cr(engine, {KEY: VAL, "env": "dev", "owner": "ann"}, {KEY: VAL, "env": "dev"})
+    run()
+    run()
+    fake.tags[inst["DBInstanceArn"]]["owner"] = "ann"  # put back behind our back
+    drain(run)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"
+    assert "owner" in row["status_reason"]
+
+
 def test_snapshot_instance_and_cluster_kinds(engine, fake, run):
     fake.add_instance("pg-1", tags={KEY: VAL})
     fake.add_cluster("aur-1", tags={KEY: VAL})
@@ -322,5 +360,5 @@ def test_tags_verify_reports_outside_changes(engine, fake, run):
     fake.tags[inst["DBInstanceArn"]]["surprise"] = "1"
     drain(run)
     row = cr_row(engine, cr_id)
-    assert row["status"] == "failed"
-    assert "changed outside DB Ops" in row["status_reason"] and "surprise" in row["status_reason"]
+    assert row["status"] == "succeeded"  # final review I-3: reported, not failed (spec 7.3)
+    assert "changed outside DB Ops" in row["result"]["message"] and "surprise" in row["result"]["message"]

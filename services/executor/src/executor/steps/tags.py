@@ -1,4 +1,4 @@
-"""modify_tags (spec 7.4): add or change, then remove, then verify the tag set equals params.after."""
+"""modify_tags (spec 7.4): add or change, then remove, then verify the diff's keys now have their after values."""
 
 from executor.checks import _arn
 from executor.engine import Done, Failed, StepContext, StepPlan
@@ -63,16 +63,21 @@ class VerifyTags:
         if isinstance(found, Failed):
             return found
         _, tags = found
+        put, drop = diff_keys(ctx)
+        wrong = sorted([k for k, v in put.items() if tags.get(k) != v] + [k for k in drop if k in tags])
+        if wrong:
+            return Failed(f"The tags don't match what was requested after the change (differs on: "
+                          f"{', '.join(wrong)})", "verify_failed")
+        message = f"Tags on {ctx.cr['database']['identifier']} now match the request"
+        # Spec 7.3: tags outside the diff may differ (e.g. a rollback after someone else's tag change). Report them.
         scope = ctx.settings.scope_tag_key
-        have = {k: v for k, v in tags.items() if not k.startswith("aws:") and k != scope}
-        want = {k: v for k, v in ctx.cr["params"]["after"].items() if k != scope}
-        if have != want:
-            wrong = sorted(k for k in set(have) | set(want) if have.get(k) != want.get(k))
-            outside = sorted(set(wrong) - set(ctx.cr["params"]["before"]) - set(want))
-            note = (f"The tag set changed outside DB Ops (unexpected keys: {', '.join(outside)})" if outside
-                    else "The tags don't match what was requested after the change")
-            return Failed(f"{note} (differs on: {', '.join(wrong)})", "verify_failed")
-        return Done({"message": f"Tags on {ctx.cr['database']['identifier']} now match the request"})
-
+        changed = set(put) | set(drop) | {scope}
+        have = {k: v for k, v in tags.items() if not k.startswith("aws:") and k not in changed}
+        want = {k: v for k, v in ctx.cr["params"]["after"].items() if k not in changed}
+        others = sorted(k for k in set(have) | set(want) if have.get(k) != want.get(k))
+        if others:
+            message += (f". Tags outside this change differ from the request (changed outside DB Ops): "
+                        f"{', '.join(others)}")
+        return Done({"message": message})
 
 register("modify_tags", "execute", lambda cr: StepPlan(steps=[ApplyTags(), VerifyTags()]))

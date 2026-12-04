@@ -267,7 +267,9 @@ All resources the executor creates are tagged `dbops:cr=<cr_id>`, `dbops:created
 
 **`modify_tags`** (`applying → done`)
 - `applying`: `AddTagsToResource` for added or changed keys, then `RemoveTagsFromResource` for removed keys.
-- `done`: re-read the tags and confirm they equal `after`.
+- `done`: re-read the tags and confirm the diff's keys now have their `after` values (removed keys absent);
+  unrelated tags are reported in `result.message`, not failed (final review: §7.3 wins, "unrelated tags may
+  differ").
 - The scope tag key may not be added, changed or removed by a CR. Both agent-api's proposal and the executor's
   validation refuse it (my call): it would take the database out of scope mid-change.
 
