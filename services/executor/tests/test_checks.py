@@ -183,3 +183,101 @@ def test_live_window_uses_aws_value_not_cr_value(fake, view):
     assert inside is True
     inside, nxt = live_window(cr, view, datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
     assert inside is False and nxt == "2026-12-14T10:00:00Z"
+
+
+# --- fix round 1 -----------------------------------------------------------------------------------
+
+def test_drift_reads_database_kind_namespace_not_params(fake, view):
+    """An instance and a cluster sharing a name: the drift read follows database.kind."""
+    fake.add_instance("db1", tags={KEY: VAL})
+    cr = cr_of("create_snapshot", {"snapshot_identifier": "snap-1", "snapshot_kind": "cluster"}, kind="instance")
+    check_drift(cr, view)  # no cluster db1 exists; the instance is what is read
+    assert [op for op, _ in fake.calls if op == "describe_db_clusters"] == []
+
+
+def test_drift_delete_snapshot_not_available(fake, view):
+    fake.add_instance("db1")
+    fake.create_db_snapshot(DBInstanceIdentifier="db1", DBSnapshotIdentifier="mine",
+                            Tags=[{"Key": "dbops:created-by", "Value": "executor"}])  # still creating
+    assert "creating" in drift_code(cr_of("delete_snapshot", {"snapshot_identifier": "mine"}), view)
+
+
+def test_drift_tag_before_none_but_key_now_present(fake, view):
+    fake.add_instance("db1", tags={"owner": "someone"})
+    cr = cr_of("modify_tags", {"before": {}, "after": {"owner": "b"}},
+               [{"field": "tag:owner", "before": None, "after": "b"}])
+    assert "owner" in drift_code(cr, view)
+    fake.tags[fake.instances["db1"]["DBInstanceArn"]].clear()
+    check_drift(cr, view)
+
+
+@pytest.mark.parametrize("window", [None, "garbage", ""])
+def test_live_window_missing_or_unparseable_502(fake, view, window):
+    fake.add_instance("db1")
+    if window is None:
+        del fake.instances["db1"]["PreferredMaintenanceWindow"]
+    else:
+        fake.instances["db1"]["PreferredMaintenanceWindow"] = window
+    cr = cr_of("modify_instance_class", {"from_class": "db.t4g.micro", "to_class": "db.t4g.small"})
+    with pytest.raises(ApiProblem) as exc:
+        live_window(cr, view, datetime(2026, 12, 7, 10, 30, tzinfo=UTC))
+    assert exc.value.status == 502 and exc.value.code == "aws_unavailable"
+
+
+def test_live_window_database_gone_is_drifted(fake, view):
+    cr = cr_of("modify_instance_class", {"from_class": "db.t4g.micro", "to_class": "db.t4g.small"})
+    with pytest.raises(ApiProblem) as exc:
+        live_window(cr, view, datetime(2026, 12, 7, 10, 30, tzinfo=UTC))
+    assert exc.value.code == "drifted"
+
+
+def test_drift_cluster_create_snapshot(fake, view):
+    cr = cr_of("create_snapshot", {"snapshot_identifier": "csnap", "snapshot_kind": "cluster"},
+               identifier="cl1", kind="cluster")
+    assert "no longer exists" in drift_code(cr, view)
+    fake.add_cluster("cl1", status="modifying")
+    assert "modifying" in drift_code(cr, view)
+    fake.clusters["cl1"]["Status"] = "available"
+    check_drift(cr, view)
+    fake.create_db_cluster_snapshot(DBClusterIdentifier="cl1", DBClusterSnapshotIdentifier="csnap")
+    assert "csnap" in drift_code(cr, view)
+
+
+def test_drift_tags_on_cluster(fake, view):
+    fake.add_cluster("cl1", tags={KEY: VAL, "owner": "a"})
+    cr = cr_of("modify_tags", {"before": {"owner": "a"}, "after": {"owner": "b"}},
+               [{"field": "tag:owner", "before": "a", "after": "b"}], identifier="cl1", kind="cluster")
+    check_drift(cr, view)
+    fake.tags[fake.clusters["cl1"]["DBClusterArn"]]["owner"] = "x"
+    assert "owner" in drift_code(cr, view)
+    assert [op for op, _ in fake.calls if op == "describe_db_instances"] == []
+
+
+def test_drift_cluster_restore_source_and_temp_id(fake, view):
+    fake.add_cluster("cl1")
+    cr = cr_of("restore_test", {"source_snapshot": "csnap", "temporary_identifier": "restoretest-cl1-202612031000",
+                                "instance_class": "db.t4g.micro"}, identifier="cl1", kind="cluster")
+    assert "csnap" in drift_code(cr, view)
+    fake.create_db_cluster_snapshot(DBClusterIdentifier="cl1", DBClusterSnapshotIdentifier="csnap")
+    assert "available" in drift_code(cr, view)
+    fake.advance()
+    check_drift(cr, view)
+    fake.add_cluster("restoretest-cl1-202612031000")
+    assert "already exists" in drift_code(cr, view)
+    # an instance with that name must not count for a cluster restore
+    fake.clusters.pop("restoretest-cl1-202612031000")
+    fake.add_instance("restoretest-cl1-202612031000")
+    check_drift(cr, view)
+
+
+def test_drift_resize_pending_key_missing_fails_closed(fake):
+    fake.add_instance("db1")
+    real = RdsView(lambda region: fake)
+
+    class NoPending(RdsView):
+        def instance(self, region, identifier):
+            inst = real.instance(region, identifier)
+            inst.pop("PendingModifiedValues", None)
+            return inst
+
+    assert "pending" in drift_code(resize_cr(), NoPending(lambda region: fake))

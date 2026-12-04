@@ -143,6 +143,7 @@ def test_whitelisted_optional_params_accepted():
     cr["change_type"] = "delete_snapshot"
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     cr["params"]["snapshot_kind"] = "cluster"
+    cr["database"]["kind"] = "cluster"
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
 
 
@@ -220,3 +221,40 @@ def test_non_str_change_type_is_invalid_request(bad):
     with pytest.raises(InvalidRequest) as exc:
         validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     assert exc.value.field == "change_type"
+
+
+@pytest.mark.parametrize("kind", [[], {}, None, "Instance", "database", 5])
+def test_database_kind_must_be_instance_or_cluster(kind):
+    cr = base("modify_tags")
+    cr["database"]["kind"] = kind
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "database.kind"
+
+
+def test_database_kind_missing_is_invalid():
+    cr = base("modify_tags")
+    del cr["database"]["kind"]
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "database.kind"
+
+
+@pytest.mark.parametrize("change_type,params", [
+    ("create_snapshot", {"snapshot_identifier": "snap-ok", "snapshot_kind": "cluster"}),
+    ("delete_snapshot", {"snapshot_identifier": "snap-ok", "snapshot_kind": "cluster"}),
+])
+def test_snapshot_kind_must_equal_database_kind(change_type, params):
+    cr = base("create_snapshot")
+    cr["change_type"] = change_type
+    cr["params"] = params  # database.kind is "instance"
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == "params.snapshot_kind"
+
+
+def test_delete_snapshot_without_snapshot_kind_is_fine():
+    cr = base("create_snapshot")
+    cr["change_type"] = "delete_snapshot"
+    cr["params"] = {"snapshot_identifier": "snap-ok"}
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)

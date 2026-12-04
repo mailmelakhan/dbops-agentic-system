@@ -36,7 +36,7 @@ def check_shape(cr: dict, settings: ExecutorSettings) -> None:
 def check_scope(cr: dict, scope: ScopeSet, settings: ExecutorSettings) -> None:
     db = cr["database"]
     try:
-        change_scope(scope, db["identifier"], db["region"], db.get("kind", "instance"),
+        change_scope(scope, db["identifier"], db["region"], db["kind"],
                      settings.scope_tag_key, settings.scope_tag_value)
     except OutOfScope as exc:
         raise ApiProblem(409, "out_of_scope", exc.message) from exc
@@ -68,7 +68,7 @@ def _exists(view: RdsView, region: str, kind: str, identifier: str) -> bool:
 
 def _drift_tags(cr: dict, view: RdsView) -> None:
     db = cr["database"]
-    item = _source(cr, view, db.get("kind", "instance"))
+    item = _source(cr, view, db["kind"])
     with _reading(f"the tags of {db['identifier']}"):
         current = view.tags(db["region"], _arn(item))
     for entry in cr["diff"]:
@@ -79,7 +79,7 @@ def _drift_tags(cr: dict, view: RdsView) -> None:
 
 def _drift_create_snapshot(cr: dict, view: RdsView) -> None:
     db, params = cr["database"], cr["params"]
-    kind = params["snapshot_kind"]
+    kind = db["kind"]
     item = _source(cr, view, kind)
     if _status(item) != "available":
         raise _drifted(f"{db['identifier']} status is {_status(item)!r}, not 'available'")
@@ -91,7 +91,7 @@ def _drift_create_snapshot(cr: dict, view: RdsView) -> None:
 
 def _drift_delete_snapshot(cr: dict, view: RdsView) -> None:
     db, params = cr["database"], cr["params"]
-    kind = params.get("snapshot_kind") or db.get("kind", "instance")
+    kind = db["kind"]
     name = params["snapshot_identifier"]
     with _reading(f"snapshot {name}"):
         snap = view.snapshot(db["region"], kind, name)
@@ -107,7 +107,7 @@ def _drift_delete_snapshot(cr: dict, view: RdsView) -> None:
 
 def _drift_restore_test(cr: dict, view: RdsView) -> None:
     db, params = cr["database"], cr["params"]
-    kind = db.get("kind", "instance")
+    kind = db["kind"]
     name = params["source_snapshot"]
     with _reading(f"snapshot {name}"):
         snap = view.snapshot(db["region"], kind, name)
@@ -129,8 +129,8 @@ def _drift_resize(cr: dict, view: RdsView) -> None:
         raise _drifted(f"instance class is now {inst.get('DBInstanceClass')!r}, not {params['from_class']!r}")
     if _status(inst) != "available":
         raise _drifted(f"status is {_status(inst)!r}, not 'available'")
-    if inst.get("PendingModifiedValues"):
-        raise _drifted(f"there are pending modifications: {inst['PendingModifiedValues']}")
+    if inst.get("PendingModifiedValues") != {}:  # fail closed when the key is missing
+        raise _drifted(f"there are pending modifications: {inst.get('PendingModifiedValues', 'unknown')}")
     with _reading(f"the orderable classes for {db['identifier']}"):
         ok = view.orderable(db["region"], inst.get("Engine", ""), inst.get("EngineVersion"), params["to_class"])
     if not ok:
@@ -152,7 +152,7 @@ def check_drift(cr: dict, view: RdsView) -> None:
 
 def live_window(cr: dict, view: RdsView, now: datetime) -> tuple[bool, str]:
     """(inside, next_start) from the database's current PreferredMaintenanceWindow, not the CR's stored copy."""
-    item = _source(cr, view, cr["database"].get("kind", "instance"))
+    item = _source(cr, view, cr["database"]["kind"])
     window = item.get("PreferredMaintenanceWindow")
     try:
         return window_state(window or "", now)

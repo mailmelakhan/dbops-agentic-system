@@ -107,6 +107,8 @@ def _params(cr: dict, scope_tag_key: str) -> None:
         _identifier(params["snapshot_identifier"], "params.snapshot_identifier", MAX_SNAPSHOT_ID)
     if "snapshot_kind" in params and params["snapshot_kind"] not in KINDS:
         raise InvalidRequest("params.snapshot_kind", "must be instance or cluster")
+    if "snapshot_kind" in params and params["snapshot_kind"] != cr["database"]["kind"]:
+        raise InvalidRequest("params.snapshot_kind", "must match database.kind")
     if "cluster_identifier" in params:
         _identifier(params["cluster_identifier"], "params.cluster_identifier")
     if change_type == "restore_test":
@@ -173,6 +175,8 @@ def validate_cr(cr: dict, *, regions: tuple[str, ...], scope_tag_key: str) -> No
     if not isinstance(database, dict):
         raise InvalidRequest("database", "must be an object")
     _identifier(database.get("identifier"), "database.identifier")
+    if not isinstance(database.get("kind"), str) or database["kind"] not in KINDS:
+        raise InvalidRequest("database.kind", "must be instance or cluster")
     if database.get("region") not in regions:
         raise InvalidRequest("database.region", f"region {database.get('region')!r} is not allowed")
     _params(cr, scope_tag_key)
