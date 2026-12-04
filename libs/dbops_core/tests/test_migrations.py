@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 PG_URL = os.environ.get("DBOPS_TEST_PG_URL")
 PART2 = {"conversations", "messages", "runs", "run_events"}
+TS = sa.DateTime(timezone=True)
 PART3 = {"change_requests", "jobs", "audit", "reports", "report_files"}
 
 
@@ -89,7 +90,7 @@ def test_upgrade_over_part2_create_all_database(url):
     ts = now()
     with engine.begin() as c:
         c.execute(sa.text("INSERT INTO conversations (id, username, title, created_at, updated_at) "
-                          "VALUES ('conv-1', 'lakhan', 'Hi', :t, :t)"), {"t": ts})
+                          "VALUES ('conv-1', 'lakhan', 'Hi', :t, :t)").bindparams(sa.bindparam("t", type_=TS)), {"t": ts})
     upgrade(url)
     with engine.connect() as c:
         assert c.execute(sa.text("SELECT title FROM conversations WHERE id='conv-1'")).scalar_one() == "Hi"
@@ -111,7 +112,8 @@ def _insert_cr(c, cr_id, lock_key):
         "INSERT INTO change_requests (id, change_type, risk_tier, database, requested_by, requested_via, "
         "created_at, summary, params, diff, impact, rollback_plan, maintenance_window, status, progress, "
         "lock_key, updated_at) VALUES (:id, 'modify_instance_class', 'medium', '{}', 'u', 'chat', :t, 's', "
-        "'{}', '[]', 'i', '[]', '{}', 'pending', '[]', :lk, :t)"), {"id": cr_id, "t": t, "lk": lock_key})
+        "'{}', '[]', 'i', '[]', '{}', 'pending', '[]', :lk, :t)").bindparams(sa.bindparam("t", type_=TS)),
+        {"id": cr_id, "t": t, "lk": lock_key})
 
 
 def test_lock_key_unique(url):
@@ -130,11 +132,12 @@ def test_lock_key_unique(url):
 
 
 def test_schema_module_matches_migrations(url):
-    """The metadata and the migrated database agree on table and column names."""
+    """The metadata and the migrated database agree on table, column and index names."""
     from dbops_core.schema import metadata
     upgrade(url)
     engine = make_engine(url)
     insp = sa.inspect(engine)
     for table in metadata.tables.values():
         assert {c["name"] for c in insp.get_columns(table.name)} == {c.name for c in table.columns}, table.name
+        assert {i["name"] for i in insp.get_indexes(table.name)} == {i.name for i in table.indexes}, table.name
     engine.dispose()

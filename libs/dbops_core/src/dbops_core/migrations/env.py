@@ -6,6 +6,7 @@ from dbops_core.db import make_engine
 config = context.config
 
 
+# target_metadata=None: autogenerate is deliberately off; migrations are written by hand (frozen DDL).
 def _run(connection) -> None:
     context.configure(connection=connection, target_metadata=None,
                       render_as_batch=connection.dialect.name == "sqlite")
