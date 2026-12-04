@@ -10,11 +10,12 @@ from dbops_core import crs
 from dbops_core.identity import Caller
 from dbops_core.scope import OutOfScope, ScopedDb, change_scope
 from dbops_core.validate import (
-    SNAPSHOT_PREFIX,
+    RESERVED_TAG_KEYS,
     InvalidRequest,
     restorable_source,
     restore_identifier,
     restore_source_guidance,
+    snapshot_name,
     unrestorable_source_message,
     validate_cr,
 )
@@ -115,6 +116,9 @@ class Proposer:
         self._check_role(caller, "modify_tags")
         if self._tag_key in add or self._tag_key in remove:
             raise ProposalError(f"DB Ops can't change the {self._tag_key} tag")
+        for key in RESERVED_TAG_KEYS:
+            if key in add or key in remove:
+                raise ProposalError(f"DB Ops can't change the {key} tag: it's reserved for DB Ops")
         db = self._resolve(identifier)
         rds = self._factory(db.region)
         tags = _aws_read(f"tags for {db.identifier}",
@@ -135,7 +139,11 @@ class Proposer:
     def create_snapshot(self, caller: Caller, conversation_id: str | None, identifier: str) -> dict:
         self._check_role(caller, "create_snapshot")
         db = self._resolve(identifier)
-        name = f"{SNAPSHOT_PREFIX}{db.identifier}-{self._stamp()}"  # the executor's policy reaches only dbops-*
+        if db.kind == "instance" and db.cluster:
+            raise ProposalError(f"{db.identifier} is an instance of Aurora cluster {db.cluster}, and RDS can't "
+                                f"snapshot a cluster member; snapshot the cluster {db.cluster} instead")
+        # the executor's policy reaches only dbops-*; a cluster snapshot's name fits 63 characters
+        name = snapshot_name(db.identifier, self._stamp(), db.kind)
         return self._submit(
             caller, conversation_id, "create_snapshot", db,
             summary=f"Snapshot {db.identifier} as {name}",

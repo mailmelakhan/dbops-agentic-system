@@ -1,6 +1,7 @@
 import copy
 
 import pytest
+from dbops_core import validate
 from dbops_core.validate import InvalidRequest, restore_identifier, validate_cr
 
 REGIONS = ("us-east-1", "us-west-2")
@@ -20,13 +21,16 @@ def base(change_type="modify_tags"):
     if change_type == "restore_test":
         cr["params"] = {"source_snapshot": "snap-1", "temporary_identifier": "restoretest-x-202612031000",
                         "instance_class": "db.t3.micro"}
-        cr["diff"] = []
+        cr["diff"] = [{"field": "temporary_instance", "before": None, "after": "restoretest-x-202612031000"},
+                      {"field": "instance_class", "before": None, "after": "db.t3.micro"},
+                      {"field": "source_snapshot", "before": None, "after": "snap-1"},
+                      {"field": "estimated_cost_per_hour", "before": None, "after": "cost estimate unavailable"}]
     if change_type == "modify_instance_class":
         cr["params"] = {"from_class": "db.t3.medium", "to_class": "db.t3.large"}
         cr["diff"] = [{"field": "instance_class", "before": "db.t3.medium", "after": "db.t3.large"}]
     if change_type == "create_snapshot":
         cr["params"] = {"snapshot_identifier": "dbops-snap-ok", "snapshot_kind": "instance"}
-        cr["diff"] = []
+        cr["diff"] = [{"field": "snapshot", "before": None, "after": "dbops-snap-ok"}]
     return cr
 
 
@@ -89,6 +93,7 @@ def _fail(cr, field):
 def test_source_snapshot_accepts_identifiers_and_automated(snap):
     cr = base("restore_test")
     cr["params"]["source_snapshot"] = snap
+    cr["diff"][2]["after"] = snap
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
 
 
@@ -141,6 +146,7 @@ def test_whitelisted_optional_params_accepted():
     cr = base("create_snapshot")
     cr["params"] = {"snapshot_identifier": "dbops-snap-ok"}  # rollback-style delete_snapshot has no kind
     cr["change_type"] = "delete_snapshot"
+    cr["diff"] = [{"field": "snapshot", "before": "dbops-snap-ok", "after": None}]
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     cr["params"]["snapshot_kind"] = "cluster"
     cr["database"]["kind"] = "cluster"
@@ -257,6 +263,7 @@ def test_delete_snapshot_without_snapshot_kind_is_fine():
     cr = base("create_snapshot")
     cr["change_type"] = "delete_snapshot"
     cr["params"] = {"snapshot_identifier": "dbops-snap-ok"}
+    cr["diff"] = [{"field": "snapshot", "before": "dbops-snap-ok", "after": None}]
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
 
 
@@ -271,3 +278,134 @@ def test_snapshot_identifier_needs_dbops_prefix(change_type, name):
         validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     assert exc.value.field == "params.snapshot_identifier"
     assert "dbops-" in exc.value.message
+
+
+# ---- final review fixes
+
+
+def test_resize_of_a_cluster_is_invalid():
+    cr = base("modify_instance_class")
+    cr["database"]["kind"] = "cluster"
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert (exc.value.field, exc.value.message) == ("database.kind", "a resize targets an instance")
+
+
+def _restore_diff(kind="instance", temp="restoretest-x-202612031000", cls="db.t3.micro", snap="snap-1",
+                  cost="≈ $0.02/h (approx.)"):
+    diff = [{"field": "temporary_cluster", "before": None, "after": temp}] if kind == "cluster" else []
+    return diff + [{"field": "temporary_instance", "before": None, "after": temp},
+                   {"field": "instance_class", "before": None, "after": cls},
+                   {"field": "source_snapshot", "before": None, "after": snap},
+                   {"field": "estimated_cost_per_hour", "before": None, "after": cost}]
+
+
+def _with(change_type, *, kind="instance", params=None, diff=None):
+    cr = base(change_type)
+    cr["database"]["kind"] = kind
+    if params is not None:
+        cr["params"] = params
+    if diff is not None:
+        cr["diff"] = diff
+    return cr
+
+
+@pytest.mark.parametrize("cr", [
+    _with("modify_instance_class"),
+    _with("create_snapshot", diff=[{"field": "snapshot", "before": None, "after": "dbops-snap-ok"}]),
+    _with("restore_test", diff=_restore_diff()),
+    _with("restore_test", diff=list(reversed(_restore_diff()))),
+    _with("restore_test", diff=_restore_diff(cost="cost estimate unavailable")),
+    _with("restore_test", kind="cluster", diff=_restore_diff("cluster")),
+])
+def test_diff_derived_from_params_accepted(cr):
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+def test_delete_snapshot_diff_is_the_swapped_create_diff():
+    cr = base("create_snapshot")
+    cr["change_type"] = "delete_snapshot"
+    cr["diff"] = [{"field": "snapshot", "before": "dbops-snap-ok", "after": None}]
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    cr["diff"] = [{"field": "snapshot", "before": None, "after": "dbops-snap-ok"}]
+    _fail(cr, "diff")
+
+
+@pytest.mark.parametrize("change_type,diff", [
+    ("modify_instance_class", []),
+    ("modify_instance_class", [{"field": "instance_class", "before": "db.t3.medium", "after": "db.t3.xlarge"}]),
+    ("modify_instance_class", [{"field": "instance_class", "before": "db.t3.small", "after": "db.t3.large"}]),
+    ("modify_instance_class", [{"field": "instance_class", "before": "db.t3.medium", "after": "db.t3.large"},
+                               {"field": "note", "before": None, "after": "x"}]),
+    ("create_snapshot", []),
+    ("create_snapshot", [{"field": "snapshot", "before": None, "after": "dbops-other"}]),
+    ("create_snapshot", [{"field": "snapshot", "before": "dbops-snap-ok", "after": None}]),
+    ("restore_test", []),
+    ("restore_test", _restore_diff(snap="snap-2")),
+    ("restore_test", _restore_diff(cls="db.r6g.large")),
+    ("restore_test", _restore_diff(temp="restoretest-y-202612031000")),
+    ("restore_test", _restore_diff()[:-1]),  # no cost estimate
+    ("restore_test", _restore_diff("cluster")),  # a temporary cluster for an instance
+    ("restore_test", _restore_diff() + [{"field": "source_snapshot", "before": None, "after": "snap-1"}]),
+    ("restore_test", _restore_diff()[:-1] + [{"field": "estimated_cost_per_hour", "before": "x", "after": "y"}]),
+])
+def test_diff_not_matching_params_is_invalid(change_type, diff):
+    _fail(_with(change_type, diff=diff), "diff")
+
+
+def test_cluster_restore_needs_the_temporary_cluster_entry():
+    _fail(_with("restore_test", kind="cluster", diff=_restore_diff()), "diff")
+
+
+def test_cluster_snapshot_identifier_at_most_63():
+    cr = _with("create_snapshot", kind="cluster")
+    name = "dbops-" + "a" * 57  # 63
+    cr["params"] = {"snapshot_identifier": name, "snapshot_kind": "cluster"}
+    cr["diff"] = [{"field": "snapshot", "before": None, "after": name}]
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    name += "a"
+    cr["params"]["snapshot_identifier"] = name
+    cr["diff"][0]["after"] = name
+    _fail(cr, "params.snapshot_identifier")
+    cr["change_type"] = "delete_snapshot"
+    cr["params"] = {"snapshot_identifier": name}  # no kind: the database's kind decides
+    cr["diff"] = [{"field": "snapshot", "before": name, "after": None}]
+    _fail(cr, "params.snapshot_identifier")
+
+
+def test_instance_snapshot_identifier_may_be_longer_than_63():
+    name = "dbops-" + "a" * 100
+    cr = _with("create_snapshot", params={"snapshot_identifier": name, "snapshot_kind": "instance"},
+               diff=[{"field": "snapshot", "before": None, "after": name}])
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+@pytest.mark.parametrize("ident,kind", [("a" * 63, "cluster"), ("a" * 63, "instance"), ("db1", "cluster"),
+                                        ("a" * 43 + "-" + "b" * 19, "cluster")])
+def test_snapshot_name_fits_the_kind(ident, kind):
+    name = validate.snapshot_name(ident, "202612031000", kind)
+    assert name.startswith("dbops-") and name.endswith("-202612031000") and "--" not in name
+    assert len(name) <= (63 if kind == "cluster" else 255)
+    if ident == "db1":
+        assert name == "dbops-db1-202612031000"
+    if kind == "instance":
+        assert name == f"dbops-{ident}-202612031000"
+
+
+@pytest.mark.parametrize("reserved", ["dbops:restore-test", "dbops:created-by", "dbops:cr"])
+@pytest.mark.parametrize("before,after", [({}, {"x": "y"}), ({"x": "y"}, {}), ({"x": "y"}, {"x": "z"})])
+def test_reserved_tag_keys_cant_change(reserved, before, after):
+    before = {reserved if k == "x" else k: v for k, v in before.items()}
+    after = {reserved if k == "x" else k: v for k, v in after.items()}
+    cr = _tags_cr({"owner": "a", **before}, {"owner": "b", **after}, [
+        {"field": "tag:owner", "before": "a", "after": "b"},
+        {"field": f"tag:{reserved}", "before": before.get(reserved), "after": after.get(reserved)}])
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+    assert reserved in exc.value.field and "reserved" in exc.value.message
+
+
+def test_reserved_tag_key_may_be_present_unchanged():
+    cr = _tags_cr({"owner": "a", "dbops:cr": "cr-1"}, {"owner": "b", "dbops:cr": "cr-1"},
+                  [{"field": "tag:owner", "before": "a", "after": "b"}])
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)

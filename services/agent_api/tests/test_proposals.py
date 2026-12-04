@@ -395,3 +395,33 @@ def test_restore_refuses_named_untagged_snapshot(proposer, aws, mock):
     assert msg.startswith("DB Ops can't restore from snapshot rds:pg-1-2026-11-19-03-00")
     assert "CopyTagsToSnapshot" in msg and "dbops:demo=true" in msg
     assert mock.bodies == []
+
+
+def test_snapshot_of_aurora_member_refused_names_the_cluster(proposer, mock):
+    """I-5: RDS can't snapshot an Aurora member instance; say to snapshot its cluster."""
+    with pytest.raises(ProposalError) as e:
+        proposer.create_snapshot(SAFE, None, "aur-1-w")
+    assert str(e.value) == ("aur-1-w is an instance of Aurora cluster aur-1, and RDS can't snapshot a cluster "
+                            "member; snapshot the cluster aur-1 instead")
+    assert mock.bodies == []
+
+
+def test_cluster_snapshot_name_truncated_to_63(aws, store, mock):
+    """I-6: cluster snapshot identifiers are at most 63 characters."""
+    long = "c" * 50 + "-" + "d" * 12
+    scope = ScopeSet([sdb(long, "cluster", "aurora-postgresql", None)])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    proposer.create_snapshot(SAFE, None, long)
+    name = mock.bodies[0]["params"]["snapshot_identifier"]
+    assert len(name) == 63 and name == "dbops-" + "c" * 44 + "-202611201005"
+    assert mock.bodies[0]["diff"] == [{"field": "snapshot", "before": None, "after": name}]
+
+
+@pytest.mark.parametrize("key", ["dbops:restore-test", "dbops:created-by", "dbops:cr"])
+def test_propose_tags_refuses_reserved_keys(proposer, mock, key):
+    """I-8: tags the executor sets on what it creates can't be changed by a CR."""
+    for add, remove in (({key: "x"}, []), ({}, [key])):
+        with pytest.raises(ProposalError, match=f"DB Ops can't change the {key} tag: it's reserved for DB Ops"):
+            proposer.modify_tags(SAFE, None, "pg-1", add, remove)
+    assert mock.bodies == []

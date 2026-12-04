@@ -293,3 +293,21 @@ def test_restore_from_untagged_snapshot_refused_out_of_scope(aws_client, engine,
     assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_scope"
     assert "CopyTagsToSnapshot" in r.json()["error"]["message"]
     assert_nothing_written(engine, cr["id"])
+
+
+@pytest.mark.parametrize("fields,field", [
+    (lambda: resize("aur", database=db("aur", "cluster", "aurora-postgresql")), "database.kind"),  # I-1
+    (lambda: resize(diff=[{"field": "instance_class", "before": "db.t4g.micro", "after": "db.r6g.4xlarge"}]),
+     "diff"),  # I-2: the approver would approve one class, the executor apply another
+    (lambda: snapshot_fields(diff=[]), "diff"),
+    (lambda: restore_fields(diff=[{"field": "source_snapshot", "before": None, "after": "s1"}]), "diff"),
+])
+def test_approve_invalid_request_before_aws(aws_client, engine, fake, pg1, fields, field):
+    fake.add_cluster("aur", tags={KEY: VAL})
+    fake.calls.clear()
+    cr = add_cr(engine, fields())
+    r = _approve(aws_client, cr["id"], override_reason="x")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "invalid_request", r.text
+    assert r.json()["error"]["message"].startswith(f"{field}:")
+    assert fake.calls == []
+    assert_nothing_written(engine, cr["id"])

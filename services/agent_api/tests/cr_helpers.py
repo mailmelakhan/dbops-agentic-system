@@ -44,13 +44,25 @@ def resize_fields(**over):
     return {**fields, **over}
 
 
+def restore_diff(params: dict, kind: str = "instance", cost: str = "cost estimate unavailable") -> list[dict]:
+    """The diff agent-api's proposer builds for a restore test (validate_cr checks it against params)."""
+    temp = params["temporary_identifier"]
+    diff = [{"field": "temporary_cluster", "before": None, "after": temp}] if kind == "cluster" else []
+    return diff + [{"field": "temporary_instance", "before": None, "after": temp},
+                   {"field": "instance_class", "before": None, "after": params["instance_class"]},
+                   {"field": "source_snapshot", "before": None, "after": params["source_snapshot"]},
+                   {"field": "estimated_cost_per_hour", "before": None, "after": cost}]
+
+
 def restore_fields(**over):
     fields = tags_fields(change_type="restore_test", summary="Restore-test pg-1",
                          params={"source_snapshot": "s1", "temporary_identifier": "restoretest-pg-1-202611201005",
                                  "instance_class": "db.t4g.micro"},
-                         diff=[{"field": "source_snapshot", "before": None, "after": "s1"}],
                          rollback_plan=["Delete the temporary instance"])
-    return {**fields, **over}
+    fields = {**fields, **over}
+    if "diff" not in over:
+        fields["diff"] = restore_diff(fields["params"], fields["database"]["kind"])
+    return fields
 
 
 def add_cr(engine, fields, *, status="pending", **kwargs) -> dict:
