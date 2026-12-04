@@ -35,7 +35,7 @@ def _public(row) -> dict:
 def write_audit(conn: sa.Connection, *, ts: datetime, user: str, action: str, result: str = "ok",
                 tool: str | None = None, database: str | None = None, change_request_id: str | None = None,
                 detail: str = "") -> dict:
-    row_id = f"aud-{_next_number(conn):05d}"
+    row_id = f"aud-{_next_number(conn):012d}"
     conn.execute(sa.insert(audit).values(
         id=row_id, ts=utc(ts), user=user, action=action, tool=tool, database=database, result=result,
         change_request_id=change_request_id, detail=detail))

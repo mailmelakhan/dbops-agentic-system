@@ -1,13 +1,27 @@
-"""Shape validation of CR contents (spec 7.6): the executor does not trust what agent-api wrote."""
+"""Shape validation of CR contents (spec 7.6): the executor does not trust what agent-api wrote.
+
+Every malformed shape raises InvalidRequest naming the offending field; params keys are whitelisted per type.
+"""
 
 import re
 
 from dbops_core.crs import RISK_TIER
 
-RDS_ID = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]{0,62}$")
-INSTANCE_CLASS = re.compile(r"^db\.[a-z0-9]+\.[a-z0-9]+$")
+RDS_ID = re.compile(r"[a-zA-Z][a-zA-Z0-9-]*")
+INSTANCE_CLASS = re.compile(r"db\.[a-z0-9]+\.[a-z0-9]+")
 RESTORE_PREFIX = "restoretest-"
 MAX_ID = 63
+MAX_SNAPSHOT_ID = 255
+AUTOMATED_PREFIX = "rds:"
+KINDS = ("instance", "cluster")
+# type -> (required keys, optional keys)
+PARAMS = {
+    "modify_tags": ({"before", "after"}, set()),
+    "create_snapshot": ({"snapshot_identifier", "snapshot_kind"}, set()),
+    "delete_snapshot": ({"snapshot_identifier"}, {"snapshot_kind"}),
+    "restore_test": ({"source_snapshot", "temporary_identifier", "instance_class"}, set()),
+    "modify_instance_class": ({"from_class", "to_class"}, {"cluster_identifier"}),
+}
 
 
 class InvalidRequest(Exception):
@@ -17,14 +31,15 @@ class InvalidRequest(Exception):
         self.message = message
 
 
-def _identifier(value, field: str) -> None:
-    if (not isinstance(value, str) or not RDS_ID.match(value) or "--" in value or value.endswith("-")):
-        raise InvalidRequest(field, "not a valid RDS identifier (letters, digits, single hyphens; "
-                                    "starts with a letter; at most 63 characters)")
+def _identifier(value, field: str, max_len: int = MAX_ID) -> None:
+    if (not isinstance(value, str) or len(value) > max_len or not RDS_ID.fullmatch(value) or "--" in value
+            or value.endswith("-")):
+        raise InvalidRequest(field, f"not a valid RDS identifier (letters, digits, single hyphens; starts with a "
+                                    f"letter; at most {max_len} characters)")
 
 
 def _class(value, field: str) -> None:
-    if not isinstance(value, str) or not INSTANCE_CLASS.match(value):
+    if not isinstance(value, str) or not INSTANCE_CLASS.fullmatch(value):
         raise InvalidRequest(field, "not a valid instance class (db.<family>.<size>)")
 
 
@@ -34,37 +49,97 @@ def restore_identifier(source: str, stamp: str) -> str:
     return f"{RESTORE_PREFIX}{source[:room].rstrip('-')}{suffix}"
 
 
-def _params(cr: dict) -> None:
-    params = cr["params"]
-    match cr["change_type"]:
-        case "create_snapshot" | "delete_snapshot":
-            _identifier(params.get("snapshot_identifier"), "params.snapshot_identifier")
-        case "restore_test":
-            source = params.get("source_snapshot")
-            if not isinstance(source, str) or not source or len(source) > 255:
-                raise InvalidRequest("params.source_snapshot", "missing or too long")
-            temp = params.get("temporary_identifier")
-            _identifier(temp, "params.temporary_identifier")
-            if not temp.startswith(RESTORE_PREFIX):
-                raise InvalidRequest("params.temporary_identifier", f"must start with {RESTORE_PREFIX}")
-            _class(params.get("instance_class"), "params.instance_class")
-        case "modify_instance_class":
-            _class(params.get("from_class"), "params.from_class")
-            _class(params.get("to_class"), "params.to_class")
+def _source_snapshot(value, field: str) -> None:
+    name = value[len(AUTOMATED_PREFIX):] if isinstance(value, str) and value.startswith(AUTOMATED_PREFIX) else value
+    _identifier(name, field, MAX_SNAPSHOT_ID)
+
+
+def _tag_map(value, field: str, scope_tag_key: str) -> dict:
+    if not isinstance(value, dict):
+        raise InvalidRequest(field, "must be an object of tag keys to values")
+    for k, v in value.items():
+        where = f"{field}.{k}"
+        if not isinstance(k, str) or not 1 <= len(k) <= 128:
+            raise InvalidRequest(where, "tag key must be 1-128 characters")
+        if not isinstance(v, str) or len(v) > 256:
+            raise InvalidRequest(where, "tag value must be a string of at most 256 characters")
+    return value
+
+
+def _walk_scope(value, path: str, scope_tag_key: str) -> None:
+    """Defence in depth: no key or string anywhere in params may name the scope tag."""
+    names = (scope_tag_key, f"tag:{scope_tag_key}")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in names:
+                raise InvalidRequest(f"{path}.{k}", f"the scope tag {scope_tag_key} can't be changed")
+            _walk_scope(v, f"{path}.{k}", scope_tag_key)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            _walk_scope(v, f"{path}[{i}]", scope_tag_key)
+    elif isinstance(value, str) and value in names:
+        raise InvalidRequest(path, f"the scope tag {scope_tag_key} can't be changed")
+
+
+def _params(cr: dict, scope_tag_key: str) -> None:
+    params = cr.get("params")
+    if not isinstance(params, dict):
+        raise InvalidRequest("params", "must be an object")
+    change_type = cr["change_type"]
+    required, optional = PARAMS[change_type]
+    for key in sorted(required):
+        if key not in params:
+            raise InvalidRequest(f"params.{key}", "missing")
+    for key in params:
+        if key not in required | optional:
+            raise InvalidRequest(f"params.{key}", "unknown parameter")
+    if change_type == "modify_tags":
+        before = _tag_map(params["before"], "params.before", scope_tag_key)
+        after = _tag_map(params["after"], "params.after", scope_tag_key)
+        # the scope tag may be present, but never changed
+        if before.get(scope_tag_key) != after.get(scope_tag_key):
+            raise InvalidRequest(f"params.after.{scope_tag_key}",
+                                 f"the scope tag {scope_tag_key} can't be changed")
+        return
+    _walk_scope(params, "params", scope_tag_key)
+    if "snapshot_identifier" in params:
+        _identifier(params["snapshot_identifier"], "params.snapshot_identifier", MAX_SNAPSHOT_ID)
+    if "snapshot_kind" in params and params["snapshot_kind"] not in KINDS:
+        raise InvalidRequest("params.snapshot_kind", "must be instance or cluster")
+    if "cluster_identifier" in params:
+        _identifier(params["cluster_identifier"], "params.cluster_identifier")
+    if change_type == "restore_test":
+        _source_snapshot(params["source_snapshot"], "params.source_snapshot")
+        temp = params["temporary_identifier"]
+        _identifier(temp, "params.temporary_identifier")
+        if not temp.startswith(RESTORE_PREFIX):
+            raise InvalidRequest("params.temporary_identifier", f"must start with {RESTORE_PREFIX}")
+        _class(params["instance_class"], "params.instance_class")
+    if change_type == "modify_instance_class":
+        _class(params["from_class"], "params.from_class")
+        _class(params["to_class"], "params.to_class")
 
 
 def _diff(cr: dict, scope_tag_key: str) -> None:
+    diff = cr.get("diff")
+    if not isinstance(diff, list):
+        raise InvalidRequest("diff", "must be a list")
+    if cr["change_type"] == "modify_tags" and not diff:
+        raise InvalidRequest("diff", "a tag change needs at least one entry")
     scope_field = f"tag:{scope_tag_key}"
-    for i, entry in enumerate(cr["diff"]):
+    for i, entry in enumerate(diff):
+        if not isinstance(entry, dict):
+            raise InvalidRequest(f"diff[{i}]", "must be an object")
         field = entry.get("field")
         where = f"diff[{i}].field"
         if not isinstance(field, str) or not field:
             raise InvalidRequest(where, "missing")
         if field == scope_field:
             raise InvalidRequest(where, f"the scope tag {scope_tag_key} can't be changed")
+        if cr["change_type"] == "modify_tags" and not field.startswith("tag:"):
+            raise InvalidRequest(where, "tag changes may only touch tag:<key> fields")
         if field.startswith("tag:"):
-            key = field[4:]
-            if not 1 <= len(key) <= 128:
+            if not 1 <= len(field) - 4 <= 128:
                 raise InvalidRequest(where, "tag key must be 1-128 characters")
             for side in ("before", "after"):
                 value = entry.get(side)
@@ -72,27 +147,19 @@ def _diff(cr: dict, scope_tag_key: str) -> None:
                     raise InvalidRequest(f"diff[{i}].{side}", "tag value must be at most 256 characters")
 
 
-def _touches_scope_tag(params: dict, scope_tag_key: str) -> str | None:
-    for key, value in params.items():
-        if key in (scope_tag_key, f"tag:{scope_tag_key}") or value in (scope_tag_key, f"tag:{scope_tag_key}"):
-            return f"params.{key}"
-        if isinstance(value, dict) and scope_tag_key in value:
-            return f"params.{key}.{scope_tag_key}"
-    return None
-
-
 def validate_cr(cr: dict, *, regions: tuple[str, ...], scope_tag_key: str) -> None:
+    if not isinstance(cr, dict):
+        raise InvalidRequest("change_request", "must be an object")
     change_type = cr.get("change_type")
     if change_type not in RISK_TIER:
         raise InvalidRequest("change_type", f"unknown change type {change_type!r}")
     if cr.get("risk_tier") != RISK_TIER[change_type]:
         raise InvalidRequest("risk_tier", f"{change_type} is {RISK_TIER[change_type]}, not {cr.get('risk_tier')!r}")
-    database = cr.get("database") or {}
+    database = cr.get("database")
+    if not isinstance(database, dict):
+        raise InvalidRequest("database", "must be an object")
     _identifier(database.get("identifier"), "database.identifier")
     if database.get("region") not in regions:
         raise InvalidRequest("database.region", f"region {database.get('region')!r} is not allowed")
-    _params(cr)
+    _params(cr, scope_tag_key)
     _diff(cr, scope_tag_key)
-    hit = _touches_scope_tag(cr["params"], scope_tag_key)
-    if hit:
-        raise InvalidRequest(hit, f"the scope tag {scope_tag_key} can't be changed")
