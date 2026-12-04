@@ -13,9 +13,9 @@ from botocore.exceptions import ClientError
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
 
-from executor.aws import classify, readable
+from executor.aws import CALL_BOUND_S, classify, readable
 from executor.checks import live_window
-from executor.engine import Done, Failed, StepContext, StepPlan, Wait, _transient
+from executor.engine import Done, Failed, StepContext, StepPlan, Wait, transient_reason
 from executor.steps.registry import register
 from executor.steps.snapshot import take_snapshot, wait_snapshot
 from executor.steps.tags import request_id
@@ -34,8 +34,14 @@ APPLIED_FIRST = "applied before the cancel took effect"
 STILL_NOW = "The class change was submitted to AWS and may still be applying; check the console"
 STILL_WINDOW = ("The class change was submitted to AWS and may still apply in the maintenance window; "
                 "check the console")
-SETTLE_MARGIN_S = 60  # past a fenced tick's lease before a clean read can end a cancel
-NO_TAIL = frozenset({"removed_outside", "timeout", "window_closed", "drifted_pending"})
+# How long past a fenced resize job's lease_until a cancel distrusts "nothing pending". The lease is renewed right
+# before ModifyDBInstance (ctx.keep_lease), so a modify in flight started at most at lease_until - LEASE_S and
+# ends by start + CALL_BOUND_S (aws.py: attempts x (connect + read) + capped backoff = 160 s). The margin alone
+# covers the whole bound without counting on the lease length, plus 60 s for the adaptive rate limiter's sleeps and
+# clock skew between replicas.
+SETTLE_MARGIN_S = CALL_BOUND_S + 60
+NO_TAIL = frozenset({"removed_outside", "timeout", "window_closed", "drifted_pending", "replaced_outside",
+                     "changed_outside"})
 CANCEL_UNFINISHED = ("The cancel didn't finish; the class change may still apply in the maintenance window; "
                      "check the console")
 
@@ -83,15 +89,16 @@ def _modify(ctx: StepContext, instance_class: str, apply_now: bool) -> None:
 def _submit(ctx: StepContext, apply_now: bool) -> Failed | None:
     inst = _read(ctx)
     if _submitted(inst, _classes(ctx.cr)[1]):
-        ctx.state.update(adopted=True, modify_submitted=True, apply_now=apply_now)
+        ctx.state.update(adopted=True, modify_submitted=True)
         return None
     # re-checked here: the pre-write drift check ran before the snapshot, which can take hours, and
     # ApplyImmediately=True would apply anything queued meanwhile along with the class change
     if inst.get("PendingModifiedValues") != {}:  # fail closed when the key is missing
         return Failed(f"{_ident(ctx.cr)} has pending modifications that ApplyImmediately would also apply; "
                       "nothing was modified", "drifted_pending")
+    ctx.keep_lease()  # a cancel may have revoked the lease during the reads above: then no call
     _modify(ctx, _classes(ctx.cr)[1], apply_now)
-    ctx.state.update(modify_submitted=True, apply_now=apply_now)
+    ctx.state["modify_submitted"] = True
     return None
 
 
@@ -126,7 +133,7 @@ class ModifyNow:
 
     def begin(self, ctx: StepContext):
         if _submitted(_read(ctx), _classes(ctx.cr)[1]):
-            ctx.state.update(adopted=True, modify_submitted=True, apply_now=True)
+            ctx.state.update(adopted=True, modify_submitted=True)
             return None
         if (ctx.cr.get("approval") or {}).get("override_reason") is None:
             inside, _ = live_window(ctx.cr, ctx.view, ctx.now)
@@ -171,7 +178,7 @@ class Scheduled:
         try:
             inst = _read(ctx)
         except Exception as exc:
-            if _transient(exc) is not None:  # no timeout, so no cap on AWS hiccups either
+            if transient_reason(exc) is not None:  # no timeout, so no cap on AWS hiccups either
                 return Wait(WATCH_POLL_S)
             raise
         if _status(inst) != "available":  # mid-window the pending value can go before the class changes
@@ -183,9 +190,10 @@ class Scheduled:
                 return Done({"message": f"{_ident(ctx.cr)} is now {to_class}, applied in the maintenance window"})
             if current == from_class:
                 return Failed(REMOVED, "removed_outside")
-            return Failed(f"{_ident(ctx.cr)} is now {current}; the class was changed outside DB Ops", "drifted")
+            return Failed(f"{_ident(ctx.cr)} is now {current}; the class was changed outside DB Ops",
+                          "changed_outside")
         if pending != to_class:
-            return Failed(f"the pending change was replaced outside DB Ops (now {pending})", "drifted")
+            return Failed(f"the pending change was replaced outside DB Ops (now {pending})", "replaced_outside")
         return Wait(WATCH_POLL_S)
 
 
@@ -220,7 +228,7 @@ class CancelPending:
             ctx.state["outcome"] = "applied"
             return Done()
         if pending not in (None, to_class):
-            return Failed(f"the pending change was replaced outside DB Ops (now {pending})", "drifted")
+            return Failed(f"the pending change was replaced outside DB Ops (now {pending})", "replaced_outside")
         if current != from_class:
             return Failed(f"{ident} is now {current}; the class was changed outside DB Ops. {CANCEL_UNFINISHED}",
                           "drifted")
@@ -267,16 +275,18 @@ def _modify_state(states: list[dict]) -> dict:
     return states[MODIFY_STEP] if len(states) > MODIFY_STEP else {}
 
 
-def reword(states: list[dict], index: int, failed: Failed) -> str:
-    """Once the class change was submitted, every failure says it may still apply (ruling 3)."""
-    if failed.code in NO_TAIL or not _modify_state(states).get("modify_submitted"):
+def reword(cr: dict, states: list[dict], index: int, failed: Failed) -> str:
+    """Once the class change may have been submitted (its step began: a timed-out attempt may have reached AWS),
+    every failure says it may still apply (ruling 3). Changes made outside DB Ops keep their own message."""
+    modify = _modify_state(states)
+    if failed.code in NO_TAIL or not (modify.get("begun") or modify.get("modify_submitted")):
         return failed.reason
-    tail = STILL_NOW if _modify_state(states).get("apply_now") else STILL_WINDOW
+    tail = STILL_WINDOW if (cr.get("approval") or {}).get("mode") == "next_window" else STILL_NOW
     return failed.reason if failed.reason.endswith(tail) else f"{failed.reason.rstrip('.')}. {tail}"
 
 
 def cancel_reword(states: list[dict], index: int, failed: Failed) -> str:
-    if CANCEL_UNFINISHED in failed.reason:
+    if failed.code in NO_TAIL or CANCEL_UNFINISHED in failed.reason:
         return failed.reason
     return f"{failed.reason.rstrip('.')}. {CANCEL_UNFINISHED}"
 
@@ -312,12 +322,13 @@ def _plan(cr: dict) -> StepPlan:
     else:
         steps = [PreSnapshot(), ModifyNow(), AwaitModified()]
     return StepPlan(steps=steps, finish=finish, on_abort=on_abort, handoff={"scheduled": "watch_scheduled"},
-                    reword=reword, end_progress=end_progress)
+                    reword=lambda states, index, failed: reword(cr, states, index, failed),
+                    end_progress=lambda status, progress, now: end_progress(status, progress, now))
 
 
 def _cancel_plan(cr: dict) -> StepPlan:
     return StepPlan(steps=[CancelPending()], finish=cancel_finish, on_abort=on_abort, reword=cancel_reword,
-                    end_progress=end_progress)
+                    end_progress=lambda status, progress, now: end_progress(status, progress, now))
 
 
 register("modify_instance_class", "execute", _plan)

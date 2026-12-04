@@ -233,7 +233,8 @@ def cancel(conn: sa.Connection, cr_id: str, caller: Caller, reason: str, *, now:
         snap = step_states[0] if step_states else {}
         if snap.get("begun"):
             name = snap.get("snapshot_identifier") or resize.snapshot_name(cr_id, snap["started_at"])
-            why += f". The pre-change snapshot {name} was kept"
+            kept = "was kept" if snap.get("called") else "may have been kept"  # begun: the create may not have landed
+            why += f". The pre-change snapshot {name} {kept}"
         crs.update_cr(conn, cr_id, {"status": "cancelled", "lock_key": None, "status_reason": why,
                                     "progress": resize.end_progress("cancelled", cr["progress"], now)},
                       expect_version=cr["version"])

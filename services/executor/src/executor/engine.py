@@ -80,6 +80,13 @@ class StepContext:
     engine: sa.Engine = field(repr=False)
     _rds: Any = field(default=None, repr=False)
     states: list[dict] = field(default_factory=list, repr=False)  # every step's state, read-only by convention
+    _renew: Callable[[], bool] | None = field(default=None, repr=False)
+
+    def keep_lease(self) -> None:
+        """Renew the job's lease from the current time, right before an AWS write that must not land after a
+        cancel revoked it. Raises (ending the tick without the write) when the lease is gone."""
+        if self._renew is not None and not self._renew():
+            raise _LeaseLost(self.cr["id"])
 
     @property
     def rds(self) -> Any:
@@ -169,6 +176,11 @@ def _transient(exc: BaseException) -> str | None:
     if isinstance(exc, AwsError) and classify(exc) == "transient":
         return readable(exc)
     return None
+
+
+def transient_reason(exc: BaseException) -> str | None:
+    """Public form of the engine's transient classification (AWS throttling/5xx/timeouts, scope reads, 502s)."""
+    return _transient(exc)
 
 
 def _backoff(state: dict, reason: str) -> Wait | Failed:
@@ -311,7 +323,10 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
             if stuck and steps:
                 progress = _mark(progress, steps[-1].name, "failed", now)
             if plan.end_progress is not None:
-                progress = plan.end_progress(status, progress, now)
+                try:
+                    progress = plan.end_progress(status, progress, now)
+                except Exception:  # keep the progress as it is; the CR still ends
+                    log.exception("job %s: end_progress raised", job["id"])
             _end(conn, cr, status, result, reason, progress, now, plan.end_audit)
 
         _commit(engine, job, owner, jstate, step=nxt, next_run_at=now, status="done" if final else None,
@@ -373,8 +388,12 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
 
         states = jstate.setdefault("states", [])
         states.extend({} for _ in range(len(plan.steps) - len(states)))
+        def renew() -> bool:
+            with engine.begin() as conn:
+                return jobs.renew(conn, job["id"], owner, (clock or (lambda: now))(), lease_s)
+
         ctxs = [StepContext(cr=cr, state=states[n], view=view, settings=settings, now=now, factory=factory,
-                            engine=engine, states=states) for n in range(len(plan.steps))]
+                            engine=engine, states=states, _renew=renew) for n in range(len(plan.steps))]
         index = job["step"]
         if index >= len(plan.steps):  # every step done, the finish didn't commit
             _apply(engine, job, owner, now, jstate, plan, ctxs, index, Done())

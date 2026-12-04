@@ -635,3 +635,114 @@ def test_direct_cancel_during_pre_snapshot_names_kept_snapshot(engine, fake, run
     row = cr_row(engine, cr_id)
     assert f"pre-{cr_id.lower()}-202611201005" in row["status_reason"] and "kept" in row["status_reason"]
     assert not {"active", "pending"} & set(states(row).values()), row["progress"]
+
+
+# --- fix round 2 ---------------------------------------------------------------------------------------------
+
+
+def test_rds_client_timeouts_bound_one_call():
+    from executor import aws
+    client = aws.rds_client_factory()("us-east-1")
+    cfg = client.meta.config
+    assert (cfg.connect_timeout, cfg.read_timeout) == (aws.CONNECT_TIMEOUT_S, aws.READ_TIMEOUT_S) == (10, 30)
+    assert cfg.retries["total_max_attempts"] == aws.MAX_ATTEMPTS == 3
+    assert aws.CALL_BOUND_S == aws.MAX_ATTEMPTS * (aws.CONNECT_TIMEOUT_S + aws.READ_TIMEOUT_S) + (
+        aws.MAX_ATTEMPTS - 1) * aws.MAX_BACKOFF_S
+    assert resize.SETTLE_MARGIN_S >= aws.CALL_BOUND_S
+
+
+def test_lease_renewed_right_before_modify_so_settle_covers_the_call(engine, fake, run, settings, monkeypatch):
+    """Slow reads before the modify must not eat into the cancel's settle window: the lease is renewed right
+    before the call, so a cancel landing during it waits at least the call bound past the call's start."""
+    from executor import aws
+    pg1(fake)
+    cr_id = start(engine, mode="next_window")
+    drive(run, fake, n=2)  # snapshot available; the modify is next
+    clock = {"now": run.clock["now"] + timedelta(seconds=60)}
+    real_describe = fake.describe_db_instances
+
+    def slow_describe(**kw):
+        clock["now"] += timedelta(seconds=500)  # each read takes long
+        return real_describe(**kw)
+
+    seen = {}
+
+    def in_flight(**kw):
+        seen["call_at"] = clock["now"]
+        cancel(engine, cr_id, now=clock["now"])  # lands while the call is in flight
+        raise SystemExit
+
+    monkeypatch.setattr(fake, "describe_db_instances", slow_describe)
+    monkeypatch.setattr(fake, "modify_db_instance", in_flight)
+    job = jobs.claim(engine, "w1", clock["now"])
+    with pytest.raises(SystemExit):
+        tick(engine, job, view=RdsView(lambda r: fake), factory=lambda r: fake, settings=settings,
+             now=clock["now"], clock=lambda: clock["now"])
+    cancel_job = next(j for j in job_rows(engine, cr_id) if j["kind"] == "cancel")
+    settle = datetime.fromisoformat(cancel_job["step_state"]["states"][0]["settle_until"])
+    assert settle - seen["call_at"] >= timedelta(seconds=aws.CALL_BOUND_S)
+
+
+def test_lease_lost_before_modify_stops_without_calling(engine, fake, run, settings, monkeypatch):
+    pg1(fake)
+    cr_id = start(engine, mode="next_window")
+    drive(run, fake, n=2)
+    real_describe = fake.describe_db_instances
+
+    def cancel_during_read(**kw):
+        if not job_rows(engine, cr_id)[0]["step_state"].get("states", [{}, {}])[1].get("begun"):
+            return real_describe(**kw)
+        if cr_row(engine, cr_id)["status"] == "scheduled" and len(job_rows(engine, cr_id)) == 1:
+            with engine.begin() as conn:  # the lease is revoked while begin() reads
+                conn.execute(sa.update(jobs_t).where(jobs_t.c.cr_id == cr_id).values(
+                    lease_owner=None, lease_until=None, status="failed"))
+        return real_describe(**kw)
+
+    monkeypatch.setattr(fake, "describe_db_instances", cancel_during_read)
+    run(60)
+    assert calls(fake, "modify_db_instance") == []
+
+
+def test_reword_tail_once_modify_begun_even_if_not_submitted():
+    from executor.engine import Failed as F
+    cr = {"approval": {"mode": "next_window"}}
+    out = resize.reword(cr, [{}, {"begun": True}], 1, F("ReadTimeoutError: AWS took too long to answer.", "x"))
+    assert out.endswith(resize.STILL_WINDOW)
+    assert resize.reword(cr, [{}, {}], 1, F("boom", "x")) == "boom"
+
+
+@pytest.mark.parametrize("code", ["replaced_outside", "changed_outside"])
+def test_outside_changes_get_no_tail(code):
+    from executor.engine import Failed as F
+    cr = {"approval": {"mode": "next_window"}}
+    assert resize.reword(cr, [{}, {"begun": True, "modify_submitted": True}], 1, F("x outside", code)) == "x outside"
+    assert resize.cancel_reword([{}], 0, F("x outside", code)) == "x outside"
+
+
+def test_watcher_class_changed_outside_has_no_tail(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    fake.instances["pg-1"].pop("PendingModifiedValues")
+    fake.instances["pg-1"]["DBInstanceClass"] = "db.t4g.medium"
+    drive(run, fake, n=3, advance=300)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed" and "outside DB Ops" in row["status_reason"]
+    assert "may still apply" not in row["status_reason"]
+
+
+def test_direct_cancel_snapshot_only_begun_may_have_been_kept(engine, fake, run, monkeypatch):
+    pg1(fake)
+    cr_id = start(engine, mode="next_window")
+    monkeypatch.setattr(resize, "take_snapshot", lambda *a: (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        run(0)  # begun committed, the create may or may not have reached AWS
+    cancel(engine, cr_id)
+    row = cr_row(engine, cr_id)
+    assert f"pre-{cr_id.lower()}-202611201005 may have been kept" in row["status_reason"]
+
+
+def test_end_progress_raising_does_not_wedge_the_end(engine, fake, run, monkeypatch):
+    pg1(fake)
+    cr_id = start(engine)
+    monkeypatch.setattr(resize, "end_progress", _boom)
+    drive(run, fake)
+    assert cr_row(engine, cr_id)["status"] == "succeeded"

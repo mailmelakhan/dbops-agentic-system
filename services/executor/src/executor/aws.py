@@ -49,9 +49,19 @@ _SENTENCES = {
 }
 _GENERIC = "AWS reported an error."
 
+# One RDS call is bounded: every attempt waits at most CONNECT + READ, and botocore's retry backoff is capped at
+# MAX_BACKOFF_S between attempts. CALL_BOUND_S is the worst case for one call (the cancel's settle window relies on
+# it; the adaptive rate limiter's own sleeps are covered by the headroom there).
+CONNECT_TIMEOUT_S = 10
+READ_TIMEOUT_S = 30
+MAX_ATTEMPTS = 3  # in total, the first try included (botocore's "max_attempts" would mean retries)
+MAX_BACKOFF_S = 20  # botocore's cap on the retry delay
+CALL_BOUND_S = MAX_ATTEMPTS * (CONNECT_TIMEOUT_S + READ_TIMEOUT_S) + (MAX_ATTEMPTS - 1) * MAX_BACKOFF_S  # 160
+
 
 def rds_client_factory() -> Callable[[str], Any]:
-    config = Config(retries={"mode": "adaptive", "max_attempts": 5})
+    config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=CONNECT_TIMEOUT_S,
+                    read_timeout=READ_TIMEOUT_S)
     return lambda region: boto3.client("rds", region_name=region, config=config)
 
 
