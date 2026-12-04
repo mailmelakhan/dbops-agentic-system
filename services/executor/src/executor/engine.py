@@ -138,6 +138,11 @@ class StepPlan:
     # step name -> the job kind the job takes once that step's begin() has returned (a next-window resize's job
     # becomes the watch_scheduled watcher once the change is submitted)
     handoff: dict[str, str] = field(default_factory=dict)
+    # (step states, failed step index, Failed) -> the reason the CR ends with: lets a type add what may still be
+    # live in AWS (a submitted class change) to every step failure, including AWS errors the engine turned into one
+    reword: Callable[[list[dict], int, Failed], str] | None = None
+    # (final status, progress, now) -> progress, so a type can leave no step active or pending on a terminal CR
+    end_progress: Callable[[str, list[dict], datetime], list[dict]] | None = None
 
 
 # --- the tick ------------------------------------------------------------------------------------------------
@@ -305,11 +310,18 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
             reason = rest[0] if rest else (failure["reason"] if failure and status != "succeeded" else None)
             if stuck and steps:
                 progress = _mark(progress, steps[-1].name, "failed", now)
+            if plan.end_progress is not None:
+                progress = plan.end_progress(status, progress, now)
             _end(conn, cr, status, result, reason, progress, now, plan.end_audit)
 
         _commit(engine, job, owner, jstate, step=nxt, next_run_at=now, status="done" if final else None,
                 change=change)
     else:  # Failed
+        if plan.reword is not None:
+            try:
+                outcome = Failed(plan.reword([c.state for c in ctxs], index, outcome), outcome.code)
+            except Exception:  # keep the original reason
+                log.exception("job %s: reword raised", job["id"])
         state["failed"] = {"reason": outcome.reason, "code": outcome.code, "at": iso(now)}
         jstate.setdefault("failure", {"step": name, "reason": outcome.reason, "code": outcome.code})
         try:

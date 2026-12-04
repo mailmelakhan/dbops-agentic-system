@@ -521,3 +521,117 @@ def test_cancel_route_202_and_403(aws_client, engine, fake, contract):
     assert r.status_code == 202, r.text
     contract.check("post", "/change-requests/{id}/cancel", 202, r.json())
     assert r.json() == {"status": "cancelled"}
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------
+
+
+def test_cancel_waits_out_an_in_flight_modify(engine, fake, run, monkeypatch):
+    """The tick committed `begun` and is still calling ModifyDBInstance when the cancel lands: the cancel job must
+    not end the CR on a clean read until that tick's lease (plus a margin) is over."""
+    pg1(fake)
+    cr_id = start(engine, mode="next_window")
+    drive(run, fake, n=2)  # snapshot available; the modify is next
+    real = fake.modify_db_instance
+
+    def stuck(**kw):
+        raise SystemExit  # the call is still in flight
+
+    monkeypatch.setattr(fake, "modify_db_instance", stuck)
+    with pytest.raises(SystemExit):
+        run(60)
+    monkeypatch.setattr(fake, "modify_db_instance", real)
+    assert cancel(engine, cr_id, now=run.clock["now"]) == "scheduled"
+    run(1)  # the cancel job's begin
+    run(0)  # its first poll: nothing pending yet
+    assert cr_row(engine, cr_id)["status"] == "scheduled"
+    real(DBInstanceIdentifier="pg-1", DBInstanceClass=TO, ApplyImmediately=False)  # the late modify lands
+    drive(run, fake, n=10)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "cancelled", row
+    assert "DBInstanceClass" not in (fake.instances["pg-1"].get("PendingModifiedValues") or {})
+
+
+@pytest.mark.parametrize("mode", ["now", "next_window"])
+def test_pending_modifications_before_modify_fail_nothing_modified(engine, fake, run, mode):
+    pg1(fake)
+    cr_id = start(engine, mode=mode)
+    drive(run, fake, n=1)  # snapshot started (the pre-write drift check passed)
+    fake.instances["pg-1"]["PendingModifiedValues"] = {"AllocatedStorage": 50}  # queued meanwhile
+    drive(run, fake, n=5, aws=False)
+    fake.advance()
+    drive(run, fake, n=5, aws=False)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row
+    assert row["status_reason"] == ("pg-1 has pending modifications that ApplyImmediately would also apply; "
+                                    "nothing was modified")
+    assert calls(fake, "modify_db_instance") == []
+
+
+def test_resize_now_transient_limit_after_submit_keeps_tail(engine, fake, run):
+    cr_id = submitted_now(engine, fake, run)
+    for _ in range(20):
+        fake.fail_next("describe_db_instances", "Throttling")
+    drive(run, fake, n=20, advance=700, aws=False)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row
+    assert row["status_reason"].endswith(resize.STILL_NOW)
+
+
+def test_watcher_rides_out_throttling_without_a_cap(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    for _ in range(30):
+        fake.fail_next("describe_db_instances", "Throttling")
+    drive(run, fake, n=30, advance=300)
+    assert cr_row(engine, cr_id)["status"] == "scheduled"
+    fake.apply_pending("pg-1")
+    drive(run, fake, n=3, advance=300)
+    assert cr_row(engine, cr_id)["status"] == "succeeded"
+
+
+def test_watcher_permanent_read_error_keeps_tail(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    fake.fail_next("describe_db_instances", "AccessDenied")
+    drive(run, fake, n=3, advance=300)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row
+    assert row["status_reason"].startswith("AccessDenied")
+    assert row["status_reason"].endswith(resize.STILL_WINDOW)
+
+
+def test_terminal_cancel_progress_has_no_active_or_pending(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    cancel(engine, cr_id)
+    drive(run, fake, n=5)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "cancelled"
+    assert not {"active", "pending"} & set(states(row).values()), row["progress"]
+
+
+def test_applied_first_progress_all_done(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    fake.apply_pending("pg-1")
+    cancel(engine, cr_id)
+    drive(run, fake, n=5)
+    row = cr_row(engine, cr_id)
+    assert states(row) == {"pre_snapshot": "done", "scheduled": "done", "applied": "done"}
+
+
+def test_cancel_pending_replaced_outside_fails(engine, fake, run):
+    cr_id = schedule(engine, fake, run)
+    cancel(engine, cr_id)
+    fake.instances["pg-1"]["PendingModifiedValues"] = {"DBInstanceClass": "db.t4g.medium"}
+    drive(run, fake, n=5)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed", row
+    assert row["status_reason"].startswith("the pending change was replaced outside DB Ops")
+
+
+def test_direct_cancel_during_pre_snapshot_names_kept_snapshot(engine, fake, run):
+    pg1(fake)
+    cr_id = start(engine, mode="next_window")
+    run(0)
+    assert cancel(engine, cr_id) == "cancelled"
+    row = cr_row(engine, cr_id)
+    assert f"pre-{cr_id.lower()}-202611201005" in row["status_reason"] and "kept" in row["status_reason"]
+    assert not {"active", "pending"} & set(states(row).values()), row["progress"]

@@ -4,11 +4,11 @@ Each function runs inside the caller's transaction (the route commits). Denials 
 committed transaction so the row survives the error response.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from dbops_core import crs
-from dbops_core.audit import write_audit
+from dbops_core.audit import utc, write_audit
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
 from dbops_core.identity import Caller, Role
@@ -19,6 +19,7 @@ from executor import jobs, locks
 from executor.aws import RdsView
 from executor.checks import check_drift, check_scope, check_shape, live_window
 from executor.settings import ExecutorSettings
+from executor.steps import resize
 
 
 def get_locked(conn: sa.Connection, cr_id: str) -> dict:
@@ -211,7 +212,16 @@ def cancel(conn: sa.Connection, cr_id: str, caller: Caller, reason: str, *, now:
     if any(r["kind"] == "cancel" for r in active):
         raise ApiProblem(409, "invalid_state", f"A cancel is already running for {cr_id}")
     resize_jobs = [r for r in rows if r["kind"] in ("execute", "watch_scheduled")]
-    submitted = _modify_begun(resize_jobs[-1]["step_state"]) if resize_jobs else True  # unknown: assume it was
+    main = resize_jobs[-1] if resize_jobs else None
+    submitted = _modify_begun(main["step_state"]) if main else True  # unknown: assume it was
+    step_states = ((main or {}).get("step_state") or {}).get("states") or []
+    modify = step_states[1] if len(step_states) > 1 else {}
+    cancel_state = {"by": caller.username, "reason": reason}
+    if main is not None and modify.get("begun") and not modify.get("modify_submitted"):
+        # a tick may still be calling ModifyDBInstance: the cancel job won't trust a clean read before its lease
+        # (which this cancel revokes, but can't interrupt) is over
+        until = max(utc(main["lease_until"]) if main["lease_until"] else utc(now), utc(now))
+        cancel_state["settle_until"] = iso(until + timedelta(seconds=resize.SETTLE_MARGIN_S))
     database = cr["database"]["identifier"]
     write_audit(conn, ts=now, user=caller.username, action="change.cancel_requested", database=database,
                 change_request_id=cr_id, detail=reason)
@@ -220,10 +230,15 @@ def cancel(conn: sa.Connection, cr_id: str, caller: Caller, reason: str, *, now:
             status="failed", lease_owner=None, lease_until=None, updated_at=now))
     if not submitted:
         why = f"Cancelled by {caller.username}: {reason}"
-        crs.update_cr(conn, cr_id, {"status": "cancelled", "lock_key": None, "status_reason": why},
+        snap = step_states[0] if step_states else {}
+        if snap.get("begun"):
+            name = snap.get("snapshot_identifier") or resize.snapshot_name(cr_id, snap["started_at"])
+            why += f". The pre-change snapshot {name} was kept"
+        crs.update_cr(conn, cr_id, {"status": "cancelled", "lock_key": None, "status_reason": why,
+                                    "progress": resize.end_progress("cancelled", cr["progress"], now)},
                       expect_version=cr["version"])
         write_audit(conn, ts=now, user=caller.username, action="change.cancelled", database=database,
                     change_request_id=cr_id, detail=f"{reason}; nothing was submitted to AWS")
         return "cancelled"
-    jobs.enqueue(conn, cr_id, "cancel", now=now, step_state={"states": [{"by": caller.username, "reason": reason}]})
+    jobs.enqueue(conn, cr_id, "cancel", now=now, step_state={"states": [cancel_state]})
     return "scheduled"

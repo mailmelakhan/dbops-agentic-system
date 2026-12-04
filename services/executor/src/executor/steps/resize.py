@@ -10,11 +10,12 @@
 from datetime import datetime, timedelta
 
 from botocore.exceptions import ClientError
+from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
 
 from executor.aws import classify, readable
 from executor.checks import live_window
-from executor.engine import Done, Failed, StepContext, StepPlan, Wait
+from executor.engine import Done, Failed, StepContext, StepPlan, Wait, _transient
 from executor.steps.registry import register
 from executor.steps.snapshot import take_snapshot, wait_snapshot
 from executor.steps.tags import request_id
@@ -33,8 +34,15 @@ APPLIED_FIRST = "applied before the cancel took effect"
 STILL_NOW = "The class change was submitted to AWS and may still be applying; check the console"
 STILL_WINDOW = ("The class change was submitted to AWS and may still apply in the maintenance window; "
                 "check the console")
+SETTLE_MARGIN_S = 60  # past a fenced tick's lease before a clean read can end a cancel
+NO_TAIL = frozenset({"removed_outside", "timeout", "window_closed", "drifted_pending"})
 CANCEL_UNFINISHED = ("The cancel didn't finish; the class change may still apply in the maintenance window; "
                      "check the console")
+
+
+def snapshot_name(cr_id: str, started_at: str) -> str:
+    """`pre-<cr_id lower>-<yyyymmddhhmm>`, stamped from pre_snapshot's committed start."""
+    return f"pre-{cr_id.lower()}-{datetime.fromisoformat(started_at).strftime('%Y%m%d%H%M')}"
 
 
 def _ident(cr: dict) -> str:
@@ -72,13 +80,19 @@ def _modify(ctx: StepContext, instance_class: str, apply_now: bool) -> None:
     ctx.audit_write("ModifyDBInstance", ident, request_id(resp))
 
 
-def _submit(ctx: StepContext, apply_now: bool) -> None:
+def _submit(ctx: StepContext, apply_now: bool) -> Failed | None:
     inst = _read(ctx)
     if _submitted(inst, _classes(ctx.cr)[1]):
-        ctx.state["adopted"] = True
-    else:
-        _modify(ctx, _classes(ctx.cr)[1], apply_now)
-    ctx.state["modify_submitted"] = True
+        ctx.state.update(adopted=True, modify_submitted=True, apply_now=apply_now)
+        return None
+    # re-checked here: the pre-write drift check ran before the snapshot, which can take hours, and
+    # ApplyImmediately=True would apply anything queued meanwhile along with the class change
+    if inst.get("PendingModifiedValues") != {}:  # fail closed when the key is missing
+        return Failed(f"{_ident(ctx.cr)} has pending modifications that ApplyImmediately would also apply; "
+                      "nothing was modified", "drifted_pending")
+    _modify(ctx, _classes(ctx.cr)[1], apply_now)
+    ctx.state.update(modify_submitted=True, apply_now=apply_now)
+    return None
 
 
 # --- steps ---------------------------------------------------------------------------------------------------
@@ -98,8 +112,7 @@ class PreSnapshot:
                           "drifted")
         kind, source = ("cluster", live) if live else ("instance", ident)
         # the stamp comes from this step's start, committed before begin(): a re-run uses the same name
-        stamp = datetime.fromisoformat(ctx.state["started_at"]).strftime("%Y%m%d%H%M")
-        name = f"pre-{ctx.cr['id'].lower()}-{stamp}"
+        name = snapshot_name(ctx.cr["id"], ctx.state["started_at"])
         ctx.state.update(snapshot_kind=kind, snapshot_identifier=name)
         return take_snapshot(ctx, kind, source, name)
 
@@ -113,14 +126,13 @@ class ModifyNow:
 
     def begin(self, ctx: StepContext):
         if _submitted(_read(ctx), _classes(ctx.cr)[1]):
-            ctx.state.update(adopted=True, modify_submitted=True)
+            ctx.state.update(adopted=True, modify_submitted=True, apply_now=True)
             return None
         if (ctx.cr.get("approval") or {}).get("override_reason") is None:
             inside, _ = live_window(ctx.cr, ctx.view, ctx.now)
             if not inside:
                 return Failed(WINDOW_CLOSED, "window_closed")
-        _submit(ctx, apply_now=True)
-        return None
+        return _submit(ctx, apply_now=True)
 
     def poll(self, ctx: StepContext):
         return Done()
@@ -153,10 +165,15 @@ class Scheduled:
     writes = True
 
     def begin(self, ctx: StepContext):
-        _submit(ctx, apply_now=False)
+        return _submit(ctx, apply_now=False)
 
     def poll(self, ctx: StepContext):
-        inst = _read(ctx)
+        try:
+            inst = _read(ctx)
+        except Exception as exc:
+            if _transient(exc) is not None:  # no timeout, so no cap on AWS hiccups either
+                return Wait(WATCH_POLL_S)
+            raise
         if _status(inst) != "available":  # mid-window the pending value can go before the class changes
             return Wait(WATCH_POLL_S)
         from_class, to_class = _classes(ctx.cr)
@@ -202,10 +219,16 @@ class CancelPending:
         if pending is None and current == to_class:
             ctx.state["outcome"] = "applied"
             return Done()
+        if pending not in (None, to_class):
+            return Failed(f"the pending change was replaced outside DB Ops (now {pending})", "drifted")
         if current != from_class:
             return Failed(f"{ident} is now {current}; the class was changed outside DB Ops. {CANCEL_UNFINISHED}",
                           "drifted")
         if pending is None:
+            settle = ctx.state.get("settle_until")
+            if settle and ctx.now < datetime.fromisoformat(settle):
+                # a fenced tick may still be calling ModifyDBInstance: a clean read proves nothing yet
+                return Wait(max(1.0, min(CANCEL_POLL_S, (datetime.fromisoformat(settle) - ctx.now).total_seconds())))
             ctx.state["outcome"] = "cancelled"
             return Done()
         attempts = ctx.state.get("attempts", 0)
@@ -240,6 +263,36 @@ def cancel_finish(conn, cr: dict, states: list[dict]) -> tuple:
     return "cancelled", None, f"Cancelled by {state.get('by')}: {state.get('reason')}"
 
 
+def _modify_state(states: list[dict]) -> dict:
+    return states[MODIFY_STEP] if len(states) > MODIFY_STEP else {}
+
+
+def reword(states: list[dict], index: int, failed: Failed) -> str:
+    """Once the class change was submitted, every failure says it may still apply (ruling 3)."""
+    if failed.code in NO_TAIL or not _modify_state(states).get("modify_submitted"):
+        return failed.reason
+    tail = STILL_NOW if _modify_state(states).get("apply_now") else STILL_WINDOW
+    return failed.reason if failed.reason.endswith(tail) else f"{failed.reason.rstrip('.')}. {tail}"
+
+
+def cancel_reword(states: list[dict], index: int, failed: Failed) -> str:
+    if CANCEL_UNFINISHED in failed.reason:
+        return failed.reason
+    return f"{failed.reason.rstrip('.')}. {CANCEL_UNFINISHED}"
+
+
+def end_progress(status: str, progress: list[dict], now: datetime) -> list[dict]:
+    """No step stays active or pending on a terminal CR: all done once applied, the rest failed otherwise."""
+    at = iso(now)
+    out = [dict(p) for p in progress or []]
+    for p in out:
+        if status == "succeeded" and p.get("state") != "done":
+            p.update(state="done", at=at)
+        elif p.get("state") in ("active", "pending"):
+            p.update(state="failed", at=at)
+    return out
+
+
 def on_abort(job_kind: str, states: list[dict], cr: dict, reason: str) -> tuple[str, dict, str] | None:
     """Once ModifyDBInstance may have been called, a CR ending outside a step's outcome says so."""
     if job_kind == "cancel":
@@ -258,11 +311,13 @@ def _plan(cr: dict) -> StepPlan:
         steps = [PreSnapshot(), Scheduled(), Applied()]
     else:
         steps = [PreSnapshot(), ModifyNow(), AwaitModified()]
-    return StepPlan(steps=steps, finish=finish, on_abort=on_abort, handoff={"scheduled": "watch_scheduled"})
+    return StepPlan(steps=steps, finish=finish, on_abort=on_abort, handoff={"scheduled": "watch_scheduled"},
+                    reword=reword, end_progress=end_progress)
 
 
 def _cancel_plan(cr: dict) -> StepPlan:
-    return StepPlan(steps=[CancelPending()], finish=cancel_finish, on_abort=on_abort)
+    return StepPlan(steps=[CancelPending()], finish=cancel_finish, on_abort=on_abort, reword=cancel_reword,
+                    end_progress=end_progress)
 
 
 register("modify_instance_class", "execute", _plan)
