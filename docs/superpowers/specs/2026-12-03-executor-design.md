@@ -248,8 +248,11 @@ AWS read failures at approval return `502 aws_unavailable`, and nothing changes.
 **Drift rules per type:**
 - `modify_tags`: for every key in the diff, the current value equals `before` (unrelated tags may differ).
 - `create_snapshot`: the source exists, its status is `available`, and the snapshot identifier does not exist yet.
+  An instance that belongs to an Aurora cluster is refused with `409 invalid_request` naming the cluster to
+  snapshot instead (final review); the proposal refuses it too.
 - `delete_snapshot`: the snapshot exists, is `available`, and carries `dbops:created-by=executor`.
-- `restore_test`: the source snapshot exists and is `available`; the temporary identifier does not exist. The
+- `restore_test`: the source snapshot exists and is `available`, and was taken from the CR's database (else `409
+  invalid_request`, final review); the temporary identifier does not exist. The
   source must also be one the §11 policy can restore from: it carries the scope tag, or it is named `dbops-*` and
   carries `dbops:created-by=executor`. Otherwise approve answers `409 out_of_scope`, telling the user to turn on
   `CopyTagsToSnapshot` or tag the snapshot (fix round 1, Task 13). agent-api's proposal only picks such a source.
