@@ -1,18 +1,18 @@
-# Hardcoded test users (spec §5). Password for all: dbops-demo
+# Hardcoded local test users (spec §5). Password for all: dbops-local
 users:
   - username: lakhan
     display_name: Lakhan
     role: PRIVILEGED
-    password_hash: "$2b$12$lE7WzMJhnuOubCce8bPDwudGj0Wz2YaKWcB2pt9gFdB.tQ42JcxjK"
+    password_hash: "$2b$12$NN7DT6Ht9rElgNb66eYerO/GJsj1SKARPs0gJxRGYnpH4hvAuY.3i"
   - username: ankit
     display_name: Ankit
     role: PRIVILEGED
-    password_hash: "$2b$12$pPGxY0OclxfxFT/n/v6Q7eRkho4uJuI4vMdtz1455n5gW2RqOknFG"
+    password_hash: "$2b$12$K/3qAOXN1VY48j3AxvgU9eG6BPUcrc0RgTSjYNQZdwreeDrtnwQe."
   - username: geeta
     display_name: Geeta
     role: SAFE-WRITE
-    password_hash: "$2b$12$zKrhY4W3doUr3YNl9.Cpjumgq.q8XL4CHMKax6n6aS9m2mDHQJQxO"
+    password_hash: "$2b$12$r8nV/JqQINqO/60RY49JY.NW32c9N8tMEEth0WSQUyNhcnBfj4di."
   - username: amit
     display_name: Amit
     role: READ
-    password_hash: "$2b$12$/97KTpW3gQGx7LqptPZqo.3AHbzrCwOpwIu3SjF9r.V5AbguB1i0m"
+    password_hash: "$2b$12$lZJgMsLZ1B0uf4TeIiNDf.xxBV3a6ofG8gxGz.MZdGXK4XnZqtIoS"

@@ -52,11 +52,11 @@ def test_contract_requires_both_identity_headers(name):
     assert len(doc["security"]) == 1 and len(doc["security"][0]) == 2
 
 
-def test_users_file_has_four_demo_users():
+def test_users_file_has_four_test_users():
     users = yaml.safe_load((ROOT / "config/users.yaml").read_text())["users"]
     assert {u["username"]: u["role"] for u in users} == {
         "lakhan": "PRIVILEGED", "ankit": "PRIVILEGED", "geeta": "SAFE-WRITE", "amit": "READ"}
-    assert all(bcrypt.checkpw(b"dbops-demo", u["password_hash"].encode()) for u in users)
+    assert all(bcrypt.checkpw(b"dbops-local", u["password_hash"].encode()) for u in users)
 
 
 def test_agent_iam_policy_read_only():
