@@ -28,9 +28,9 @@ services:
       POSTGRES_PASSWORD: dbops
       POSTGRES_DB: dbops
     volumes:
-      - pgdata:/var/lib/postgresql/data
-    expose:
-      - "5432"
+      - ./pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432" # HOST_PORT:CONTAINER_PORT
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dbops -d dbops"]
       interval: 5s
@@ -151,3 +151,4 @@ services:
 
 volumes:
   pgdata:
+    driver: local
