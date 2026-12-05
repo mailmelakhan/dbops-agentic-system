@@ -91,7 +91,7 @@ All services run in one Docker Compose project. Only `frontend` publishes a port
 | `geeta` | SAFE-WRITE | tags and snapshots |
 | `amit` | READ | read-only viewer |
 
-**How services know who is calling (my call):** the frontend logs the user in against `users.yaml` and sends two headers on every request: `X-DBOps-User: <username>` and `X-DBOps-Service-Token: <shared secret from env>`. Each service **looks up the role itself** in its own copy of `users.yaml` and never trusts a role sent by the caller. This is a demo-grade setup; replacing it with real identity later only changes this layer.
+**How services know who is calling (my call):** the frontend logs the user in against `users.yaml` and sends two headers on every request: `X-DBOps-User: <username>` and `X-DBOps-Service-Token: <shared secret from env>`. Each service **looks up the role itself** in its own copy of `users.yaml` and never trusts a role sent by the caller. This is an interim, not production-grade setup; replacing it with real identity later only changes this layer.
 
 **Permissions**
 
