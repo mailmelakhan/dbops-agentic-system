@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the Health page with an always-visible, worst-first fleet panel on the right of every page, make Chat the landing page, and rename the demo users everywhere.
+**Goal:** Replace the Health page with an always-visible, worst-first fleet panel on the right of every page, make Chat the landing page, and rename the test users everywhere.
 
 **Architecture:** Pure status logic lives in a new `fleet_status.py`. A new `views/fleet_panel.py` renders the panel as a 10-second fragment. A new `layout.py` splits the screen once in `app.py` (page area ¾, panel ¼) and owns the Show/Hide toggle, so pages never know about the panel. Chat moves its input to `st.bottom` so the input stays pinned to the bottom of the window inside the column. Contracts and mock behaviour are unchanged.
 
@@ -27,7 +27,7 @@
 - **health-analytics unreachable:** the panel shows `health-analytics unavailable, showing nothing rather than stale data` (existing `service_banner`) and the page beside it keeps working.
 - **Chat is the default page.** The Health page and its Refresh button and env/engine filters are removed. "Generate health report" moves to the Reports tab.
 - **Contracts, the mock's behaviour and its 14 seeded databases are unchanged.**
-- **Demo user rename:** priya → lakhan, arjun → ankit, sam → geeta, rita → amit (case-preserving: Priya → Lakhan, PRIYA → LAKHAN). Historical docs under `docs/superpowers/plans/` and the 2026-11-14 spec text other than §5 are left as written.
+- **Test user rename:** priya → lakhan, arjun → ankit, sam → geeta, rita → amit (case-preserving: Priya → Lakhan, PRIYA → LAKHAN). Historical docs under `docs/superpowers/plans/` and the 2026-11-14 spec text other than §5 are left as written.
 - **Tooling:** ruff line length is 120. `uv run ruff check .` must be clean at the end of every task.
 
 ## Review Focus
@@ -44,7 +44,7 @@
 
 ---
 
-### Task 1: Rename the demo users
+### Task 1: Rename the test users
 
 **Files:**
 - Modify (mechanical, whole-word, case-preserving):
@@ -58,12 +58,12 @@
 **Interfaces:**
 - Produces: test fixtures `USERS = [("lakhan", "PRIVILEGED"), ("ankit", "PRIVILEGED"), ("geeta", "SAFE-WRITE"), ("amit", "READ")]` in both conftests. Later tasks log in as these.
 
-- [ ] **Step 1: Confirm the failing test.** Run `uv run pytest tests/test_contracts.py -q`. Expected: FAIL in `test_users_file_has_four_demo_users`, because `users.yaml` already has the new names.
+- [ ] **Step 1: Confirm the failing test.** Run `uv run pytest tests/test_contracts.py -q`. Expected: FAIL in `test_users_file_has_four_test_users`, because `users.yaml` already has the new names.
 - [ ] **Step 2: Substitute.**
   - Use a small throwaway script in the scratchpad (not committed). With regex `\b<old>\b`, replace each name in its lower, Title and UPPER forms (priya/Priya/PRIYA → lakhan/Lakhan/LAKHAN, and so on) across the files listed above.
-  - In `README.md`, the demo-user table becomes:
+  - In `README.md`, the test-user table becomes:
 
-    | User | Role | Use in the demo |
+    | User | Role | Use |
     |---|---|---|
     | `lakhan` | PRIVILEGED | approver |
     | `ankit` | PRIVILEGED | DBA lead; requests resizes (shows the no-self-approval rule) |
@@ -75,7 +75,7 @@
 - [ ] **Step 5: Commit.**
   ```bash
   git add config/users.yaml docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md README.md mock_backend tests frontend/tests
-  git commit -m "chore: rename demo users to lakhan, ankit, geeta, amit"
+  git commit -m "chore: rename test users to lakhan, ankit, geeta, amit"
   ```
 
 ### Task 2: Fleet status logic and status badge

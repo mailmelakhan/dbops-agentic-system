@@ -11,15 +11,15 @@ Builds on: `2026-11-14-db-ops-frontend-design.md` (the "part 1 spec"), amended b
 
 Part 1 shipped the frontend against a mock backend. Part 2 replaces the mock's **chat** with a real `agent-api`. In it, a real LLM agent answers questions about **real RDS/Aurora databases in the user's AWS account**, using read-only access. It can also propose changes, which go to Approvals as `pending` change requests.
 
-The audience is still stakeholders in a demo. The anti-goal from part 1 still holds and matters more now that real AWS is involved: **nothing reachable from chat may change a real database.** Part 2 also must not leak information about databases outside the demo set.
+The audience is still stakeholders reviewing a walkthrough. The anti-goal from part 1 still holds and matters more now that real AWS is involved: **nothing reachable from chat may change a real database.** Part 2 also must not leak information about databases outside the managed set.
 
 ## 2. Decisions made with the user
 
-- **Demo scope (option 1):** chat works on real AWS. The fleet panel (health-analytics) and the executor stay on the mock until parts 4 and 3. So in the demo the fleet panel and chat show different databases, and the user accepted that.
+- **Initial scope (option 1):** chat works on real AWS. The fleet panel (health-analytics) and the executor stay on the mock until parts 4 and 3. So for now the fleet panel and chat show different databases, and the user accepted that.
 - **LLM:** DeepSeek API.
 - **Agent framework:** Strands Agents (Python SDK).
 - **AWS access (approach B):** the agent's AWS tools come from the managed **AWS MCP Server** (the Agent Toolkit for AWS), not from tools we write.
-- **Database scope:** the agent sees only databases tagged `dbops:demo=true`. The tag key and value are configurable.
+- **Database scope:** the agent sees only databases tagged `dbops:managed=true`. The tag key and value are configurable.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -122,7 +122,7 @@ The pass-through keeps one address for the frontend. In part 3, `agent-api` repl
 - Every other tool the server offers is filtered out by name, including script runners and command suggestion. An allowlist of tool names is in config, and anything not on it is dropped.
 
 **Our own tools.** These are Strands `@tool` functions.
-- `list_demo_databases()`: returns the in-scope databases, each with its identifier, kind, engine, class, region and status. It is the model's starting point, and it avoids broad describe calls.
+- `list_managed_databases()`: returns the in-scope databases, each with its identifier, kind, engine, class, region and status. It is the model's starting point, and it avoids broad describe calls.
 - **Propose tools,** registered by role:
 
   | Role | Propose tools registered |
@@ -140,7 +140,7 @@ The pass-through keeps one address for the frontend. In part 3, `agent-api` repl
 
   Propose tools never call AWS write APIs.
 
-- **Aurora clusters and plain RDS (decided by user: the demo set is a mix).**
+- **Aurora clusters and plain RDS (decided by user: the managed set is a mix).**
   - **Resize** (`propose_modify_instance_class`) always targets **one instance**. The CR's `database` is that instance (`kind: instance`), and its `params` include `cluster_identifier` when the instance is an Aurora member. If the model names a cluster, the tool returns the cluster's members with their roles (writer or reader) and classes, and the model asks the user which one. The impact line says whether the instance is the writer (failover expected) or a reader.
   - **Restore test** on a plain instance works as part 1 §6 describes. On an Aurora cluster, the CR's `database` is the cluster (`kind: cluster`). The CR describes restoring the cluster from its latest cluster snapshot plus **one** instance of the smallest class the engine allows, found with `describe-orderable-db-instance-options`. The diff lists the temporary cluster and instance identifiers.
   - **Cost estimate (my call):** the IAM policy has no pricing access, so the estimate comes from a small price table in config (`services/agent_api/prices.yaml`, on-demand $/hour for the smallest classes per engine and region). It is shown as "≈ $0.08/h (approx.)". A class missing from the table shows "cost estimate unavailable".
@@ -167,7 +167,7 @@ Every call to `call_aws` is checked before it runs. A failed check sets `cancel_
 ### 7.4 Scope set and result filter (`AfterToolCallEvent`)
 
 **Scope set.** `agent-api` resolves it itself, not the model.
-- It uses boto3 `describe_db_instances` and `describe_db_clusters` in each configured region, keeping the resources whose tags include `DBOPS_SCOPE_TAG_KEY=DBOPS_SCOPE_TAG_VALUE` (default `dbops:demo=true`).
+- It uses boto3 `describe_db_instances` and `describe_db_clusters` in each configured region, keeping the resources whose tags include `DBOPS_SCOPE_TAG_KEY=DBOPS_SCOPE_TAG_VALUE` (default `dbops:managed=true`).
 - **Aurora (my call).** Tagging an Aurora cluster brings all of its member instances into scope. Most Aurora metrics and events are keyed by the member instance, and AWS doesn't copy cluster tags to members. Tagging only a member instance brings in that instance alone, not its cluster or sibling members.
 - The scope set is keyed by (region, identifier) and records each member's cluster, so the guard and filter treat members and their cluster as one in-scope unit.
 - The result is cached for 60 seconds.
@@ -193,7 +193,7 @@ No write actions at all. If the guard has a bug, AWS still refuses the write. Th
 
 ### 7.6 System prompt (outline; exact wording left to the builder)
 
-- **Role:** a DBA assistant for the databases in the demo set. Start from `list_demo_databases`.
+- **Role:** a DBA assistant for the databases in the managed set. Start from `list_managed_databases`.
 - **Read-only:** you can't change anything. Changes are only proposed with the propose tools, and a person approves them on the Approvals page. Never say a change was made.
 - **Commands:** run one AWS CLI command per `call_aws`, from the read operations listed. Name the database explicitly.
 - If a tool is refused, explain that plainly rather than retrying variants.
@@ -227,7 +227,7 @@ One addition, which is my call. When the frontend env `EXECUTOR_SIMULATED=true` 
 | `LLM_MODEL` | `deepseek/deepseek-chat` | LiteLLM model string |
 | `DEEPSEEK_API_KEY` (or the chosen provider's key variable) | required for the default model | LLM key |
 | `LLM_API_KEY` / `LLM_API_BASE` | unset | optional key and endpoint overrides for any provider |
-| `DBOPS_SCOPE_TAG_KEY` / `DBOPS_SCOPE_TAG_VALUE` | `dbops:demo` / `true` | scope tag |
+| `DBOPS_SCOPE_TAG_KEY` / `DBOPS_SCOPE_TAG_VALUE` | `dbops:managed` / `true` | scope tag |
 | `DBOPS_AWS_REGIONS` | `us-east-1` | comma-separated |
 | `AWS_MCP_ENDPOINT` | the managed AWS MCP Server URL | |
 | `MOCK_BACKEND_URL` | `http://mock-backend:8000` | pass-through and internal writes |
@@ -249,7 +249,7 @@ Nothing in CI talks to real AWS or DeepSeek.
 - **Filter tests:** each known result shape with a mix of in-scope and out-of-scope entries, plus an unknown shape (expect an error).
 - **Run tests:** a scripted fake Strands model drives a run. The tests check the event order, `seq` continuity, the cancel and limit paths, the startup recovery of running runs, and that a READ user's agent has no propose tools.
 - **Propose tests:** with a stubbed boto3 (botocore Stubber), each propose tool sends the right CR body to the internal endpoint.
-- **Manual smoke script** (`scripts/smoke_agent_api.py`): one real question and one real proposal against the user's account, run by hand before the demo.
+- **Manual smoke script** (`scripts/smoke_agent_api.py`): one real question and one real proposal against the user's account, run by hand before a release.
 
 ## 12. Repository layout
 
@@ -261,7 +261,7 @@ Nothing in CI talks to real AWS or DeepSeek.
 - The "Execution is simulated" banner behind `EXECUTOR_SIMULATED` (§9).
 - Only `call_aws` (and the docs tools) exposed from the MCP server. The operation allowlist and forbidden flags (§7.3).
 - "Unknown database" wording for out-of-scope references (§7.3).
-- `list_demo_databases` as our own starting-point tool (§7.2).
+- `list_managed_databases` as our own starting-point tool (§7.2).
 - Run limits of 15 tool calls and 5 minutes. Runs fail on an `agent-api` restart (§7.1).
 - Tool step names derived from the CLI command (§7.7).
 - Audit writes are best effort during part 2 (§7.7).

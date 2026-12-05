@@ -75,5 +75,5 @@ These are the score and days-to-full bands already in spec §7.3. "Any open alar
 - Tests: the panel renders on each page, the sort order, the status rule, the hidden state, and an unreachable health-analytics.
 - Removing `views/health.py`, or reusing its parts (alarms rendering, bands) in the panel.
 
-## Also in this change: demo user rename (user)
-`config/users.yaml` and spec §5 now name the demo users lakhan (PRIVILEGED, approver), ankit (PRIVILEGED, DBA Lead), geeta (SAFE-WRITE) and amit (READ). Every other place that still uses the old names (priya → lakhan, arjun → ankit, sam → geeta, rita → amit) is updated to match: the mock's seed data, the README, and the tests.
+## Also in this change: test user rename (user)
+`config/users.yaml` and spec §5 now name the test users lakhan (PRIVILEGED, approver), ankit (PRIVILEGED, DBA Lead), geeta (SAFE-WRITE) and amit (READ). Every other place that still uses the old names (priya → lakhan, arjun → ankit, sam → geeta, rita → amit) is updated to match: the mock's seed data, the README, and the tests.

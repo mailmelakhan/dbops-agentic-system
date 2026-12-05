@@ -53,7 +53,7 @@ cd frontend && DBOPS_USERS_FILE=../config/users.yaml DBOPS_SERVICE_TOKEN=dev \
 keeps conversations, change requests, audit and reports in Postgres. Approving a change goes to the executor
 (Part 3 below), which **does** change AWS.
 
-1. **Tag the databases the agent may see** with `dbops:demo=true` (key and value are `DBOPS_SCOPE_TAG_KEY` and
+1. **Tag the databases the agent may see** with `dbops:managed=true` (key and value are `DBOPS_SCOPE_TAG_KEY` and
    `DBOPS_SCOPE_TAG_VALUE`). Untagged databases are invisible to the agent. A tagged Aurora cluster brings in its members.
 2. **Create a dedicated read-only principal** (IAM user or role) and attach
    [`services/agent_api/iam-policy.json`](services/agent_api/iam-policy.json) to it: `rds:Describe*`,
@@ -139,7 +139,7 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    <executor profile>` on the host when it expires).
 2. **What the policy allows** (every write is narrowed by tags; the executor's own checks are the first line, the
    policy is the backstop):
-   - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:demo=true`). Tag changes
+   - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:managed=true`). Tag changes
      can never add or remove the scope tag, `dbops:restore-test` or `dbops:created-by`;
    - snapshots of in-scope databases, named `dbops-*` and created with `dbops:created-by=executor`; deletes only of
      `dbops-*` snapshots carrying that tag. DB Ops names every snapshot it takes `dbops-<database>-<stamp>` (or
@@ -158,11 +158,11 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
      snapshot DB Ops took. agent-api only proposes such sources (the latest one that qualifies) and refuses a named
      snapshot that doesn't, and the executor refuses to approve one with `out_of_scope`; both say how to fix it.
      The spike script (`scripts/spikes/spike_rds.py up`) creates its databases with `CopyTagsToSnapshot` on.
-4. **Changing the scope tag in the policy.** The policy hard-codes the default scope tag `dbops:demo=true`. If you
+4. **Changing the scope tag in the policy.** The policy hard-codes the default scope tag `dbops:managed=true`. If you
    set a different `DBOPS_SCOPE_TAG_KEY`/`DBOPS_SCOPE_TAG_VALUE`:
-   - **Key:** replace every `dbops:demo` (each `aws:ResourceTag/dbops:demo` condition key, and the entry in the
+   - **Key:** replace every `dbops:managed` (each `aws:ResourceTag/dbops:managed` condition key, and the entry in the
      `aws:TagKeys` list of `ChangeTagsOnInScopeDatabases`), for example
-     `sed -e 's#dbops:demo#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json`.
+     `sed -e 's#dbops:managed#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json`.
    - **Value:** change the `"true"` to your scope value in exactly the four `StringEquals` scope conditions, in
      statements `ResizeInScopeInstances`, `ChangeTagsOnInScopeDatabases`, `SnapshotInScopeSources` and
      `RestoreFromInScopeSnapshots`.
@@ -255,7 +255,7 @@ executor's own profile to confirm):
 
 ## Test users
 
-The password for every test user is `dbops-demo`. Change the hashes in `config/users.yaml` with
+The password for every test user is `dbops-local`. Change the hashes in `config/users.yaml` with
 `uv run python scripts/hash_password.py` before showing this to anyone outside your machine.
 
 | User | Role | Usecases |

@@ -12,8 +12,8 @@ Part 3 makes approved changes happen for real. A new `executor` service, the onl
 credentials, carries out approved change requests (CRs) against the RDS and Aurora databases in scope: tag
 changes, snapshots, restore tests and instance-class resizes, plus the snapshot-delete rollback.
 
-**Framing (decided by user): a real product, not a demo.** All four change types run against AWS. Design choices
-favour correctness, recoverability and auditability over demo polish.
+**Framing (decided by user): a real product, not a prototype.** All four change types run against AWS. Design choices
+favour correctness, recoverability and auditability over polish.
 
 At the same time, CRs, audit and reports move out of the in-memory mock into Postgres, so they survive restarts
 and both services share one record. After part 3, the mock serves only the fleet panel (until part 4).
@@ -229,7 +229,7 @@ boto3 is configured with `retries={"mode": "adaptive"}` underneath.
 7. the target is still in scope, from a live AWS read (`409 out_of_scope`). **For an Aurora member instance,
    the member and its cluster must both carry the scope tag** (decided by user). Neither tag alone is enough for
    a change. The message names the instance, the cluster and the tag, for example "prod-aurora-1 and its cluster
-   prod-aurora must both be tagged dbops:demo=true before DB Ops can change this instance. Add the tags in AWS,
+   prod-aurora must both be tagged dbops:managed=true before DB Ops can change this instance. Add the tags in AWS,
    then approve again.";
 8. the maintenance-window rule, for HIGH changes, using the **live** `PreferredMaintenanceWindow` rather than the
    value stored in the CR (`422 window_override_reason_required`);
@@ -586,7 +586,7 @@ improvised fallback.
    cancel design stands.
 2. **Tag conditions (2026-12-03):** simulated with `iam simulate-custom-policy` only (no IAM resources created), draft
    statements in `spike_rds.py`. All 16 cases behaved as intended: `ModifyDBInstance` allowed with
-   `aws:ResourceTag/dbops:demo=true`, denied untagged or `=false`; `DeleteDBInstance`/`DeleteDBCluster` denied without
+   `aws:ResourceTag/dbops:managed=true`, denied untagged or `=false`; `DeleteDBInstance`/`DeleteDBCluster` denied without
    `dbops:restore-test`; `AddTagsToResource`/`RemoveTagsFromResource` on the scope tag denied via
    `ForAllValues:StringNotEquals aws:TagKeys`; restore allowed only with `aws:RequestTag/dbops:restore-test=true`;
    snapshot create allowed on a tagged source and only for a target with `aws:RequestTag/dbops:created-by=executor`;
@@ -596,8 +596,8 @@ improvised fallback.
    following gaps; they are requirements for Task 13's real policy (all untested):
    - `AddTagsToResource` on `db`/`cluster` is allowed in the draft's `RestoreCreate` statement with only
      `aws:RequestTag/dbops:restore-test=true` and no `aws:ResourceTag` condition. A principal could then add
-     `dbops:restore-test=true` to an in-scope (`dbops:demo`) instance, making it deletable under the delete
-     statement, and the same call could carry `dbops:demo` in `aws:TagKeys`, bypassing the scope-tag guard. No case
+     `dbops:restore-test=true` to an in-scope (`dbops:managed`) instance, making it deletable under the delete
+     statement, and the same call could carry `dbops:managed` in `aws:TagKeys`, bypassing the scope-tag guard. No case
      combined `aws:RequestTag` with `aws:TagKeys` on `AddTagsToResource`. Requirement: tag-on-create is allowed only
      in the same request as the create (e.g. a condition on `rds:TagsFromRequest`, or the create action carrying the
      tags without a standalone `AddTagsToResource` grant on existing resources), the scope tag key is never settable
@@ -615,7 +615,7 @@ improvised fallback.
      (`DescribeDBClusters.DBSubnetGroup`) while the instance's is `DBSubnetGroup.DBSubnetGroupName`;
    - the cluster restore does not restore the member: the instance class must be supplied from the source member;
    - the restored resources carried only the tags passed in the request: the snapshot's own tags
-     (`dbops:demo`) were not inherited, so the restore must pass its tags explicitly;
+     (`dbops:managed`) were not inherited, so the restore must pass its tags explicitly;
    - nothing beyond the plan was required. Wall time: instance restore about 6 min, Aurora cluster plus member about
      4 min (the cluster went `available` before the member was created).
 4. **`DescribeEvents` categories (2026-12-03; event times are UTC):** on a successful restore the instance shows

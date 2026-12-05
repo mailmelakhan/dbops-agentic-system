@@ -92,6 +92,6 @@ def test_alarm_fields_escaped(panel, monkeypatch):
   - **`fleet_panel.py`, row button:** set the label to `` f"`{ident}`" `` and keep the key unchanged.
   - **`fleet_panel.py`, `render_alarms`:** wrap the threshold and since values as `md_inline(a['threshold'])` and `md_inline(a['since'])`.
   - **`chat.py:197`:** the comment becomes `# st.bottom: pinned to the window bottom, outside the page/panel split`.
-  - **README:** add this bullet under "Mock behaviour worth knowing for a demo": `- The old Health page is gone; a bookmarked /health URL shows "page not found" and opens Chat.`
+  - **README:** add this bullet under "Mock behaviour worth knowing": `- The old Health page is gone; a bookmarked /health URL shows "page not found" and opens Chat.`
 - [ ] **Step 4: Run the full suite.** Run `uv run pytest -q && uv run ruff check .`. Expected: everything passes and ruff is clean.
 - [ ] **Step 5: Commit.** Run `git commit -m "fix(frontend): monospace panel identifiers, escaped alarm fields; chat comment and README note"`.
