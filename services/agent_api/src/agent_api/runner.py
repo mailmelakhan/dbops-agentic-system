@@ -9,12 +9,12 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
+from dbops_core.identity import Caller
+from dbops_core.scope import ScopeResolver, ScopeUnavailable
+
 from agent_api.agent_factory import build_agent
 from agent_api.hooks import RunHooks
-from agent_api.identity import Caller
-from agent_api.mock_client import MockClient
 from agent_api.proposals import Proposer
-from agent_api.scope import ScopeResolver, ScopeUnavailable
 from agent_api.settings import Settings
 from agent_api.store import Store
 from agent_api.tools import build_tools
@@ -96,14 +96,14 @@ class _Run:
 
 
 class Runner:
-    def __init__(self, settings: Settings, store: Store, scope: ScopeResolver, proposer: Proposer, mock: MockClient,
-                 aws_tools_provider: Callable[[], AbstractContextManager[list]],
+    def __init__(self, settings: Settings, store: Store, scope: ScopeResolver, proposer: Proposer,
+                 audit: Callable[[dict], None], aws_tools_provider: Callable[[], AbstractContextManager[list]],
                  model_factory: Callable[[], Any] | None = None):
         self._settings = settings
         self._store = store
         self._scope = scope
         self._proposer = proposer
-        self._mock = mock
+        self._audit = audit
         self._aws_tools_provider = aws_tools_provider
         self._model_factory = model_factory
         self._threads: dict[str, threading.Thread] = {}
@@ -148,7 +148,7 @@ class Runner:
                 terminal = {"type": "run_failed", "error": str(exc)}
                 return
             run.emit({"type": "run_started"})
-            self._mock.audit({"user": caller.username, "action": "chat.message", "tool": None, "database": None,
+            self._audit({"user": caller.username, "action": "chat.message", "tool": None, "database": None,
                               "result": "ok", "detail": message[:200]})
             history = self._store.list_messages(conversation_id)
             if history and history[-1]["role"] == "user" and history[-1]["text"] == message:
@@ -157,7 +157,7 @@ class Runner:
                 hooks = RunHooks(
                     run_id, caller, scope_set, self._settings.aws_regions,
                     aws_tool_names={t.tool_name for t in aws_tools} - UNGUARDED_AWS_TOOLS,
-                    emit=run.emit, audit=self._mock.audit, max_tool_calls=self._settings.run_max_tool_calls,
+                    emit=run.emit, audit=self._audit, max_tool_calls=self._settings.run_max_tool_calls,
                     cancelled=lambda: self._store.cancel_requested(run_id))
                 tools = build_tools(caller, conversation_id, self._scope, self._proposer, run.emit)
                 agent = build_agent(self._settings, caller, conversation_id, history, aws_tools, hooks, tools,

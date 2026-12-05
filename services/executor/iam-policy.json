@@ -1,0 +1,196 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadRdsInventoryTagsAndEvents",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBSnapshots",
+        "rds:DescribeDBClusterSnapshots",
+        "rds:DescribeOrderableDBInstanceOptions",
+        "rds:DescribeEvents",
+        "rds:ListTagsForResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ResizeInScopeInstances",
+      "Effect": "Allow",
+      "Action": "rds:ModifyDBInstance",
+      "Resource": "arn:aws:rds:*:*:db:*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/dbops:managed": "true" }
+      }
+    },
+    {
+      "Sid": "ChangeTagsOnInScopeDatabases",
+      "Effect": "Allow",
+      "Action": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource"],
+      "Resource": ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"],
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/dbops:managed": "true" },
+        "ForAllValues:StringNotEquals": {
+          "aws:TagKeys": ["dbops:managed", "dbops:restore-test", "dbops:created-by"]
+        },
+        "Null": { "aws:TagKeys": "false" }
+      }
+    },
+    {
+      "Sid": "SnapshotInScopeSources",
+      "Effect": "Allow",
+      "Action": ["rds:CreateDBSnapshot", "rds:CreateDBClusterSnapshot"],
+      "Resource": ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dbops:managed": "true",
+          "aws:RequestTag/dbops:created-by": "executor"
+        }
+      }
+    },
+    {
+      "Sid": "SnapshotTargetsTaggedByExecutor",
+      "Effect": "Allow",
+      "Action": ["rds:CreateDBSnapshot", "rds:CreateDBClusterSnapshot"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/dbops:created-by": "executor" },
+        "ForAllValues:StringEquals": { "aws:TagKeys": ["dbops:cr", "dbops:created-by"] },
+        "Null": { "aws:TagKeys": "false" }
+      }
+    },
+    {
+      "Sid": "TagOnCreateExecutorSnapshots",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/dbops:created-by": "executor" },
+        "ForAllValues:StringEquals": { "aws:TagKeys": ["dbops:cr", "dbops:created-by"] },
+        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:managed": "true" },
+        "Bool": { "rds:TagsFromRequest": "true" }
+      }
+    },
+    {
+      "Sid": "DeleteExecutorSnapshots",
+      "Effect": "Allow",
+      "Action": ["rds:DeleteDBSnapshot", "rds:DeleteDBClusterSnapshot"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/dbops:created-by": "executor" }
+      }
+    },
+    {
+      "Sid": "RestoreTestTargets",
+      "Effect": "Allow",
+      "Action": [
+        "rds:RestoreDBInstanceFromDBSnapshot",
+        "rds:RestoreDBClusterFromSnapshot",
+        "rds:CreateDBInstance"
+      ],
+      "Resource": ["arn:aws:rds:*:*:db:restoretest-*", "arn:aws:rds:*:*:cluster:restoretest-*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/dbops:restore-test": "true",
+          "aws:RequestTag/dbops:created-by": "executor"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["dbops:cr", "dbops:created-by", "dbops:restore-test"]
+        },
+        "Null": { "aws:TagKeys": "false" }
+      }
+    },
+    {
+      "Sid": "TagOnCreateRestoreTestTargets",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": ["arn:aws:rds:*:*:db:restoretest-*", "arn:aws:rds:*:*:cluster:restoretest-*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/dbops:restore-test": "true",
+          "aws:RequestTag/dbops:created-by": "executor"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["dbops:cr", "dbops:created-by", "dbops:restore-test"]
+        },
+        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:managed": "true" },
+        "Bool": { "rds:TagsFromRequest": "true" }
+      }
+    },
+    {
+      "Sid": "RestoreTestUsesSourceNetworkAndParameterGroups",
+      "Effect": "Allow",
+      "Action": [
+        "rds:RestoreDBInstanceFromDBSnapshot",
+        "rds:RestoreDBClusterFromSnapshot",
+        "rds:CreateDBInstance"
+      ],
+      "Resource": [
+        "arn:aws:rds:*:*:subgrp:*",
+        "arn:aws:rds:*:*:og:*",
+        "arn:aws:rds:*:*:pg:*",
+        "arn:aws:rds:*:*:cluster-pg:*"
+      ],
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/dbops:restore-test": "true" }
+      }
+    },
+    {
+      "Sid": "RestoreFromInScopeSnapshots",
+      "Effect": "Allow",
+      "Action": ["rds:RestoreDBInstanceFromDBSnapshot", "rds:RestoreDBClusterFromSnapshot"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dbops:managed": "true",
+          "aws:RequestTag/dbops:restore-test": "true"
+        }
+      }
+    },
+    {
+      "Sid": "RestoreFromExecutorSnapshots",
+      "Effect": "Allow",
+      "Action": ["rds:RestoreDBInstanceFromDBSnapshot", "rds:RestoreDBClusterFromSnapshot"],
+      "Resource": ["arn:aws:rds:*:*:snapshot:dbops-*", "arn:aws:rds:*:*:cluster-snapshot:dbops-*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dbops:created-by": "executor",
+          "aws:RequestTag/dbops:restore-test": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteRestoreTestResources",
+      "Effect": "Allow",
+      "Action": ["rds:DeleteDBInstance", "rds:DeleteDBCluster"],
+      "Resource": ["arn:aws:rds:*:*:db:restoretest-*", "arn:aws:rds:*:*:cluster:restoretest-*"],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/dbops:restore-test": "true",
+          "aws:ResourceTag/dbops:created-by": "executor"
+        },
+        "Null": { "aws:ResourceTag/dbops:managed": "true" }
+      }
+    },
+    {
+      "Sid": "KmsGrantForRdsRestore",
+      "Effect": "Allow",
+      "Action": "kms:CreateGrant",
+      "Resource": "arn:aws:kms:*:*:key/*",
+      "Condition": {
+        "StringLike": { "kms:ViaService": "rds.*.amazonaws.com" },
+        "Bool": { "kms:GrantIsForAWSResource": "true" }
+      }
+    },
+    {
+      "Sid": "KmsDescribeKeyViaRds",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": "arn:aws:kms:*:*:key/*",
+      "Condition": {
+        "StringLike": { "kms:ViaService": "rds.*.amazonaws.com" }
+      }
+    }
+  ]
+}

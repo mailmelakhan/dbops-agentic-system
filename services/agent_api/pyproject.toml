@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "DB Ops agent-api: conversations, agent runs and pass-through to the mock backend"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "dbops-core",
     "fastapi>=0.115",
     "uvicorn>=0.32",
     "sqlalchemy>=2",
@@ -11,8 +12,12 @@ dependencies = [
     "httpx>=0.28",
     "PyYAML>=6",
     "boto3",
+    "botocore[crt]",
     "strands-agents[litellm]",
 ]
+
+[tool.uv.sources]
+dbops-core = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

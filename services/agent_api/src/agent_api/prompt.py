@@ -1,8 +1,9 @@
 """The agent's system prompt (design §7.6)."""
 
+from dbops_core.identity import Role
+from dbops_core.scope import ScopeSet
+
 from agent_api.guard import ALLOWED_OPERATIONS
-from agent_api.identity import Role
-from agent_api.scope import ScopeSet
 
 _PROPOSE = {
     Role.READ: [],
@@ -14,7 +15,7 @@ _PROPOSE = {
 
 def _databases(scope_set: ScopeSet) -> str:
     rows = [f"- {db.identifier} ({db.kind}, {db.engine}, {db.region})" for db in scope_set.all()]
-    return "\n".join(rows) if rows else "- (none are tagged for the demo right now)"
+    return "\n".join(rows) if rows else "- (no databases carry the scope tag right now)"
 
 
 def system_prompt(role: Role, scope_set: ScopeSet) -> str:
@@ -27,12 +28,12 @@ def system_prompt(role: Role, scope_set: ScopeSet) -> str:
     else:
         changes = ("The user's role is READ, so you can't propose changes. If they ask for one, say their role "
                    "can't propose it.")
-    return f"""You are a DBA assistant for the AWS RDS and Aurora databases in the DB Ops demo set.
+    return f"""You are a DBA assistant for the AWS RDS and Aurora databases that DB Ops manages.
 
-Databases in the demo set:
+Managed databases:
 {_databases(scope_set)}
 
-- Start from list_demo_databases. Only these databases exist for you; any other is an unknown database.
+- Start from list_managed_databases. Only these databases exist for you; any other is an unknown database.
 - You are read-only: you can't change anything. {changes}
 - Run exactly one AWS CLI command per call_aws call, using only these read operations: {operations}.
   Name the database explicitly (for example --db-instance-identifier). Don't use --query; output is JSON.

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 from agent_api import main, mcp
 from agent_api.settings import load_settings
+from dbops_core.migrate import upgrade
 from fastapi.testclient import TestClient
 
 
@@ -30,11 +31,11 @@ def test_server_parameters_managed_and_self_hosted():
     # Final-review fix F3: the image pre-installs both servers; launch the installed binaries, never uvx.
     assert managed.command == "mcp-proxy-for-aws-cli" and managed.args == ["https://x/mcp"]
     own = mcp.server_parameters(load_settings({"AWS_MCP_MODE": "self-hosted", "DBOPS_AWS_REGIONS": "eu-west-1,us-east-1"}),
-                                {"AWS_PROFILE": "demo", "PATH": "/bin"})
+                                {"AWS_PROFILE": "local", "PATH": "/bin"})
     assert own.command == "awslabs.aws-api-mcp-server" and own.args == []
     assert own.env["PATH"] == "/bin"
     assert own.env["READ_OPERATIONS_ONLY"] == "true" and own.env["AWS_REGION"] == "eu-west-1"
-    assert own.env["AWS_PROFILE"] == "demo"
+    assert own.env["AWS_PROFILE"] == "local"
 
 
 ECS_ENV = {
@@ -106,6 +107,7 @@ def test_build_from_env(monkeypatch, users_file, tmp_path):
            "DBOPS_USERS_FILE": str(users_file), "DBOPS_SERVICE_TOKEN": "tok", "DBOPS_PRICES_FILE": str(prices)}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    upgrade(env["DATABASE_URL"])
     with TestClient(main.build_from_env()) as client:
         assert client.get("/healthz").status_code == 200
 
@@ -134,6 +136,7 @@ def test_build_from_env_llm_api_key_is_enough(monkeypatch, users_file, tmp_path)
            "DBOPS_SERVICE_TOKEN": "tok", "DBOPS_PRICES_FILE": str(prices)}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
+    upgrade(env["DATABASE_URL"])
     with TestClient(main.build_from_env()) as client:
         assert client.get("/healthz").status_code == 200
 

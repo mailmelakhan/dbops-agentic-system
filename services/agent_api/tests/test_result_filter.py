@@ -2,7 +2,7 @@ import json
 
 import pytest
 from agent_api.result_filter import WITHHELD, filter_result, truncate, unwrap_tool_result
-from agent_api.scope import ScopedDb, ScopeSet
+from dbops_core.scope import ScopedDb, ScopeSet
 
 REGION = "us-east-1"
 ACCOUNT = "123"
@@ -12,7 +12,8 @@ def _db(ident, kind, cluster=None, members=()):
     arn_kind = "db" if kind == "instance" else "cluster"
     return ScopedDb(region=REGION, identifier=ident, kind=kind, engine="postgres",
                     instance_class="db.t3.micro" if kind == "instance" else None, status="available",
-                    cluster=cluster, members=members, arn=f"arn:aws:rds:{REGION}:{ACCOUNT}:{arn_kind}:{ident}")
+                    cluster=cluster, members=members, arn=f"arn:aws:rds:{REGION}:{ACCOUNT}:{arn_kind}:{ident}",
+                    tagged=True)
 
 
 SCOPE = ScopeSet([
@@ -197,7 +198,7 @@ def test_filter_alarms_and_metrics():
 def test_filter_passes_through_metric_data_tags_and_orderable():
     raw = {"Label": "CPUUtilization", "Datapoints": [{"Average": 1.0}],
            "MetricDataResults": [{"Id": "m1", "Values": [1.0]}], "Messages": [],
-           "TagList": [{"Key": "dbops:demo", "Value": "true"}],
+           "TagList": [{"Key": "dbops:managed", "Value": "true"}],
            "OrderableDBInstanceOptions": [{"DBInstanceClass": "db.t3.micro"}]}
     assert run(raw) == (raw, True)
 

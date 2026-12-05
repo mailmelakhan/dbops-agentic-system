@@ -1,16 +1,16 @@
-"""Our own Strands tools: list_demo_databases and the role-gated propose tools (design §7.2)."""
+"""Our own Strands tools: list_managed_databases and the role-gated propose tools (design §7.2)."""
 
 import json
 import logging
 from collections.abc import Callable
 from typing import Any
 
+from dbops_core.errors import ApiProblem
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopeResolver, ScopeUnavailable
 from strands import tool
 
-from agent_api.errors import ApiProblem
-from agent_api.identity import Caller, Role
 from agent_api.proposals import ProposalError, Proposer
-from agent_api.scope import ScopeResolver, ScopeUnavailable
 
 log = logging.getLogger(__name__)
 PENDING_NOTE = "Needs approval on the Approvals page"
@@ -34,8 +34,8 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
         return {"change_request_id": cr["id"], "status": "pending", "note": PENDING_NOTE}
 
     @tool
-    def list_demo_databases() -> Any:
-        """List the databases in the demo set (the only ones you can see), with kind, engine, class, region,
+    def list_managed_databases() -> Any:
+        """List the managed databases (the only ones you can see), with kind, engine, class, region,
         status, the Aurora cluster an instance belongs to, and a cluster's member instances."""
         try:
             dbs = scope.current().all()
@@ -91,4 +91,4 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
     safe_write = [propose_modify_tags, propose_create_snapshot]
     by_role = {Role.READ: [], Role.SAFE_WRITE: safe_write,
                Role.PRIVILEGED: [*safe_write, propose_restore_test, propose_modify_instance_class]}
-    return [list_demo_databases, *by_role[caller.role]]
+    return [list_managed_databases, *by_role[caller.role]]

@@ -2,15 +2,14 @@ from datetime import UTC, datetime
 
 import boto3
 import pytest
-from agent_api.identity import Caller, Role
-from agent_api.mock_client import MockClient
-from agent_api.proposals import ProposalError, Proposer, window_state
-from agent_api.scope import ScopedDb, ScopeSet
+from agent_api.proposals import ProposalError, Proposer
 from botocore.stub import Stubber
+from dbops_core import audit as audit_repo
+from dbops_core import crs
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb, ScopeSet
+from dbops_core.validate import restore_identifier
 from jsonschema import Draft202012Validator
-from mock_backend.app import create_app as create_mock_app
-from mock_backend.clock import FakeClock
-from mock_backend.routes_internal import ChangeRequestBody
 
 NOW = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)  # a Friday
 PRICES = {"aurora-postgresql": {"us-east-1": {"db.t4g.medium": 0.073}},
@@ -18,9 +17,9 @@ PRICES = {"aurora-postgresql": {"us-east-1": {"db.t4g.medium": 0.073}},
 ARN = "arn:aws:rds:us-east-1:123:"
 
 
-def sdb(ident, kind="instance", engine="postgres", cls="db.t3.micro", cluster=None, members=()):
+def sdb(ident, kind="instance", engine="postgres", cls="db.t3.micro", cluster=None, members=(), tagged=True):
     return ScopedDb("us-east-1", ident, kind, engine, cls, "available", cluster, tuple(members),
-                    f"{ARN}{'db' if kind == 'instance' else 'cluster'}:{ident}")
+                    f"{ARN}{'db' if kind == 'instance' else 'cluster'}:{ident}", tagged)
 
 
 SCOPE = ScopeSet([
@@ -37,13 +36,16 @@ class FakeResolver:
         return SCOPE
 
 
-class FakeMock:
-    def __init__(self):
-        self.bodies = []
+class Rows:
+    """The CR rows in Postgres (here sqlite), oldest first: what the old FakeMock called `bodies`."""
 
-    def create_change_request(self, body):
-        self.bodies.append(body)
-        return {"id": "CR-1", **body}
+    def __init__(self, engine):
+        self._engine = engine
+
+    @property
+    def bodies(self):
+        with self._engine.connect() as conn:
+            return list(reversed(crs.list_crs(conn)))
 
 
 @pytest.fixture(autouse=True)
@@ -60,13 +62,13 @@ def aws():
 
 
 @pytest.fixture
-def mock():
-    return FakeMock()
+def mock(store):
+    return Rows(store.engine)
 
 
 @pytest.fixture
-def proposer(aws, mock):
-    return Proposer(FakeResolver(), lambda region: aws[0], mock, PRICES, clock=lambda: NOW)
+def proposer(aws, store):
+    return Proposer(FakeResolver(), lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
 
 
 PRIV = Caller("lakhan", Role.PRIVILEGED)
@@ -98,7 +100,7 @@ def test_snapshot_kind(proposer, mock, ident, kind):
     proposer.create_snapshot(SAFE, None, ident)
     p = mock.bodies[0]["params"]
     assert p["snapshot_kind"] == kind
-    assert p["snapshot_identifier"] == f"{ident}-dbops-202611201005"
+    assert p["snapshot_identifier"] == f"dbops-{ident}-202611201005"
     assert mock.bodies[0]["database"]["kind"] == kind
 
 
@@ -150,8 +152,13 @@ def test_resize_same_class_refused(proposer, aws, mock):
     assert mock.bodies == []
 
 
-def snaps(stub, op, key, rows, params):
-    stub.add_response(op, {key: rows}, params)
+SCOPE_TAG = [{"Key": "dbops:managed", "Value": "true"}]
+EXECUTOR_TAG = [{"Key": "dbops:created-by", "Value": "executor"}]
+
+
+def snaps(stub, op, key, rows, params, tag=True):
+    """Snapshot rows; by default each carries the scope tag (a restorable source) unless it sets TagList."""
+    stub.add_response(op, {key: [{"TagList": SCOPE_TAG, **r} if tag else r for r in rows]}, params)
 
 
 def orderable(stub, engine, classes):
@@ -227,29 +234,13 @@ def test_ambiguous_id_refused(proposer):
         proposer.create_snapshot(SAFE, None, "both")
 
 
-def test_window_wraps_sunday_to_monday():
-    w = "sun:23:30-mon:00:30"
-    sun_2345 = datetime(2026, 11, 22, 23, 45, tzinfo=UTC)
-    mon_0015 = datetime(2026, 11, 23, 0, 15, tzinfo=UTC)
-    mon_0100 = datetime(2026, 11, 23, 1, 0, tzinfo=UTC)
-    assert window_state(w, sun_2345) == (True, "2026-11-29T23:30:00Z")
-    assert window_state(w, mon_0015) == (True, "2026-11-29T23:30:00Z")
-    assert window_state(w, mon_0100) == (False, "2026-11-29T23:30:00Z")
-
-
-def test_window_wraps_week_end():
-    w = "sat:23:00-sun:01:00"
-    assert window_state(w, datetime(2026, 11, 22, 0, 30, tzinfo=UTC)) == (True, "2026-11-28T23:00:00Z")
-    assert window_state(w, datetime(2026, 11, 22, 2, 0, tzinfo=UTC)) == (False, "2026-11-28T23:00:00Z")
-
-
 def test_aws_error_becomes_proposal_error(proposer, aws, mock):
     aws[1].add_client_error("list_tags_for_resource", "AccessDenied", "secret detail")
     with pytest.raises(ProposalError) as e:
         proposer.modify_tags(SAFE, None, "pg-1", {"a": "b"}, [])
     assert str(e.value) == "Couldn't read tags for pg-1 from AWS"
     aws[1].add_response("describe_db_snapshots", {"DBSnapshots": [
-        {"DBSnapshotIdentifier": "s1", "SnapshotCreateTime": NOW, "Status": "available"}]},
+        {"DBSnapshotIdentifier": "s1", "SnapshotCreateTime": NOW, "Status": "available", "TagList": SCOPE_TAG}]},
         {"DBInstanceIdentifier": "pg-1"})
     aws[1].add_client_error("describe_orderable_db_instance_options", "Throttling", "secret detail")
     with pytest.raises(ProposalError) as e:
@@ -258,40 +249,26 @@ def test_aws_error_becomes_proposal_error(proposer, aws, mock):
     assert "secret" not in str(e.value) and mock.bodies == []
 
 
-def test_bodies_validate(aws, users_file, contract, client_transport_cls):
-    mock_app = create_mock_app(users_file, "test-token", clock=FakeClock(NOW), time_scale=1.0)
-    transport = client_transport_cls(mock_app)
-    try:
-        real = MockClient("http://mock", "test-token", transport=transport)
-        rec = FakeMock()
-
-        class Both:
-            def create_change_request(self, body):
-                rec.create_change_request(body)
-                return real.create_change_request(body)
-
-        client, stub = aws
-        p = Proposer(FakeResolver(), lambda region: client, Both(), PRICES, clock=lambda: NOW)
-        stub.add_response("list_tags_for_resource", {"TagList": [{"Key": "env", "Value": "prod"}]},
-                          {"ResourceName": f"{ARN}db:pg-1"})
-        stub.add_response("describe_db_cluster_snapshots", {"DBClusterSnapshots": [
-            {"DBClusterSnapshotIdentifier": "n", "SnapshotCreateTime": NOW, "Status": "available"}]},
-            {"DBClusterIdentifier": "aur-1"})
-        orderable(stub, "aurora-postgresql", ["db.t4g.medium"])
-        describe_instance(stub, "aur-1-r", "db.r6g.large", "sun:03:00-sun:03:30")
-        describe_cluster(stub, "aur-1", [("aur-1-w", True), ("aur-1-r", False)])
-        crs = [p.modify_tags(SAFE, "c1", "pg-1", {"team": "dba"}, []),
-               p.create_snapshot(SAFE, None, "aur-1"),
-               p.restore_test(PRIV, None, "aur-1"),
-               p.modify_instance_class(PRIV, None, "aur-1-r", "db.r6g.xlarge")]
-        for body in rec.bodies:
-            ChangeRequestBody(**body)
-        for cr in crs:
-            doc = contract.docs["agent-api"]
-            Draft202012Validator({"$ref": "#/components/schemas/ChangeRequest",
-                                  "components": doc["components"]}).validate(cr)
-    finally:
-        transport.close()
+def test_bodies_validate(aws, proposer, contract, store):
+    _client, stub = aws
+    stub.add_response("list_tags_for_resource", {"TagList": [{"Key": "env", "Value": "prod"}]},
+                      {"ResourceName": f"{ARN}db:pg-1"})
+    stub.add_response("describe_db_cluster_snapshots", {"DBClusterSnapshots": [
+        {"DBClusterSnapshotIdentifier": "n", "SnapshotCreateTime": NOW, "Status": "available",
+         "TagList": SCOPE_TAG}]},
+        {"DBClusterIdentifier": "aur-1"})
+    orderable(stub, "aurora-postgresql", ["db.t4g.medium"])
+    describe_instance(stub, "aur-1-r", "db.r6g.large", "sun:03:00-sun:03:30")
+    describe_cluster(stub, "aur-1", [("aur-1-w", True), ("aur-1-r", False)])
+    made = [proposer.modify_tags(SAFE, "c1", "pg-1", {"team": "dba"}, []),
+            proposer.create_snapshot(SAFE, None, "aur-1"),
+            proposer.restore_test(PRIV, None, "aur-1"),
+            proposer.modify_instance_class(PRIV, None, "aur-1-r", "db.r6g.xlarge")]
+    doc = contract.docs["agent-api"]
+    for cr in made:
+        Draft202012Validator({"$ref": "#/components/schemas/ChangeRequest",
+                              "components": doc["components"]}).validate(cr)
+        assert cr["status"] == "pending" and cr["id"].startswith("CR-")
 
 
 def describe_cluster(stub, cluster, members):
@@ -299,14 +276,152 @@ def describe_cluster(stub, cluster, members):
         {"DBInstanceIdentifier": m, "IsClusterWriter": w} for m, w in members]}]}, {"DBClusterIdentifier": cluster})
 
 
-# Final-review fix F5: the writer is tagged but its cluster isn't, so scope has no cluster members to look at.
-def test_member_only_tagged_writer_impact(aws, mock):
+# Option A: the writer is tagged but its cluster isn't, so changes are refused with the chat wording.
+def test_member_only_tagged_writer_refused(aws, store, mock):
     scope = ScopeSet([sdb("aur-2-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-2")])
     resolver = type("R", (), {"current": lambda self: scope})()
-    proposer = Proposer(resolver, lambda region: aws[0], mock, PRICES, clock=lambda: NOW)
-    describe_instance(aws[1], "aur-2-w", "db.r6g.large", "sun:03:00-sun:03:30")
-    describe_cluster(aws[1], "aur-2", [("aur-2-w", True), ("aur-2-r", False)])
-    proposer.modify_instance_class(PRIV, None, "aur-2-w", "db.r6g.xlarge")
-    assert mock.bodies[0]["impact"].startswith("Writer instance")
-    assert mock.bodies[0]["params"]["cluster_identifier"] == "aur-2"
-    aws[1].assert_no_pending_responses()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    with pytest.raises(ProposalError) as e:
+        proposer.modify_instance_class(PRIV, None, "aur-2-w", "db.r6g.xlarge")
+    assert str(e.value) == ("aur-2-w and its cluster aur-2 must both be tagged dbops:managed=true before DB Ops "
+                            "can change this instance. Add the tags in AWS, then ask again.")
+    assert mock.bodies == []
+
+
+def test_proposal_inserts_into_postgres_and_audits(proposer, store):
+    cr = proposer.create_snapshot(SAFE, "conv-1", "pg-1")
+    assert cr["id"] == "CR-0001" and cr["status"] == "pending" and cr["risk_tier"] == "LOW"
+    assert cr["requested_via"] == "chat" and cr["conversation_id"] == "conv-1"
+    assert [p["state"] for p in cr["progress"]] == ["pending", "pending"]
+    with store.engine.connect() as conn:
+        assert crs.get_cr(conn, "CR-0001")["summary"] == cr["summary"]
+        rows = audit_repo.query_audit(conn)["items"]
+    assert [(r["action"], r["user"], r["database"], r["change_request_id"]) for r in rows] == [
+        ("change.proposed", "geeta", "pg-1", "CR-0001")]
+
+
+def test_propose_tags_refuses_scope_tag(proposer, mock):
+    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:managed tag"):
+        proposer.modify_tags(SAFE, None, "pg-1", {"dbops:managed": "false"}, [])
+    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:managed tag"):
+        proposer.modify_tags(SAFE, None, "pg-1", {}, ["dbops:managed"])
+    assert mock.bodies == []
+
+
+def test_propose_untagged_member_of_tagged_cluster_refused(aws, store, mock):
+    scope = ScopeSet([sdb("aur-4-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-4", tagged=False),
+                      sdb("aur-4", "cluster", "aurora-postgresql", None, members=[("aur-4-w", True)])])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    with pytest.raises(ProposalError) as e:
+        proposer.create_snapshot(SAFE, None, "aur-4-w")
+    assert str(e.value).startswith("aur-4-w and its cluster aur-4 must both be tagged dbops:managed=true")
+    assert mock.bodies == []
+
+
+def test_propose_resize_member_of_untagged_cluster_refused_with_message(aws, store, mock):
+    scope = ScopeSet([sdb("aur-3-w", engine="aurora-postgresql", cls="db.r6g.large", cluster="aur-3")])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    for call in (lambda: proposer.modify_instance_class(PRIV, None, "aur-3-w", "db.r6g.xlarge"),
+                 lambda: proposer.create_snapshot(SAFE, None, "aur-3-w"),
+                 lambda: proposer.modify_tags(SAFE, None, "aur-3-w", {"a": "b"}, []),
+                 lambda: proposer.restore_test(PRIV, None, "aur-3-w")):
+        with pytest.raises(ProposalError) as e:
+            call()
+        assert str(e.value).startswith("aur-3-w and its cluster aur-3 must both be tagged dbops:managed=true")
+        assert str(e.value).endswith("Add the tags in AWS, then ask again.")
+    assert mock.bodies == []
+
+
+def test_restore_test_identifier_truncated(aws, store, mock):
+    long_id = "a" * 20 + "-" + "b" * 40  # 61 chars
+    scope = ScopeSet([sdb(long_id)])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots",
+          [{"DBSnapshotIdentifier": "s1", "SnapshotCreateTime": NOW, "Status": "available"}],
+          {"DBInstanceIdentifier": long_id})
+    orderable(aws[1], "postgres", ["db.t4g.micro"])
+    proposer.restore_test(PRIV, None, long_id)
+    temp = mock.bodies[0]["params"]["temporary_identifier"]
+    assert temp == restore_identifier(long_id, "202611201005") and len(temp) <= 63
+    assert temp.startswith("restoretest-") and temp.endswith("-202611201005")
+    d = {x["field"]: x["after"] for x in mock.bodies[0]["diff"]}
+    assert d["temporary_instance"] == temp
+
+
+def _snap(ident, day, tags):
+    return {"DBSnapshotIdentifier": ident, "SnapshotCreateTime": datetime(2026, 11, day, tzinfo=UTC),
+            "Status": "available", "TagList": tags}
+
+
+def test_restore_picks_latest_restorable_source(proposer, aws, mock):
+    """Fix round 1: the executor's policy only restores from snapshots carrying the scope tag, or its own dbops-*
+    snapshots, so an untagged newer automated snapshot is skipped."""
+    rows = [_snap("dbops-pg-1-202611010000", 1, EXECUTOR_TAG), _snap("tagged", 5, SCOPE_TAG),
+            _snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("not-ours", 18, EXECUTOR_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    orderable(aws[1], "postgres", ["db.t4g.micro"])
+    proposer.restore_test(PRIV, None, "pg-1")
+    assert mock.bodies[0]["params"]["source_snapshot"] == "tagged"
+
+
+def test_restore_accepts_executor_snapshot(proposer, aws, mock):
+    rows = [_snap("dbops-pg-1-202611010000", 1, EXECUTOR_TAG), _snap("rds:pg-1-2026-11-19-03-00", 19, [])]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    orderable(aws[1], "postgres", ["db.t4g.micro"])
+    proposer.restore_test(PRIV, None, "pg-1")
+    assert mock.bodies[0]["params"]["source_snapshot"] == "dbops-pg-1-202611010000"
+
+
+def test_restore_refuses_when_no_source_is_restorable(proposer, aws, mock):
+    rows = [_snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("not-ours", 18, EXECUTOR_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    with pytest.raises(ProposalError) as e:
+        proposer.restore_test(PRIV, None, "pg-1")
+    msg = str(e.value)
+    assert "pg-1 has no snapshot DB Ops can restore from" in msg
+    assert "CopyTagsToSnapshot" in msg and "dbops:managed=true" in msg
+    assert mock.bodies == []
+
+
+def test_restore_refuses_named_untagged_snapshot(proposer, aws, mock):
+    rows = [_snap("rds:pg-1-2026-11-19-03-00", 19, []), _snap("tagged", 5, SCOPE_TAG)]
+    snaps(aws[1], "describe_db_snapshots", "DBSnapshots", rows, {"DBInstanceIdentifier": "pg-1"}, tag=False)
+    with pytest.raises(ProposalError) as e:
+        proposer.restore_test(PRIV, None, "pg-1", "rds:pg-1-2026-11-19-03-00")
+    msg = str(e.value)
+    assert msg.startswith("DB Ops can't restore from snapshot rds:pg-1-2026-11-19-03-00")
+    assert "CopyTagsToSnapshot" in msg and "dbops:managed=true" in msg
+    assert mock.bodies == []
+
+
+def test_snapshot_of_aurora_member_refused_names_the_cluster(proposer, mock):
+    """I-5: RDS can't snapshot an Aurora member instance; say to snapshot its cluster."""
+    with pytest.raises(ProposalError) as e:
+        proposer.create_snapshot(SAFE, None, "aur-1-w")
+    assert str(e.value) == ("aur-1-w is an instance of Aurora cluster aur-1, and RDS can't snapshot a cluster "
+                            "member; snapshot the cluster aur-1 instead")
+    assert mock.bodies == []
+
+
+def test_cluster_snapshot_name_truncated_to_63(aws, store, mock):
+    """I-6: cluster snapshot identifiers are at most 63 characters."""
+    long = "c" * 50 + "-" + "d" * 12
+    scope = ScopeSet([sdb(long, "cluster", "aurora-postgresql", None)])
+    resolver = type("R", (), {"current": lambda self: scope})()
+    proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
+    proposer.create_snapshot(SAFE, None, long)
+    name = mock.bodies[0]["params"]["snapshot_identifier"]
+    assert len(name) == 63 and name == "dbops-" + "c" * 44 + "-202611201005"
+    assert mock.bodies[0]["diff"] == [{"field": "snapshot", "before": None, "after": name}]
+
+
+@pytest.mark.parametrize("key", ["dbops:restore-test", "dbops:created-by", "dbops:cr"])
+def test_propose_tags_refuses_reserved_keys(proposer, mock, key):
+    """I-8: tags the executor sets on what it creates can't be changed by a CR."""
+    for add, remove in (({key: "x"}, []), ({}, [key])):
+        with pytest.raises(ProposalError, match=f"DB Ops can't change the {key} tag: it's reserved for DB Ops"):
+            proposer.modify_tags(SAFE, None, "pg-1", add, remove)
+    assert mock.bodies == []

@@ -105,6 +105,27 @@ def test_startup_fails_running_runs(settings, store, fake_runner, client, contra
     assert store.get_run(run_id, "lakhan")["error"] == "agent-api restarted"
 
 
+def test_startup_fails_change_history_reports_stuck_generating(settings, store, fake_runner):
+    """F-1: the report thread died with the old process, so a `generating` change-history report never finishes."""
+    from datetime import UTC, datetime
+
+    from dbops_core import reports
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    with store.engine.begin() as conn:
+        stuck = reports.create_report(conn, kind="change_history", title="Change history", created_by="lakhan",
+                                      now=now)
+        done = reports.create_report(conn, kind="change_history", title="Change history", created_by="lakhan",
+                                     now=now)
+        reports.finish_report(conn, done, {"csv": "a"})
+        other = reports.create_report(conn, kind="restore_test", title="Restore test", created_by="executor",
+                                      now=now)  # the executor's own, not agent-api's to sweep
+    create_app(settings, store, fake_runner)
+    with store.engine.connect() as conn:
+        got = {r: reports.get_report(conn, r) for r in (stuck, done, other)}
+    assert (got[stuck]["status"], got[stuck]["error"]) == ("failed", "agent-api restarted")
+    assert got[done]["status"] == "ready" and got[other]["status"] == "generating"
+
+
 def test_identity_required(app):
     assert TestClient(app).get("/conversations").status_code == 401
     bad = TestClient(app, headers={"X-DBOps-User": "nobody", "X-DBOps-Service-Token": "test-token"})

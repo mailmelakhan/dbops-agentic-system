@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from agent_api.scope import ScopeSet
+from dbops_core.scope import ScopeSet
 
 log = logging.getLogger(__name__)
 

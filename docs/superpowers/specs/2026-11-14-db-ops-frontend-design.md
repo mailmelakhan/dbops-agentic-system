@@ -11,7 +11,7 @@ Scope of this doc: part 1 of 4: overall architecture, API contracts between cont
 
 DB Ops is an agentic assistant for operating **real AWS databases** (RDS and Aurora, for now). A DBA team asks questions in natural language, sees fleet health at a glance, and makes a small set of AWS-level changes through an explicit approval step.
 
-The immediate audience is **stakeholders in a demo**. Because the demo touches real AWS databases, the system must actually be safe, not just look safe. **Anti-goal:** an unapproved or wrongly approved change to a real database during the demo. A demo where everything else works but this happens is a failure.
+The immediate audience is **stakeholders reviewing a walkthrough**. Because the walkthrough touches real AWS databases, the system must actually be safe, not just look safe. **Anti-goal:** an unapproved or wrongly approved change to a real database during the walkthrough. A walkthrough where everything else works but this happens is a failure.
 
 Facts about AWS (instance details, metrics, alarms, events) come through the **AWS Agent Toolkit**.
 
@@ -23,7 +23,7 @@ Facts about AWS (instance details, metrics, alarms, events) come through the **A
 - Changes are only ever *proposed* from chat. Only the Approvals page can execute, and the backend enforces this, not just the UI.
 - Three roles: READ, SAFE-WRITE, PRIVILEGED. Users are hardcoded for now.
 - Agent runs are not tied to a Streamlit rerun or to the browser tab. A long run survives clicks, page switches and a browser refresh. After a refresh the user logs in again (see §8.1), and the run then picks up where it left off.
-- The frontend can be demoed early against a mock backend that implements the same contracts.
+- The frontend can be shown early against a mock backend that implements the same contracts.
 
 **Non-goals (for now)**
 - SQL or data changes inside databases. Every change is an AWS control-plane API call.
@@ -43,7 +43,7 @@ Facts about AWS (instance details, metrics, alarms, events) come through the **A
 |---|---|---|---|
 | A | Two apps: Streamlit + one backend (agent, health, executor, audit) + Postgres | Simplest. But the process running the LLM also holds write credentials, so only one bug or one prompt injection separates a chat message from a real change. | Rejected |
 | **B** | **Split by trust boundary:** `frontend`, `agent-api` (read-only IAM), `health-analytics`, `executor` (the only write credentials), `postgres` | More containers and contracts. "Only Approvals can execute" is enforced by the infrastructure. | **Chosen by user** |
-| C | B, plus separate audit and reports services | Overhead with no benefit for a demo | Dropped |
+| C | B, plus separate audit and reports services | Overhead with no benefit at this stage | Dropped |
 
 **A change from the original idea:** the background worker that runs the agent lives in `agent-api`, not inside the Streamlit process. Streamlit still starts a run once, keeps the `run_id` in `st.session_state`, and reads events into `st.session_state`. It fetches the events from `agent-api` instead of from a local thread.
 
@@ -82,16 +82,16 @@ All services run in one Docker Compose project. Only `frontend` publishes a port
 
 ## 5. Identity and roles
 
-**Hardcoded users** live in `config/users.yaml`, which is mounted read-only into every service. Passwords are stored as bcrypt hashes. For the demo there are four users (my call):
+**Hardcoded users** live in `config/users.yaml`, which is mounted read-only into every service. Passwords are stored as bcrypt hashes. For now there are four users (my call):
 
-| User | Role | Purpose in the demo |
+| User | Role | Purpose |
 |---|---|---|
 | `lakhan` | PRIVILEGED | approver |
 | `ankit` | PRIVILEGED | DBA Lead; requests resizes (two PRIVILEGED users are needed so the no-self-approval rule can be shown) |
 | `geeta` | SAFE-WRITE | tags and snapshots |
 | `amit` | READ | read-only viewer |
 
-**How services know who is calling (my call):** the frontend logs the user in against `users.yaml` and sends two headers on every request: `X-DBOps-User: <username>` and `X-DBOps-Service-Token: <shared secret from env>`. Each service **looks up the role itself** in its own copy of `users.yaml` and never trusts a role sent by the caller. This is a demo-grade setup; replacing it with real identity later only changes this layer.
+**How services know who is calling (my call):** the frontend logs the user in against `users.yaml` and sends two headers on every request: `X-DBOps-User: <username>` and `X-DBOps-Service-Token: <shared secret from env>`. Each service **looks up the role itself** in its own copy of `users.yaml` and never trusts a role sent by the caller. This is an interim, not production-grade setup; replacing it with real identity later only changes this layer.
 
 **Permissions**
 
@@ -109,7 +109,7 @@ All services run in one Docker Compose project. Only `frontend` publishes a port
 | Cancel a `scheduled` HIGH change | ✘ | ✘ | ✔ (any PRIVILEGED user) |
 | Propose a rollback of a succeeded change | ✘ | ✔ if the rollback is LOW | ✔ |
 | Retry cleanup of a stuck restore test | ✘ | ✘ | ✔ |
-| View the audit log and reports, download reports | ✔ | ✔ | ✔ (audit is visible to everyone for the demo) |
+| View the audit log and reports, download reports | ✔ | ✔ | ✔ (audit is visible to everyone for now) |
 
 `agent-api` enforces the propose rules: the propose tool is not given to the agent, or it refuses, if the caller's role is too low. `executor` enforces the approve and execute rules. The frontend only hides or disables controls to match.
 
@@ -255,7 +255,7 @@ How the health score is calculated and how often polling runs belong to the heal
 - Order: **Health (default)**, Chat, Approvals (with a pending-count badge), Audit & reports.
 - The top of the sidebar shows the user, their role and a Log out button. Only on Chat, the sidebar also shows "+ New chat" and the user's past conversations.
 - Before login, only the login form is shown, using `users.yaml` and bcrypt. The logged-in user lives in `st.session_state`.
-- **A browser refresh means logging in again** *(my call)*. Keeping a login across a refresh would need a signed session cookie. That's more than a hardcoded-user demo needs, and a weak token would let someone impersonate an approver. After logging back in, Chat opens the most recently updated conversation and resumes any run that is still running (found through `GET /runs?conversation_id=…&status=running`).
+- **A browser refresh means logging in again** *(my call)*. Keeping a login across a refresh would need a signed session cookie. That's more than a hardcoded-user setup needs, and a weak token would let someone impersonate an approver. After logging back in, Chat opens the most recently updated conversation and resumes any run that is still running (found through `GET /runs?conversation_id=…&status=running`).
 
 ### 8.2 Visual rules
 - **Fonts:** Space Grotesk for headings, Inter for body text, JetBrains Mono for code, diffs and tool arguments, set in `.streamlit/config.toml` (theme fonts). Numbers in tables use tabular figures where possible.
@@ -323,7 +323,7 @@ db-ops/
 ```
 
 ## 11. Calls made by the designer (not discussed with the user; check these)
-- The demo users and their roles (§5): there are two PRIVILEGED users so that no-self-approval can be shown.
+- The test users and their roles (§5): there are two PRIVILEGED users so that no-self-approval can be shown.
 - Identity headers, with each service looking up the role itself (§5).
 - A browser refresh means logging in again (§8.1).
 - Restore-test cleanup: 3 automatic retries, then a Retry cleanup button (§6).

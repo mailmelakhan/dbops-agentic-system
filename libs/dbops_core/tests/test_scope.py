@@ -1,10 +1,10 @@
 import boto3
 import pytest
-from agent_api.scope import ScopedDb, ScopeResolver, ScopeSet, ScopeUnavailable
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
+from dbops_core.scope import ScopedDb, ScopeResolver, ScopeSet, ScopeUnavailable
 
-TAG = [{"Key": "dbops:demo", "Value": "true"}]
+TAG = [{"Key": "dbops:managed", "Value": "true"}]
 NOTAG = []
 
 
@@ -42,7 +42,7 @@ class Env:
         s.add_response("describe_db_instances", {"DBInstances": instances})
         s.add_response("describe_db_clusters", {"DBClusters": clusters})
 
-    def resolver(self, regions=("us-east-1",), key="dbops:demo", value="true", **kw):
+    def resolver(self, regions=("us-east-1",), key="dbops:managed", value="true", **kw):
         for s in self.stubbers.values():
             s.activate()
         return ScopeResolver(lambda r: self.clients[r], regions, key, value, **kw)
@@ -66,6 +66,7 @@ def test_tagged_cluster_brings_members():
     assert s.get("c1-r").cluster == "c1"
     assert s.get("c1").kind == "cluster"
     assert s.get("c1").members == (("c1-w", True), ("c1-r", False))
+    assert s.get("c1").tagged and not s.get("c1-w").tagged and not s.get("c1-r").tagged
 
 
 def test_tagged_member_alone():
@@ -76,6 +77,15 @@ def test_tagged_member_alone():
     assert [d.identifier for d in s.all()] == ["c2-r"]
     assert s.get("c2-r").cluster == "c2"
     assert not s.contains("c2")
+    assert s.get("c2-r").tagged
+
+
+def test_member_tagged_with_tagged_cluster_is_tagged():
+    e = Env()
+    e.add("us-east-1", [inst("c3-w", TAG, cluster="c3"), inst("c3-r", NOTAG, cluster="c3")],
+          [clus("c3", TAG, [("c3-w", True), ("c3-r", False)])])
+    s = e.resolver().current()
+    assert s.get("c3-w").tagged and not s.get("c3-r").tagged
 
 
 def test_case_insensitive_and_arn():
@@ -93,7 +103,7 @@ def test_case_insensitive_and_arn():
 
 def test_tag_value_must_match():
     e = Env()
-    e.add("us-east-1", [inst("a", [{"Key": "dbops:demo", "Value": "false"}])], [])
+    e.add("us-east-1", [inst("a", [{"Key": "dbops:managed", "Value": "false"}])], [])
     assert e.resolver().current().all() == []
     e = Env()
     e.add("us-east-1", [inst("a", [{"Key": "team", "Value": "dba"}]), inst("b", TAG)], [])
@@ -147,7 +157,7 @@ def test_multi_region():
 def test_scopeset_direct_construction():
     db = ScopedDb(region="us-east-1", identifier="x", kind="instance", engine="postgres",
                   instance_class=None, status="available", cluster=None, members=(),
-                  arn="arn:aws:rds:us-east-1:1:db:x")
+                  arn="arn:aws:rds:us-east-1:1:db:x", tagged=True)
     assert ScopeSet([db]).contains("X")
 
 

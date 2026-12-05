@@ -33,7 +33,7 @@
 - **`delete_snapshot`** is a fifth `change_type`, used only for the rollback of a `create_snapshot` (spec §6 says "snapshot: delete the snapshot (LOW)" but lists no type for it).
 - **`GET /change-requests?status=`** accepts a comma-separated list (the Approvals tabs each cover several statuses).
 - **Approvals and Audit & reports use `st.segmented_control` (key-bound) instead of `st.tabs`**, because the spec needs programmatic switching ("switches to the Pending tab with that CR open", "links to the Reports tab"), which `st.tabs` doesn't support. It's still a built-in clickable control.
-- **Demo password** for all four users is `dbops-demo` (README says so). The UI is only reachable on localhost.
+- **Test-user password** for all four users is `dbops-local` (README says so). The UI is only reachable on localhost.
 
 ## Review Focus
 
@@ -51,7 +51,7 @@
 pyproject.toml                       uv workspace root; dev group: pytest, ruff, openapi-spec-validator, jsonschema
 .gitignore  README.md  docker-compose.yml
 contracts/agent-api.yaml  executor.yaml  health-analytics.yaml   (OpenAPI 3.1)
-config/users.yaml                    4 demo users, bcrypt hashes
+config/users.yaml                    4 test users, bcrypt hashes
 scripts/hash_password.py             prints a bcrypt hash for a password
 tests/test_contracts.py              contracts are valid and cover the spec's endpoints
 mock_backend/
@@ -93,7 +93,7 @@ Run all tests from the repo root with `uv run pytest`. The root `pyproject.toml`
 
 ---
 
-### Task 1: Workspace, demo users and OpenAPI contracts
+### Task 1: Workspace, test users and OpenAPI contracts
 
 **Files:**
 - Create: `pyproject.toml`, `.gitignore`, `config/users.yaml`, `scripts/hash_password.py`, `contracts/agent-api.yaml`, `contracts/executor.yaml`, `contracts/health-analytics.yaml`
@@ -166,11 +166,11 @@ def test_contract_requires_both_identity_headers(name):
     assert names == {"X-DBOps-User", "X-DBOps-Service-Token"}
     assert len(doc["security"]) == 1 and len(doc["security"][0]) == 2
 
-def test_users_file_has_four_demo_users():
+def test_users_file_has_four_test_users():
     users = yaml.safe_load((ROOT / "config/users.yaml").read_text())["users"]
     assert {u["username"]: u["role"] for u in users} == {
         "priya": "PRIVILEGED", "arjun": "PRIVILEGED", "sam": "SAFE-WRITE", "rita": "READ"}
-    assert all(bcrypt.checkpw(b"dbops-demo", u["password_hash"].encode()) for u in users)
+    assert all(bcrypt.checkpw(b"dbops-local", u["password_hash"].encode()) for u in users)
 ```
 
 - [ ] **Step 3: Run the tests to verify they fail.** Run `uv sync && uv run pytest tests/test_contracts.py -v`. Expected: FAIL (files not found).
@@ -184,7 +184,7 @@ def test_users_file_has_four_demo_users():
 - [ ] **Step 7: Commit.**
 
 ```bash
-git add -A && git commit -m "feat: add workspace, demo users and OpenAPI contracts"
+git add -A && git commit -m "feat: add workspace, test users and OpenAPI contracts"
 ```
 
 ---
@@ -912,7 +912,7 @@ The `shell` fixture (in conftest) starts `mock_server()`, applies `frontend_env`
 
 - [ ] **Step 5: Run the tests to verify they pass.** Same command. Expected: pass (architecture: xfail).
 
-- [ ] **Step 6: Check it by eye.** Run `cd frontend && DBOPS_USERS_FILE=../config/users.yaml AGENT_API_URL=http://localhost:8000 EXECUTOR_URL=http://localhost:8000 HEALTH_URL=http://localhost:8000 DBOPS_SERVICE_TOKEN=dev uv run streamlit run app.py`, with the mock running in another terminal: `cd mock_backend && DBOPS_USERS_FILE=../config/users.yaml DBOPS_SERVICE_TOKEN=dev uv run uvicorn mock_backend.app:build_from_env --factory --port 8000`. Log in as priya / dbops-demo. Expected: the sidebar lists Health, Chat, Approvals (6) and Audit & reports; headings are in Space Grotesk.
+- [ ] **Step 6: Check it by eye.** Run `cd frontend && DBOPS_USERS_FILE=../config/users.yaml AGENT_API_URL=http://localhost:8000 EXECUTOR_URL=http://localhost:8000 HEALTH_URL=http://localhost:8000 DBOPS_SERVICE_TOKEN=dev uv run streamlit run app.py`, with the mock running in another terminal: `cd mock_backend && DBOPS_USERS_FILE=../config/users.yaml DBOPS_SERVICE_TOKEN=dev uv run uvicorn mock_backend.app:build_from_env --factory --port 8000`. Log in as priya / dbops-local. Expected: the sidebar lists Health, Chat, Approvals (6) and Audit & reports; headings are in Space Grotesk.
 
 - [ ] **Step 7: Commit.**
 
@@ -1309,7 +1309,7 @@ git add -A && git commit -m "feat(frontend): Audit & reports page"
   - `mock-backend`: build context `.`, `expose: ["8000"]` and no `ports`. Healthcheck: `python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"`.
   - `frontend`: `ports: ["127.0.0.1:8501:8501"]`. The three URLs are `http://mock-backend:8000`. It has `depends_on: {mock-backend: {condition: service_healthy}}`.
   - Images are `python:3.12-slim`, with uv copied from `ghcr.io/astral-sh/uv:0.9` and members installed with `uv pip install --system ./<member>`. The frontend workdir is `/app/frontend` so `.streamlit/` and `static/` resolve, and its command is `streamlit run app.py --server.port 8501 --server.address 0.0.0.0`.
-  - README covers: what part 1 is, running locally (compose and bare uv), the demo users and the `dbops-demo` password, the env vars, how to run the tests, and a link to the spec.
+  - README covers: what part 1 is, running locally (compose and bare uv), the test users and the `dbops-local` password, the env vars, how to run the tests, and a link to the spec.
 
 - [ ] **Step 1: Write the Dockerfiles, compose file, `.env.example`** (`DBOPS_SERVICE_TOKEN=change-me`, `MOCK_TIME_SCALE=1.0`) **and the README.**
 
@@ -1317,7 +1317,7 @@ git add -A && git commit -m "feat(frontend): Audit & reports page"
 
 - [ ] **Step 3: Check that only the frontend publishes a port.** Run `curl -fsS http://127.0.0.1:8501/_stcore/health; docker compose port mock-backend 8000`. Expected: `ok`, then an error or empty output for the mock port.
 
-- [ ] **Step 4: Run the demo path by hand** at http://127.0.0.1:8501 and record what you see:
+- [ ] **Step 4: Run the smoke path by hand** at http://127.0.0.1:8501 and record what you see:
   1. As rita: Health shows 14 databases and red `⛔` scores for prod-orders-db and legacy-reports-db. Approvals buttons are disabled with reasons.
   2. As sam: Chat "take a snapshot of prod-orders-db" streams, shows a collapsed `🔧` step and `📝 Proposed create_snapshot → CR-0145`, and "Open in Approvals" opens it expanded.
   3. As arjun: CR-0143 shows "You can't approve your own request".
@@ -1331,5 +1331,5 @@ git add -A && git commit -m "feat(frontend): Audit & reports page"
 - [ ] **Step 6: Commit.**
 
 ```bash
-git add -A && git commit -m "chore: docker compose stack, README and demo smoke path"
+git add -A && git commit -m "chore: docker compose stack, README and smoke path"
 ```

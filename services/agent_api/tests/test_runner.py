@@ -5,11 +5,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_api.identity import Caller, Role
+from agent_api.audit_sink import AuditSink
 from agent_api.proposals import Proposer
 from agent_api.runner import Runner
-from agent_api.scope import ScopedDb, ScopeSet, ScopeUnavailable
 from agent_api.settings import load_settings
+from dbops_core import audit as audit_repo
+from dbops_core import crs as crs_repo
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb, ScopeSet, ScopeUnavailable
 
 _spec = importlib.util.spec_from_file_location("agent_api_test_fakes", Path(__file__).with_name("fakes.py"))
 fakes = importlib.util.module_from_spec(_spec)
@@ -25,7 +28,7 @@ DESCRIBE = {"rds describe-db-instances": {"DBInstances": [
     {"DBInstanceIdentifier": "other-db", "DBInstanceArn": f"{ARN}other-db", "DBInstanceStatus": "available"},
 ]}}
 SCOPE = ScopeSet([ScopedDb("us-east-1", "prod-a", "instance", "postgres", "db.t3.micro", "available", None, (),
-                           f"{ARN}prod-a")])
+                           f"{ARN}prod-a", True)])
 
 
 class FakeScope:
@@ -38,17 +41,21 @@ class FakeScope:
         return SCOPE
 
 
-class FakeMock:
-    def __init__(self):
-        self.audits: list[dict] = []
-        self.bodies: list[dict] = []
+class AuditRows:
+    """The audit rows in the database, oldest first (what the old FakeMock recorded as `audits`)."""
 
-    def create_change_request(self, body):
-        self.bodies.append(body)
-        return {"id": "CR-2001", "change_type": body["change_type"], "risk_tier": "LOW", "status": "pending"}
+    def __init__(self, engine):
+        self._engine = engine
 
-    def audit(self, row):
-        self.audits.append(row)
+    @property
+    def audits(self):
+        with self._engine.connect() as conn:
+            return list(reversed(audit_repo.query_audit(conn, limit=200)["items"]))
+
+    @property
+    def crs(self):
+        with self._engine.connect() as conn:
+            return list(reversed(crs_repo.list_crs(conn)))
 
 
 class World:
@@ -57,16 +64,16 @@ class World:
     def __init__(self, settings, store, turns, *, scope=None, responses=DESCRIBE, on_turn=None):
         self.store = store
         self.scope = scope or FakeScope()
-        self.mock = FakeMock()
+        self.mock = AuditRows(store.engine)
         self.aws = fake_call_aws(responses)
         self.model = ScriptedModel(turns, on_turn=on_turn)
-        proposer = Proposer(self.scope, lambda region: None, self.mock, {})
+        proposer = Proposer(self.scope, lambda region: None, store.engine, {})
 
         @contextlib.contextmanager
         def provider():
             yield [self.aws]
 
-        self.runner = Runner(settings, store, self.scope, proposer, self.mock, provider,
+        self.runner = Runner(settings, store, self.scope, proposer, AuditSink(store.engine), provider,
                              model_factory=lambda: self.model)
         self.conversation_id = store.create_conversation("lakhan")["id"]
 
@@ -125,8 +132,9 @@ def test_happy_path_events(world):
     assert len(msg["tool_steps"]) == 1 and msg["tool_steps"][0]["name"] == "rds.describe_db_instances"
     assert msg["tool_steps"][0]["status"] == "ok"
     audits = w.mock.audits
-    assert audits[0] == {"user": "lakhan", "action": "chat.message", "tool": None, "database": None,
-                         "result": "ok", "detail": "How is prod-a?"}
+    assert {k: audits[0][k] for k in ("user", "action", "tool", "database", "result", "detail")} == {
+        "user": "lakhan", "action": "chat.message", "tool": None, "database": None, "result": "ok",
+        "detail": "How is prod-a?"}
     assert {k: audits[1][k] for k in ("user", "action", "tool", "database", "result")} == {
         "user": "lakhan", "action": "chat.tool_call", "tool": "rds.describe_db_instances", "database": None,
         "result": "ok"}
@@ -172,14 +180,14 @@ def test_read_user_has_no_propose_tools(world, store, user, extra):
     w = world([[{"text": "Hi."}]])
     conv = store.create_conversation(user)["id"]
     w.run("hello", user=user, conversation_id=conv)
-    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_demo_databases"} | extra
+    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases"} | extra
 
 
-def test_list_demo_databases(world):
-    w = world([[{"tool": "list_demo_databases", "input": {}}], [{"text": "One database."}]])
+def test_list_managed_databases(world):
+    w = world([[{"tool": "list_managed_databases", "input": {}}], [{"text": "One database."}]])
     run_id = w.run()
     started, finished = [e for e in w.events(run_id) if e["type"].startswith("tool_call")]
-    assert started["name"] == "list_demo_databases" and finished["status"] == "ok"
+    assert started["name"] == "list_managed_databases" and finished["status"] == "ok"
     assert finished["result"] == [{"identifier": "prod-a", "kind": "instance", "engine": "postgres",
                                    "instance_class": "db.t3.micro", "region": "us-east-1", "status": "available",
                                    "cluster": None, "members": []}]
@@ -190,14 +198,16 @@ def test_proposal_emits_change_proposed(world):
     run_id = w.run()
     events = w.events(run_id)
     proposed = next(e for e in events if e["type"] == "change_proposed")
-    assert proposed["change_request_id"] == "CR-2001"
+    assert proposed["change_request_id"] == "CR-0001"
     assert proposed["change_type"] == "create_snapshot" and proposed["risk_tier"] == "LOW"
     finished = next(e for e in events if e["type"] == "tool_call_finished")
     assert finished["status"] == "ok"
-    assert finished["result"] == {"change_request_id": "CR-2001", "status": "pending",
+    assert finished["result"] == {"change_request_id": "CR-0001", "status": "pending",
                                   "note": "Needs approval on the Approvals page"}
-    assert w.mock.bodies[0]["conversation_id"] == w.conversation_id
-    assert w.last_message()["change_request_ids"] == ["CR-2001"]
+    assert w.mock.crs[0]["conversation_id"] == w.conversation_id
+    assert w.mock.crs[0]["status"] == "pending"
+    assert [a["action"] for a in w.mock.audits].count("change.proposed") == 1
+    assert w.last_message()["change_request_ids"] == ["CR-0001"]
 
 
 def test_proposal_error_is_error_step(world):
@@ -304,7 +314,7 @@ def test_system_prompt_follows_role(world, store):
     w.run("hello")
     w.run("hello", user="amit", conversation_id=store.create_conversation("amit")["id"])
     privileged, read = w.model.calls[0]["system_prompt"], w.model.calls[1]["system_prompt"]
-    assert "list_demo_databases" in privileged and "prod-a" in privileged
+    assert "list_managed_databases" in privileged and "prod-a" in privileged
     assert "propose_" in privileged and "Approvals page" in privileged
     assert "can't propose" in read
 

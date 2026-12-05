@@ -4,7 +4,6 @@ import streamlit as st
 
 from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.clients import agent_client, executor_client
-from dbops_frontend.config import load_settings
 from dbops_frontend.format import cr_title, diff_html, escape_md, md_inline, plain_error, status_label
 from dbops_frontend.permissions import (
     can_cancel,
@@ -145,11 +144,25 @@ def _tracker(cr: dict) -> None:
     st.markdown(" → ".join(f"{STEP_ICON.get(p['state'], '')} {p['step']}" for p in cr["progress"]))
 
 
+def _cancel_request(cr: dict) -> dict | None:
+    """The audit row of a cancel already requested for this scheduled CR, if any. A CR stays `scheduled` until the
+    executor's cancel job ends it, and every cancel ends the CR, so a `change.cancel_requested` row for a CR that is
+    still scheduled means a cancel is running. Audit rows are the only signal agent-api serves for it."""
+    try:
+        page = agent_client().list_audit({"database": cr["database"]["identifier"]}, limit=200)
+    except (ApiError, ServiceUnavailable):
+        return None  # unknown: offer the button; the executor refuses a second cancel with invalid_state
+    return next((row for row in page.get("items", []) if row.get("change_request_id") == cr["id"]
+                 and row.get("action") == "change.cancel_requested"), None)
+
+
 def _in_progress_card(cr: dict) -> None:
     user, cid = _user(), cr["id"]
     with st.expander(f"{cr_title(cr)} · {cr['risk_tier']}", expanded=cr["status"] == "failed_cleanup_pending"):
         risk_badge(cr["risk_tier"])
         st.caption(f"{status_label(cr['status'])} · requested by {md_inline(cr['requested_by'])}")
+        if cr.get("status_reason"):
+            st.caption(f"Reason: {md_inline(cr['status_reason'])}")
         _tracker(cr)
         if cr["status"] == "failed_cleanup_pending":
             st.error("Cleanup failed: the temporary restore instance is still running", icon="⛔")
@@ -157,7 +170,12 @@ def _in_progress_card(cr: dict) -> None:
                 _act(lambda: executor_client().retry_cleanup(cid))
         if cr["status"] == "scheduled":
             st.markdown(f"🗓 Next window starts {cr['maintenance_window']['next_start']}")
-            if can_cancel(user, cr):
+            requested = _cancel_request(cr) if can_cancel(user, cr) else None
+            if requested:
+                st.caption(f"⏳ Cancel requested by {md_inline(requested['user'])}: "
+                           f"{md_inline((requested.get('detail') or '').rstrip('.'))}. "
+                           "The executor is stopping this change.")
+            elif can_cancel(user, cr):
                 if st.button("Cancel change", key=f"cancel_{cid}"):
                     st.session_state["approvals_cancelling"] = cid
                 if st.session_state.get("approvals_cancelling") == cid:
@@ -216,8 +234,6 @@ def _in_progress() -> None:
 
 def render() -> None:
     st.header("Approvals")
-    if load_settings().executor_simulated:
-        st.info("Execution is simulated: approving a change does not touch AWS yet.")
     if "approvals_next_view" in st.session_state:
         st.session_state["approvals_view"] = st.session_state.pop("approvals_next_view")
     st.session_state.setdefault("approvals_view", "Pending")

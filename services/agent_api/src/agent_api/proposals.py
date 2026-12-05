@@ -2,20 +2,28 @@
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
-
-from agent_api.identity import Caller, Role
-from agent_api.scope import ScopedDb
+from dbops_core import crs
+from dbops_core.identity import Caller
+from dbops_core.scope import OutOfScope, ScopedDb, change_scope
+from dbops_core.validate import (
+    RESERVED_TAG_KEYS,
+    InvalidRequest,
+    restorable_source,
+    restore_identifier,
+    restore_source_guidance,
+    snapshot_name,
+    unrestorable_source_message,
+    validate_cr,
+)
+from dbops_core.window import window_state as _window_state
 
 log = logging.getLogger(__name__)
-_WEEK = 7 * 24 * 60
-_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 _PREFERRED_CLASSES = ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro")
-_TIER = {"modify_tags": "LOW", "create_snapshot": "LOW", "restore_test": "MEDIUM",
-         "modify_instance_class": "HIGH"}
+_TIER = {t: crs.RISK_TIER[t] for t in ("modify_tags", "create_snapshot", "restore_test", "modify_instance_class")}
 NO_WINDOW = {"required": False, "window": None, "inside_now": None, "next_start": None}
 
 
@@ -23,8 +31,7 @@ class ProposalError(Exception):
     """A plain refusal returned to the model."""
 
 
-def required_role(tier: str) -> Role:
-    return Role.SAFE_WRITE if tier == "LOW" else Role.PRIVILEGED
+required_role = crs.required_role
 
 
 def _aws_read(what: str, fn: Callable[[], Any]) -> Any:
@@ -36,37 +43,25 @@ def _aws_read(what: str, fn: Callable[[], Any]) -> Any:
         raise ProposalError(f"Couldn't read {what} from AWS") from None
 
 
-def _iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _minute_of_week(spec: str) -> int:
-    day, hh, mm = spec.strip().lower().split(":")
-    return _DAYS.index(day) * 1440 + int(hh) * 60 + int(mm)
-
-
 def window_state(window: str, now: datetime) -> tuple[bool, str]:
-    """(inside_now, next_start ISO) for a "ddd:hh:mm-ddd:hh:mm" UTC window; may wrap past the week end."""
+    """(inside_now, next_start ISO) for a UTC maintenance window; a bad spec is a plain refusal."""
     try:
-        start_s, end_s = window.split("-")
-        start, end = _minute_of_week(start_s), _minute_of_week(end_s)
-    except (ValueError, IndexError) as exc:
-        raise ProposalError(f"Couldn't read the maintenance window {window!r}") from exc
-    now = now.astimezone(UTC).replace(second=0, microsecond=0)
-    now_mow = ((now.weekday() + 1) % 7) * 1440 + now.hour * 60 + now.minute
-    length = (end - start) % _WEEK or _WEEK
-    inside = (now_mow - start) % _WEEK < length
-    delta = (start - now_mow) % _WEEK or _WEEK
-    return inside, _iso(now + timedelta(minutes=delta))
+        return _window_state(window, now)
+    except ValueError as exc:
+        raise ProposalError(str(exc)) from exc
 
 
 class Proposer:
-    def __init__(self, scope, rds_client_factory: Callable[[str], Any], mock, prices: dict,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(self, scope, rds_client_factory: Callable[[str], Any], engine, prices: dict, *,
+                 regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:managed",
+                 scope_tag_value: str = "true", clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self._scope = scope
         self._factory = rds_client_factory
-        self._mock = mock
+        self._engine = engine
         self._prices = prices
+        self._regions = tuple(regions)
+        self._tag_key = scope_tag_key
+        self._tag_value = scope_tag_value
         self._clock = clock
 
     # ---- shared helpers
@@ -87,7 +82,11 @@ class Proposer:
         db = inst or clus
         if db is None:
             raise ProposalError("unknown database")
-        return db
+        try:
+            return change_scope(scope, db.identifier, db.region, db.kind, self._tag_key, self._tag_value)
+        except OutOfScope as exc:
+            # The same message the executor gives, but chat has no Approve button to press again.
+            raise ProposalError(exc.message.removesuffix("then approve again.") + "then ask again.") from exc
 
     def _stamp(self) -> str:
         return self._clock().astimezone(UTC).strftime("%Y%m%d%H%M")
@@ -95,21 +94,31 @@ class Proposer:
     def _submit(self, caller: Caller, conversation_id: str | None, change_type: str, db: ScopedDb, *,
                 summary: str, params: dict, diff: list[dict], impact: str, rollback: list[str],
                 window: dict | None = None) -> dict:
-        body = {
+        fields = {
             "change_type": change_type,
             "database": {"identifier": db.identifier, "kind": db.kind, "engine": db.engine,
                          "region": db.region},
             "requested_by": caller.username, "summary": summary, "params": params, "diff": diff,
             "impact": impact, "rollback_plan": rollback, "maintenance_window": window or dict(NO_WINDOW),
+            "conversation_id": conversation_id or None,
         }
-        if conversation_id:
-            body["conversation_id"] = conversation_id
-        return self._mock.create_change_request(body)
+        try:
+            validate_cr({**fields, "risk_tier": crs.RISK_TIER[change_type]}, regions=self._regions,
+                        scope_tag_key=self._tag_key)
+        except InvalidRequest as exc:
+            raise ProposalError(f"This change can't be proposed ({exc})") from exc
+        with self._engine.begin() as conn:
+            return crs.insert_pending(conn, fields, now=self._clock())
 
     # ---- tags
     def modify_tags(self, caller: Caller, conversation_id: str | None, identifier: str,
                     add: dict[str, str], remove: list[str]) -> dict:
         self._check_role(caller, "modify_tags")
+        if self._tag_key in add or self._tag_key in remove:
+            raise ProposalError(f"DB Ops can't change the {self._tag_key} tag")
+        for key in RESERVED_TAG_KEYS:
+            if key in add or key in remove:
+                raise ProposalError(f"DB Ops can't change the {key} tag: it's reserved for DB Ops")
         db = self._resolve(identifier)
         rds = self._factory(db.region)
         tags = _aws_read(f"tags for {db.identifier}",
@@ -130,7 +139,11 @@ class Proposer:
     def create_snapshot(self, caller: Caller, conversation_id: str | None, identifier: str) -> dict:
         self._check_role(caller, "create_snapshot")
         db = self._resolve(identifier)
-        name = f"{db.identifier}-dbops-{self._stamp()}"
+        if db.kind == "instance" and db.cluster:
+            raise ProposalError(f"{db.identifier} is an instance of Aurora cluster {db.cluster}, and RDS can't "
+                                f"snapshot a cluster member; snapshot the cluster {db.cluster} instead")
+        # the executor's policy reaches only dbops-*; a cluster snapshot's name fits 63 characters
+        name = snapshot_name(db.identifier, self._stamp(), db.kind)
         return self._submit(
             caller, conversation_id, "create_snapshot", db,
             summary=f"Snapshot {db.identifier} as {name}",
@@ -147,7 +160,7 @@ class Proposer:
         rds = self._factory(db.region)
         snapshot = self._source_snapshot(rds, db, snapshot_id)
         cls = self._smallest_class(rds, db)
-        temp = f"restoretest-{db.identifier}-{self._stamp()}"
+        temp = restore_identifier(db.identifier, self._stamp())
         diff: list[dict] = []
         if db.kind == "cluster":
             diff.append({"field": "temporary_cluster", "before": None, "after": temp})
@@ -175,13 +188,27 @@ class Proposer:
             r for page in rds.get_paginator(op).paginate(**{filt: db.identifier})
             for r in page.get(key, [])])
         rows = [r for r in rows if r.get("Status", "available") == "available"]
+
+        def ok(r: dict) -> bool:  # what the executor's IAM policy can restore from (DescribeDB*Snapshots TagList)
+            tags = {t["Key"]: t["Value"] for t in r.get("TagList") or []}
+            return restorable_source(r[id_key], tags, self._tag_key, self._tag_value)
+
         if snapshot_id:
-            if not any(r[id_key] == snapshot_id for r in rows):
+            row = next((r for r in rows if r[id_key] == snapshot_id), None)
+            if row is None:
                 raise ProposalError(f"{db.identifier} has no available snapshot {snapshot_id}")
+            if not ok(row):
+                raise ProposalError(unrestorable_source_message(snapshot_id, self._tag_key, self._tag_value))
             return snapshot_id
         if not rows:
             raise ProposalError(f"{db.identifier} has no snapshot to restore from")
-        return max(rows, key=lambda r: r["SnapshotCreateTime"])[id_key]
+        usable = [r for r in rows if ok(r)]
+        if not usable:
+            raise ProposalError(
+                f"{db.identifier} has no snapshot DB Ops can restore from: none carries "
+                f"{self._tag_key}={self._tag_value} or was taken by DB Ops. "
+                f"{restore_source_guidance(self._tag_key, self._tag_value)}")
+        return max(usable, key=lambda r: r["SnapshotCreateTime"])[id_key]
 
     def _smallest_class(self, rds: Any, db: ScopedDb) -> str:
         orderable = _aws_read(f"orderable instance classes for {db.identifier}", lambda: {

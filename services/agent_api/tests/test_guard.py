@@ -2,7 +2,7 @@ import json
 
 import pytest
 from agent_api.guard import ALLOWED_OPERATIONS, check_command, step_name, target_region
-from agent_api.scope import ScopedDb, ScopeSet
+from dbops_core.scope import ScopedDb, ScopeSet
 
 REGIONS = ("us-east-1",)
 UNKNOWN = "unknown database"
@@ -14,7 +14,8 @@ def _db(ident, kind, cluster=None, members=()):
     arn_kind = "db" if kind == "instance" else "cluster"
     return ScopedDb(region="us-east-1", identifier=ident, kind=kind, engine="postgres",
                     instance_class="db.t3.micro" if kind == "instance" else None, status="available",
-                    cluster=cluster, members=members, arn=f"arn:aws:rds:us-east-1:123:{arn_kind}:{ident}")
+                    cluster=cluster, members=members, arn=f"arn:aws:rds:us-east-1:123:{arn_kind}:{ident}",
+                    tagged=True)
 
 
 SCOPE = ScopeSet([
@@ -245,7 +246,7 @@ def test_guard_region_from_command():
     two = ScopeSet([_db("prod-a", "instance"),
                     ScopedDb(region="eu-west-1", identifier="eu-db", kind="instance", engine="postgres",
                              instance_class="db.t3.micro", status="available", cluster=None, members=(),
-                             arn="arn:aws:rds:eu-west-1:123:db:eu-db")])
+                             arn="arn:aws:rds:eu-west-1:123:db:eu-db", tagged=True)])
     regions = ("us-east-1", "eu-west-1")
     assert check_command("aws rds describe-db-instances --db-instance-identifier eu-db", two, regions) == UNKNOWN
     assert check_command("aws rds describe-db-instances --db-instance-identifier eu-db --region eu-west-1",

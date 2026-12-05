@@ -1,0 +1,143 @@
+"""Alembic migrations: fresh databases, databases that part 2's create_all already populated, idempotence and the
+lock_key unique index. The Postgres variants run when DBOPS_TEST_PG_URL is set."""
+
+import os
+import uuid
+
+import pytest
+import sqlalchemy as sa
+from dbops_core.db import make_engine, now
+from dbops_core.migrate import upgrade
+from sqlalchemy.exc import IntegrityError
+
+PG_URL = os.environ.get("DBOPS_TEST_PG_URL")
+PART2 = {"conversations", "messages", "runs", "run_events"}
+TS = sa.DateTime(timezone=True)
+PART3 = {"change_requests", "jobs", "audit", "reports", "report_files"}
+
+
+def _frozen_part2() -> sa.MetaData:
+    """Part 2's create_all DDL, frozen here so later schema edits cannot change what the test simulates."""
+    md = sa.MetaData()
+    json_t = sa.JSON().with_variant(sa.dialects.postgresql.JSONB(), "postgresql")
+    ts = sa.DateTime(timezone=True)
+    sa.Table("conversations", md,
+             sa.Column("id", sa.String, primary_key=True),
+             sa.Column("username", sa.String, nullable=False, index=True),
+             sa.Column("title", sa.String, nullable=False),
+             sa.Column("created_at", ts, nullable=False), sa.Column("updated_at", ts, nullable=False))
+    sa.Table("messages", md,
+             sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+             sa.Column("conversation_id", sa.String, sa.ForeignKey("conversations.id"), nullable=False, index=True),
+             sa.Column("role", sa.String, nullable=False), sa.Column("text", sa.Text, nullable=False),
+             sa.Column("tool_steps", json_t, nullable=False), sa.Column("change_request_ids", json_t, nullable=False),
+             sa.Column("run_id", sa.String, nullable=True), sa.Column("created_at", ts, nullable=False))
+    runs = sa.Table("runs", md,
+                    sa.Column("run_id", sa.String, primary_key=True),
+                    sa.Column("conversation_id", sa.String, sa.ForeignKey("conversations.id"), nullable=False,
+                              index=True),
+                    sa.Column("username", sa.String, nullable=False), sa.Column("status", sa.String, nullable=False),
+                    sa.Column("error", sa.Text, nullable=True), sa.Column("cancel_requested", sa.Boolean, nullable=False),
+                    sa.Column("started_at", ts, nullable=False), sa.Column("ended_at", ts, nullable=True))
+    sa.Table("run_events", md,
+             sa.Column("run_id", sa.String, sa.ForeignKey("runs.run_id"), primary_key=True),
+             sa.Column("seq", sa.Integer, primary_key=True),
+             sa.Column("payload", json_t, nullable=False), sa.Column("created_at", ts, nullable=False))
+    sa.Index("runs_one_active", runs.c.conversation_id, unique=True,
+             postgresql_where=runs.c.status == "running", sqlite_where=runs.c.status == "running")
+    return md
+
+
+def _drop_all(engine):
+    with engine.begin() as c:
+        if engine.dialect.name == "postgresql":
+            c.execute(sa.text("DROP SCHEMA public CASCADE"))
+            c.execute(sa.text("CREATE SCHEMA public"))
+        else:
+            for t in sa.inspect(c).get_table_names():
+                c.execute(sa.text(f'DROP TABLE "{t}"'))
+
+
+@pytest.fixture(params=["sqlite", pytest.param("pg", marks=pytest.mark.skipif(
+    not PG_URL, reason="DBOPS_TEST_PG_URL not set"))])
+def url(request, tmp_path):
+    if request.param == "sqlite":
+        yield f"sqlite:///{tmp_path / 'm.db'}"
+        return
+    engine = make_engine(PG_URL)
+    _drop_all(engine)
+    yield PG_URL
+    _drop_all(engine)
+    engine.dispose()
+
+
+def _tables(url):
+    engine = make_engine(url)
+    try:
+        return set(sa.inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_upgrade_fresh_creates_all_tables(url):
+    upgrade(url)
+    assert _tables(url) >= PART2 | PART3
+
+
+def test_upgrade_over_part2_create_all_database(url):
+    engine = make_engine(url)
+    _frozen_part2().create_all(engine)
+    ts = now()
+    with engine.begin() as c:
+        c.execute(sa.text("INSERT INTO conversations (id, username, title, created_at, updated_at) "
+                          "VALUES ('conv-1', 'lakhan', 'Hi', :t, :t)").bindparams(sa.bindparam("t", type_=TS)), {"t": ts})
+    upgrade(url)
+    with engine.connect() as c:
+        assert c.execute(sa.text("SELECT title FROM conversations WHERE id='conv-1'")).scalar_one() == "Hi"
+        idx = {i["name"] for i in sa.inspect(c).get_indexes("runs")}
+    assert "runs_one_active" in idx
+    assert _tables(url) >= PART2 | PART3
+    engine.dispose()
+
+
+def test_upgrade_is_idempotent(url):
+    upgrade(url)
+    upgrade(url)
+    assert _tables(url) >= PART2 | PART3
+
+
+def _insert_cr(c, cr_id, lock_key):
+    t = now()
+    c.execute(sa.text(
+        "INSERT INTO change_requests (id, change_type, risk_tier, database, requested_by, requested_via, "
+        "created_at, summary, params, diff, impact, rollback_plan, maintenance_window, status, progress, "
+        "lock_key, updated_at) VALUES (:id, 'modify_instance_class', 'medium', '{}', 'u', 'chat', :t, 's', "
+        "'{}', '[]', 'i', '[]', '{}', 'pending', '[]', :lk, :t)").bindparams(sa.bindparam("t", type_=TS)),
+        {"id": cr_id, "t": t, "lk": lock_key})
+
+
+def test_lock_key_unique(url):
+    upgrade(url)
+    engine = make_engine(url)
+    key = f"k-{uuid.uuid4().hex[:6]}"
+    with engine.begin() as c:
+        _insert_cr(c, "CR-A", key)
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        _insert_cr(c, "CR-B", key)
+    with engine.begin() as c:
+        _insert_cr(c, "CR-C", None)
+        _insert_cr(c, "CR-D", None)
+        assert c.execute(sa.text("SELECT version FROM change_requests WHERE id='CR-C'")).scalar_one() == 1
+    engine.dispose()
+
+
+def test_schema_module_matches_migrations(url):
+    """The metadata and the migrated database agree on table, column and index names."""
+    from dbops_core.schema import metadata
+    upgrade(url)
+    engine = make_engine(url)
+    insp = sa.inspect(engine)
+    for table in metadata.tables.values():
+        assert {c["name"] for c in insp.get_columns(table.name)} == {c.name for c in table.columns}, table.name
+        assert {i["name"] for i in insp.get_indexes(table.name)} == {i.name for i in table.indexes}, table.name
+    engine.dispose()

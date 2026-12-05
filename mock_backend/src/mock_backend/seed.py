@@ -148,6 +148,8 @@ def _seed_change_requests(state: MockState, now: datetime) -> None:
     cr["progress"].append({"step": "cleaned_up", "state": "failed", "at": iso(t + timedelta(minutes=50))})
     cr["result"] = {"outcome": "failed", "report_id": None,
                     "message": "Cleanup failed after 3 retries; the temporary instance is still running"}
+    cr["status_reason"] = ("Cleanup failed 3 times: InvalidDBInstanceState: The database isn't in a state that "
+                           "allows this change.")
 
     cr, t = make(137, "restore_test", "prod-payments-db", "lakhan", 24, "Restore test of prod-payments-db",
                  [{"field": "temporary_instance", "before": None, "after": "restoretest-prod-payments-db-202611151000"},

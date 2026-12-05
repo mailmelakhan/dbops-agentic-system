@@ -101,3 +101,19 @@ def test_escape_md_renders_literally():
 
     assert escape_md("**bold** [x](y) <b>") == r"\*\*bold\*\* \[x\]\(y\) \<b\>"
     assert escape_md("~5–10 min downtime") == r"\~5–10 min downtime"
+
+
+@pytest.mark.parametrize("code", ["database_busy", "out_of_scope", "invalid_request", "aws_unavailable",
+                                  "aws_credentials"])
+def test_error_copy_for_executor_codes(code):
+    text = plain_error(ApiError(409, code, "Tag db-1 with dbops:managed=true"))
+    assert f"({code})" not in text
+    assert text.startswith(("This", "That", "AWS", "The", "DB Ops"))
+    # out_of_scope and invalid_request keep the executor's detail: it names what to fix
+    assert ("Tag db-1 with dbops:managed=true" in text) == (code in ("out_of_scope", "invalid_request"))
+
+
+def test_out_of_scope_copy_covers_snapshot_refusals_too():
+    """F-3: out_of_scope also covers a restore source DB Ops can't reach, not only an untagged database."""
+    assert plain_error(ApiError(409, "out_of_scope", "Tag db-1 with dbops:managed=true")) == (
+        "DB Ops can't act on this, so nothing was changed: Tag db-1 with dbops:managed=true")

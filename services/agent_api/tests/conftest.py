@@ -8,6 +8,8 @@ import yaml
 from agent_api.app import create_app
 from agent_api.settings import load_settings
 from agent_api.store import Store
+from cr_helpers import Unreachable
+from dbops_core.migrate import upgrade
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
@@ -33,6 +35,7 @@ def settings(users_file, tmp_path):
 
 @pytest.fixture
 def store(settings):
+    upgrade(settings.database_url)
     return Store(settings.database_url)
 
 
@@ -51,7 +54,7 @@ def fake_runner():
 
 @pytest.fixture
 def app(settings, store, fake_runner):
-    return create_app(settings, store, fake_runner)
+    return create_app(settings, store, fake_runner, mock_transport=Unreachable())
 
 
 @pytest.fixture

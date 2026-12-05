@@ -7,3 +7,5 @@ __pycache__/
 docs/superpowers/.DS_Store
 .DS_Store
 **/.DS_Store
+pgdata/
+.bruin.yml

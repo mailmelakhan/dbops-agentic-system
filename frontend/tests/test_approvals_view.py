@@ -221,17 +221,34 @@ def test_unreachable_banner(approvals_view):
     assert at.error[0].value == "agent-api unavailable, showing nothing rather than stale data"
 
 
-def test_simulated_banner(approvals_view, monkeypatch):
+def test_no_simulated_banner(approvals_view, monkeypatch):
+    """Part 3 runs real changes: the EXECUTOR_SIMULATED flag and its banner are gone, even if the env still sets it."""
     monkeypatch.setenv("EXECUTOR_SIMULATED", "true")
     at = approvals_view(logged_in="geeta")
     at.run()
     assert not at.exception
-    assert at.info[0].value.startswith("Execution is simulated")
+    assert not [i for i in at.info if "simulated" in i.value.lower()]
 
 
-def test_no_simulated_banner_by_default(approvals_view, monkeypatch):
-    monkeypatch.delenv("EXECUTOR_SIMULATED", raising=False)
-    at = approvals_view(logged_in="geeta")
+CLEANUP_REASON = "Cleanup failed 3 times: InvalidDBInstanceState: The database isn't in a state that allows this change."
+
+
+def test_in_progress_cards_show_status_reason(approvals_view):
+    """F-2: the executor's reason (e.g. why cleanup failed) is shown on in-progress and red cards too."""
+    at = approvals_view(logged_in="lakhan", view="In progress")
     at.run()
     assert not at.exception
-    assert not [i for i in at.info if i.value.startswith("Execution is simulated")]
+    assert f"Reason: {CLEANUP_REASON}" in [c.value for c in at.caption]
+
+
+def test_cancel_not_offered_again_while_a_cancel_is_running(approvals_view, mock_server):
+    """F-2: once a cancel is requested the CR stays scheduled until the executor ends it; don't offer it again."""
+    url = mock_server(time_scale=1000.0)  # the cancel takes a long while to land
+    ExecutorApi(url, "lakhan", "test-token").cancel("CR-0135", "Change freeze")
+    at = approvals_view(logged_in="lakhan", view="In progress", base_url=url)
+    at.run()
+    assert not at.exception
+    assert AgentApi(url, "lakhan", "test-token").get_change_request("CR-0135")["status"] == "scheduled"
+    assert not [b for b in at.button if b.key == "cancel_CR-0135"]
+    assert "⏳ Cancel requested by lakhan: Change freeze. The executor is stopping this change." in [
+        c.value for c in at.caption]

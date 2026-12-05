@@ -6,6 +6,8 @@ aiohttp==3.14.5
     # via litellm
 aiosignal==1.4.0
     # via aiohttp
+alembic==1.20.1
+    # via dbops-core
 annotated-doc==0.0.6
     # via fastapi
 annotated-types==0.8.0
@@ -24,13 +26,17 @@ attrs==26.1.0
     #   aiohttp
     #   jsonschema
     #   referencing
+awscrt==0.38.0
+    # via botocore
 boto3==1.44.7
     # via
     #   agent-api
+    #   dbops-core
     #   litellm
     #   strands-agents
 botocore==1.44.7
     # via
+    #   agent-api
     #   boto3
     #   s3transfer
     #   strands-agents
@@ -58,7 +64,9 @@ distro==1.9.0
 docstring-parser==0.18.0
     # via strands-agents
 fastapi==0.163.1
-    # via agent-api
+    # via
+    #   agent-api
+    #   dbops-core
 fastuuid==0.14.0
     # via litellm
 filelock==4.2.12
@@ -129,8 +137,12 @@ jsonschema-specifications==2025.9.1
     # via jsonschema
 litellm==1.106.12
     # via strands-agents
+mako==1.4.3
+    # via alembic
 markupsafe==3.0.4
-    # via jinja2
+    # via
+    #   jinja2
+    #   mako
 mcp==2.3.0
     # via strands-agents
 mcp-types==2.3.0
@@ -172,7 +184,9 @@ propcache==0.5.4
     #   aiohttp
     #   yarl
 psycopg==3.3.9
-    # via agent-api
+    # via
+    #   agent-api
+    #   dbops-core
 psycopg-binary==3.3.9 ; implementation_name != 'pypy'
     # via psycopg
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
@@ -205,6 +219,7 @@ pywin32==312 ; sys_platform == 'win32'
 pyyaml==6.0.3
     # via
     #   agent-api
+    #   dbops-core
     #   huggingface-hub
     #   litellm
     #   strands-agents
@@ -227,7 +242,10 @@ six==1.17.0
 sniffio==1.3.1
     # via openai
 sqlalchemy==2.1.9
-    # via agent-api
+    # via
+    #   agent-api
+    #   alembic
+    #   dbops-core
 sse-starlette==3.7.0
     # via mcp
 starlette==1.10.0
@@ -253,6 +271,7 @@ typing-extensions==4.16.0
     # via
     #   aiohttp
     #   aiosignal
+    #   alembic
     #   anyio
     #   fastapi
     #   httpx2

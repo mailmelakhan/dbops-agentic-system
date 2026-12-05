@@ -5,7 +5,7 @@ import re
 import shlex
 from typing import Any
 
-from agent_api.scope import ScopeSet
+from dbops_core.scope import ScopeSet
 
 ALLOWED_OPERATIONS: dict[str, frozenset[str]] = {
     "rds": frozenset({

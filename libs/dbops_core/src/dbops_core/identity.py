@@ -7,7 +7,7 @@ from typing import Annotated
 import yaml
 from fastapi import Depends, Request
 
-from agent_api.errors import ApiProblem
+from dbops_core.errors import ApiProblem
 
 
 class Role(StrEnum):

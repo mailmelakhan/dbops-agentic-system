@@ -40,7 +40,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         llm_model=env.get("LLM_MODEL", "deepseek/deepseek-chat").strip(),
         llm_api_key=env.get("LLM_API_KEY", ""),
         llm_api_base=env.get("LLM_API_BASE", ""),
-        scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:demo"),
+        scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
         scope_tag_value=env.get("DBOPS_SCOPE_TAG_VALUE", "true"),
         aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-1")),
         aws_mcp_endpoint=env.get("AWS_MCP_ENDPOINT", "https://aws-mcp.us-east-1.api.aws/mcp"),

@@ -7,12 +7,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from dbops_core.identity import Caller
+from dbops_core.scope import ScopeSet
 from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent, HookProvider, HookRegistry
 
 from agent_api.guard import UNPARSEABLE, check_command, pin_region, step_name, target_region
-from agent_api.identity import Caller
 from agent_api.result_filter import aws_failure, filter_result, truncate, unwrap_tool_result
-from agent_api.scope import ScopeSet
 
 log = logging.getLogger(__name__)
 # The AWS API MCP server names its command argument cli_command; our fakes and older docs say command.
