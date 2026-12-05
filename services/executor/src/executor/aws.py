@@ -14,6 +14,7 @@ from botocore.exceptions import (
     CredentialRetrievalError,
     EndpointConnectionError,
     InvalidConfigError,
+    LoginError,
     MissingDependencyException,
     NoAuthTokenError,
     NoCredentialsError,
@@ -62,10 +63,11 @@ _GENERIC = "AWS reported an error."
 _CREDENTIALS = "The executor couldn't load its AWS credentials."
 
 # botocore raises these before any request is sent: the profile, its credentials or a dependency of its credential
-# provider (e.g. awscrt for `aws login` sessions) is the problem, not AWS. Never transient.
+# provider (e.g. awscrt for `aws login` sessions) is the problem, not AWS; LoginError covers an expired `aws login`
+# session (LoginRefreshRequired). Never transient.
 CREDENTIAL_ERRORS = (NoCredentialsError, PartialCredentialsError, CredentialRetrievalError, MissingDependencyException,
                      TokenRetrievalError, SSOTokenLoadError, UnauthorizedSSOTokenError, NoAuthTokenError,
-                     ProfileNotFound, InvalidConfigError)
+                     ProfileNotFound, InvalidConfigError, LoginError)
 
 # One RDS call is bounded: every attempt waits at most CONNECT + READ, and botocore's retry backoff is capped at
 # MAX_BACKOFF_S between attempts. CALL_BOUND_S is the worst case for one call (the cancel's settle window relies on

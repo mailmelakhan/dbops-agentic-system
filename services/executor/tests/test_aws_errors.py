@@ -2,6 +2,7 @@ import pytest
 from botocore.exceptions import (
     ClientError,
     EndpointConnectionError,
+    LoginRefreshRequired,
     MissingDependencyException,
     NoCredentialsError,
     PartialCredentialsError,
@@ -126,6 +127,7 @@ CREDENTIAL_ERRORS = [
     PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
     TokenRetrievalError(provider="sso", error_msg="expired"),
     ProfileNotFound(profile="missing"),
+    LoginRefreshRequired(),
 ]
 
 
