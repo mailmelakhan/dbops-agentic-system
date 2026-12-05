@@ -120,6 +120,8 @@ ERROR_COPY = {
     "out_of_scope": "DB Ops can't act on this, so nothing was changed: {message}",
     "invalid_request": "This request isn't valid, so nothing was changed: {message}",
     "aws_unavailable": "AWS couldn't be reached just now, so nothing was changed. Try again in a minute.",
+    "aws_credentials": "The executor couldn't load its AWS credentials, so nothing was changed. "
+                       "An administrator needs to check the executor's AWS profile.",
 }
 
 

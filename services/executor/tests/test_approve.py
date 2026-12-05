@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from botocore.exceptions import MissingDependencyException
 from dbops_core import audit, crs
 from dbops_core.schema import jobs as jobs_t
 
@@ -310,4 +311,19 @@ def test_approve_invalid_request_before_aws(aws_client, engine, fake, pg1, field
     assert r.status_code == 409 and r.json()["error"]["code"] == "invalid_request", r.text
     assert r.json()["error"]["message"].startswith(f"{field}:")
     assert fake.calls == []
+    assert_nothing_written(engine, cr["id"])
+
+
+def test_approve_credentials_unloadable_502_names_credentials(aws_client, engine, fake, pg1, monkeypatch, caplog):
+    def broken(*a, **kw):
+        raise MissingDependencyException(msg='pip install "botocore[crt]"')
+
+    monkeypatch.setattr(fake, "get_paginator", broken)  # the scope read is the first AWS call
+    cr = add_cr(engine, tags_fields())
+    with caplog.at_level("WARNING"):
+        r = _approve(aws_client, cr["id"])
+    assert r.status_code == 502 and r.json()["error"]["code"] == "aws_credentials"
+    assert r.json()["error"]["message"] == ("The executor couldn't load its AWS credentials "
+                                           "(MissingDependencyException); nothing was changed")
+    assert "MissingDependencyException" in caplog.text
     assert_nothing_written(engine, cr["id"])

@@ -1,6 +1,14 @@
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError
-from executor.aws import RdsView, classify, readable
+from botocore.exceptions import (
+    ClientError,
+    EndpointConnectionError,
+    MissingDependencyException,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ProfileNotFound,
+    TokenRetrievalError,
+)
+from executor.aws import RdsView, classify, is_credential_error, readable
 
 
 def client_error(code: str, status: int = 400, message: str = "raw aws text arn:aws:rds:xx secret") -> ClientError:
@@ -110,3 +118,31 @@ def test_factory_concurrent_first_calls_create_one_client(monkeypatch):
         t.join()
     assert made == ["us-east-1"]
     assert len({id(c) for c in got}) == 1
+
+
+CREDENTIAL_ERRORS = [
+    MissingDependencyException(msg='pip install "botocore[crt]"'),
+    NoCredentialsError(),
+    PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
+    TokenRetrievalError(provider="sso", error_msg="expired"),
+    ProfileNotFound(profile="missing"),
+]
+
+
+@pytest.mark.parametrize("exc", CREDENTIAL_ERRORS)
+def test_credential_errors_are_permanent_and_say_so(exc):
+    assert is_credential_error(exc)
+    assert classify(exc) == "permanent"
+    assert readable(exc) == f"{type(exc).__name__}: The executor couldn't load its AWS credentials."
+
+
+def test_credential_error_found_through_the_cause_chain():
+    try:
+        try:
+            raise MissingDependencyException(msg="crt")
+        except MissingDependencyException as inner:
+            raise RuntimeError("wrapped") from inner
+    except RuntimeError as outer:
+        assert is_credential_error(outer)
+    assert not is_credential_error(client_error("ThrottlingException"))
+    assert not is_credential_error(EndpointConnectionError(endpoint_url="https://rds.example"))

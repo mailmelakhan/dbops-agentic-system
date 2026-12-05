@@ -26,6 +26,8 @@ attrs==26.1.0
     #   aiohttp
     #   jsonschema
     #   referencing
+awscrt==0.38.0
+    # via botocore
 boto3==1.44.7
     # via
     #   agent-api
@@ -34,6 +36,7 @@ boto3==1.44.7
     #   strands-agents
 botocore==1.44.7
     # via
+    #   agent-api
     #   boto3
     #   s3transfer
     #   strands-agents

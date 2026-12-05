@@ -29,7 +29,7 @@ paths:
         the maintenance-window rule (422 window_override_reason_required) and drift against the diff's before values
         (409 drifted), the CR's shape (409 invalid_request), the scope tag on the target (409 out_of_scope) and
         that no other change holds the database (409 database_busy). 502 aws_unavailable when AWS couldn't be
-        read; nothing was changed. mode is only meaningful for HIGH changes.
+        read, or 502 aws_credentials when the executor couldn't load its AWS credentials; nothing was changed. mode is only meaningful for HIGH changes.
       operationId: approve
       parameters:
         - $ref: "#/components/parameters/Id"
@@ -168,7 +168,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     AwsUnavailable:
-      description: "aws_unavailable: AWS couldn't be reached or read; nothing was changed"
+      description: "aws_unavailable: AWS couldn't be reached or read; aws_credentials: the executor couldn't load its AWS credentials (profile or credential-provider problem). Nothing was changed in either case."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

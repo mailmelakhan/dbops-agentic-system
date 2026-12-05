@@ -137,6 +137,12 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    which the read-only mount forbids, so the executor fails once the cached token expires. Use access keys for the
    executor's profile, or mount `~/.aws/sso/cache` read-write in addition (and run `aws sso login --profile
    <executor profile>` on the host when it expires).
+
+   **`aws login` profiles** (a `login_session` entry in `~/.aws/config`) are supported: both images include
+   `botocore[crt]`, which this credential provider needs, and compose mounts `~/.aws/login` read-write so the
+   session's token cache can refresh. When the session itself expires, run `aws login --profile <executor profile>`
+   on the host. If the executor can't load its credentials, Approvals says so (`aws_credentials`) and the executor
+   log names the exact error.
 2. **What the policy allows** (every write is narrowed by tags; the executor's own checks are the first line, the
    policy is the backstop):
    - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:managed=true`). Tag changes

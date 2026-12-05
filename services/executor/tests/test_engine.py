@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from botocore.exceptions import MissingDependencyException
 from dbops_core import audit, crs
 from dbops_core.schema import jobs as jobs_t
 from executor import engine as eng
@@ -377,6 +378,20 @@ def test_untagged_member_of_tagged_cluster_rechecked_before_first_write(engine, 
     row = cr_row(engine, cr_id)
     assert row["status"] == "failed"
     assert row["status_reason"].startswith("aur-1 and its cluster aur must both be tagged")
+    assert writes(fake) == []
+
+
+def test_credential_failure_in_pre_write_check_fails_at_once(engine, fake, pg1, plan, run, monkeypatch):
+    def broken(*a, **kw):
+        raise MissingDependencyException(msg="crt")
+
+    monkeypatch.setattr(fake, "get_paginator", broken)  # the scope read in the pre-write check
+    plan([MakeSnapshot(), Finish()])
+    cr_id = start(engine)
+    run(T0)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed"  # a broken profile won't fix itself: no transient backoff
+    assert "couldn't load its AWS credentials" in row["status_reason"]
     assert writes(fake) == []
 
 

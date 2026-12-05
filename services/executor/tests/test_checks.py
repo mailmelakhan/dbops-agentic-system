@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 import pytest
+from botocore.exceptions import NoCredentialsError
 from dbops_core.errors import ApiProblem
 from dbops_core.scope import ScopeResolver
 from dbops_core_testing.fakes_rds import FakeRds
@@ -358,3 +359,16 @@ def test_drift_cluster_restore_source_must_belong_to_the_cluster(fake, view):
     cr = cr_of("restore_test", {"source_snapshot": "csnap", "temporary_identifier": "restoretest-cl1-202612031000",
                                 "instance_class": "db.t4g.micro"}, identifier="cl1", kind="cluster")
     assert invalid_code(cr, view) == "source snapshot csnap was taken from cl2, not cl1"
+
+
+def test_drift_credential_failure_502_aws_credentials(fake, view, monkeypatch):
+    fake.add_instance("db1", tags={"owner": "a"})
+
+    def broken(*a, **kw):
+        raise NoCredentialsError()
+
+    monkeypatch.setattr(fake, "list_tags_for_resource", broken)
+    with pytest.raises(ApiProblem) as exc:
+        check_drift(tags_cr(), view)
+    assert exc.value.status == 502 and exc.value.code == "aws_credentials"
+    assert exc.value.message.endswith("; nothing was changed")

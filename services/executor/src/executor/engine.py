@@ -28,7 +28,7 @@ from dbops_core.schema import jobs as jobs_t
 from dbops_core.scope import ScopeResolver, ScopeUnavailable
 
 from executor import jobs
-from executor.aws import AwsError, RdsView, classify, readable
+from executor.aws import AwsError, RdsView, classify, is_credential_error, readable
 from executor.checks import check_drift, check_restore_source, check_scope, check_shape
 from executor.settings import ExecutorSettings
 from executor.steps.registry import NoPlan, plan_for
@@ -170,6 +170,8 @@ def _precheck(cr: dict, view: RdsView, factory: Callable[[str], Any], settings: 
 
 def _transient(exc: BaseException) -> str | None:
     """The readable reason when `exc` is worth retrying, else None."""
+    if is_credential_error(exc):  # the executor's profile is broken; retrying won't fix it
+        return None
     if isinstance(exc, ScopeUnavailable):
         return str(exc)
     if isinstance(exc, ApiProblem) and exc.status == 502:
@@ -415,6 +417,8 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
                     return
                 reason = _transient(exc)
                 if reason is None:
+                    if is_credential_error(exc):
+                        log.warning("job %s: the executor couldn't load its AWS credentials", job["id"], exc_info=exc)
                     _fail_now(engine, job, owner, jstate, getattr(exc, "message", None) or readable(exc),
                               step.name, now, plan)
                     return

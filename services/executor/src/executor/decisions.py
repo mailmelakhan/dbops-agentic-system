@@ -17,7 +17,7 @@ from dbops_core.scope import ScopeUnavailable
 
 from executor import jobs, locks
 from executor.aws import RdsView
-from executor.checks import check_drift, check_restore_source, check_scope, check_shape, live_window
+from executor.checks import aws_problem, check_drift, check_restore_source, check_scope, check_shape, live_window
 from executor.settings import ExecutorSettings
 from executor.steps import resize
 
@@ -126,7 +126,7 @@ def approve(conn: sa.Connection, cr_id: str, caller: Caller, mode: str, override
     try:
         scope_set = scope.current()
     except ScopeUnavailable as exc:
-        raise ApiProblem(502, "aws_unavailable", "Couldn't read the database list from AWS; nothing was changed") from exc
+        raise aws_problem(exc, "Couldn't read the database list from AWS; nothing was changed") from exc
     scoped = check_scope(cr, scope_set, settings)
 
     high = cr["risk_tier"] == "HIGH"

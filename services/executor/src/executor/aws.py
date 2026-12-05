@@ -11,8 +11,18 @@ from botocore.exceptions import (
     BotoCoreError,
     ClientError,
     ConnectTimeoutError,
+    CredentialRetrievalError,
     EndpointConnectionError,
+    InvalidConfigError,
+    MissingDependencyException,
+    NoAuthTokenError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ProfileNotFound,
     ReadTimeoutError,
+    SSOTokenLoadError,
+    TokenRetrievalError,
+    UnauthorizedSSOTokenError,
 )
 
 _NOT_FOUND = ("DBInstanceNotFound", "DBInstanceNotFoundFault", "DBClusterNotFoundFault", "DBClusterNotFound",
@@ -49,6 +59,13 @@ _SENTENCES = {
     "ConnectTimeoutError": "Couldn't connect to AWS in time.",
 }
 _GENERIC = "AWS reported an error."
+_CREDENTIALS = "The executor couldn't load its AWS credentials."
+
+# botocore raises these before any request is sent: the profile, its credentials or a dependency of its credential
+# provider (e.g. awscrt for `aws login` sessions) is the problem, not AWS. Never transient.
+CREDENTIAL_ERRORS = (NoCredentialsError, PartialCredentialsError, CredentialRetrievalError, MissingDependencyException,
+                     TokenRetrievalError, SSOTokenLoadError, UnauthorizedSSOTokenError, NoAuthTokenError,
+                     ProfileNotFound, InvalidConfigError)
 
 # One RDS call is bounded: every attempt waits at most CONNECT + READ, and botocore's retry backoff is capped at
 # MAX_BACKOFF_S between attempts. CALL_BOUND_S is the worst case for one call (the cancel's settle window relies on
@@ -84,6 +101,17 @@ def _code(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def is_credential_error(exc: BaseException | None) -> bool:
+    """True when exc, or anything in its cause/context chain, is a credential-loading failure."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, CREDENTIAL_ERRORS):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def classify(exc: BaseException) -> Literal["transient", "permanent"]:
     if isinstance(exc, (EndpointConnectionError, ReadTimeoutError, ConnectTimeoutError)):
         return "transient"
@@ -98,6 +126,8 @@ def classify(exc: BaseException) -> Literal["transient", "permanent"]:
 def readable(exc: BaseException) -> str:
     """The AWS error code plus our own sentence; the raw AWS message is never included."""
     code = _code(exc)
+    if is_credential_error(exc):
+        return f"{code}: {_CREDENTIALS}"
     return f"{code}: {_SENTENCES.get(code, _GENERIC)}"
 
 

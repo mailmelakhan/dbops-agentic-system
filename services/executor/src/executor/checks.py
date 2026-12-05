@@ -1,5 +1,6 @@
 """Checks before acting (spec 7.3): shape, scope, drift and the live maintenance window."""
 
+import logging
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -8,9 +9,10 @@ from dbops_core.scope import OutOfScope, ScopedDb, ScopeSet, change_scope
 from dbops_core.validate import InvalidRequest, restorable_source, unrestorable_source_message, validate_cr
 from dbops_core.window import window_state
 
-from executor.aws import AwsError, RdsView
+from executor.aws import CREDENTIAL_ERRORS, AwsError, RdsView, is_credential_error
 from executor.settings import ExecutorSettings
 
+log = logging.getLogger(__name__)
 CREATED_BY = ("dbops:created-by", "executor")
 
 
@@ -19,7 +21,23 @@ def _reading(what: str):
     try:
         yield
     except AwsError as exc:
-        raise ApiProblem(502, "aws_unavailable", f"Couldn't read {what} from AWS; nothing was changed") from exc
+        raise aws_problem(exc, f"Couldn't read {what} from AWS; nothing was changed") from exc
+
+
+def aws_problem(exc: BaseException, unavailable_message: str) -> ApiProblem:
+    """The 502 for a failed AWS read, logged with its cause. Credential-loading failures get their own code and
+    message: they are a configuration problem of the executor's profile, not AWS being unreachable."""
+    log.warning("AWS read failed: %s", unavailable_message, exc_info=exc)
+    if is_credential_error(exc):
+        return ApiProblem(502, "aws_credentials", "The executor couldn't load its AWS credentials "
+                          f"({type(_credential_cause(exc)).__name__}); nothing was changed")
+    return ApiProblem(502, "aws_unavailable", unavailable_message)
+
+
+def _credential_cause(exc: BaseException) -> BaseException:
+    while exc is not None and not isinstance(exc, CREDENTIAL_ERRORS):
+        exc = exc.__cause__ or exc.__context__
+    return exc
 
 
 def _drifted(message: str) -> ApiProblem:

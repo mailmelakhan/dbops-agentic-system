@@ -114,6 +114,8 @@ services:
     volumes:
       - ./config/users.yaml:/config/users.yaml:ro
       - ~/.aws:/root/.aws:ro
+      # `aws login` sessions refresh their token cache here, so this one directory stays writable
+      - ~/.aws/login:/root/.aws/login
     expose:
       - "8000"
     healthcheck:
