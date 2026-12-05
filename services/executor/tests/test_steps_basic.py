@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "test
 from cr_helpers import add_cr, db, snapshot_fields, tags_fields
 
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 SNAP = "dbops-pg-1-202611201005"
 
 

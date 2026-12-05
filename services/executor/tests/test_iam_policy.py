@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 POLICY = Path(__file__).resolve().parents[1] / "iam-policy.json"
-SCOPE_KEY, SCOPE_VALUE = "dbops:demo", "true"
+SCOPE_KEY, SCOPE_VALUE = "dbops:managed", "true"
 SAR_KEYS = {
-    "aws:ResourceTag/dbops:demo", "aws:ResourceTag/dbops:restore-test", "aws:ResourceTag/dbops:created-by",
+    "aws:ResourceTag/dbops:managed", "aws:ResourceTag/dbops:restore-test", "aws:ResourceTag/dbops:created-by",
     "aws:RequestTag/dbops:restore-test", "aws:RequestTag/dbops:created-by", "aws:TagKeys", "rds:TagsFromRequest",
     "kms:ViaService", "kms:GrantIsForAWSResource",
 }

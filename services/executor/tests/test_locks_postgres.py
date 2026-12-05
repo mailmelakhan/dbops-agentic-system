@@ -19,7 +19,7 @@ from cr_helpers import add_cr, db, resize_fields, snapshot_fields, tags_fields
 
 PG_URL = os.environ.get("DBOPS_TEST_PG_URL")
 pytestmark = pytest.mark.skipif(not PG_URL, reason="DBOPS_TEST_PG_URL not set")
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 T0 = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 
 

@@ -26,7 +26,7 @@ def load_settings(env: Mapping[str, str]) -> ExecutorSettings:
         database_url=env.get("DATABASE_URL", ""),
         users_file=Path(env.get("DBOPS_USERS_FILE", "/config/users.yaml")),
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
-        scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:demo"),
+        scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
         scope_tag_value=env.get("DBOPS_SCOPE_TAG_VALUE", "true"),
         aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-1")),
         workers=int(env.get("EXECUTOR_WORKERS", "4")),

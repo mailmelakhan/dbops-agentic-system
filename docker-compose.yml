@@ -63,7 +63,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:demo}
+      DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:managed}
       DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
       DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
       AWS_MCP_ENDPOINT: ${AWS_MCP_ENDPOINT:-https://aws-mcp.us-east-1.api.aws/mcp}
@@ -100,7 +100,7 @@ services:
       DATABASE_URL: postgresql+psycopg://dbops:dbops@postgres:5432/dbops
       DBOPS_USERS_FILE: /config/users.yaml
       DBOPS_SERVICE_TOKEN: ${DBOPS_SERVICE_TOKEN:?set DBOPS_SERVICE_TOKEN in .env}
-      DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:demo}
+      DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:managed}
       DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
       DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
       EXECUTOR_WORKERS: ${EXECUTOR_WORKERS:-4}

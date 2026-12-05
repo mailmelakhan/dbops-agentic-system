@@ -180,14 +180,14 @@ def test_read_user_has_no_propose_tools(world, store, user, extra):
     w = world([[{"text": "Hi."}]])
     conv = store.create_conversation(user)["id"]
     w.run("hello", user=user, conversation_id=conv)
-    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_demo_databases"} | extra
+    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases"} | extra
 
 
-def test_list_demo_databases(world):
-    w = world([[{"tool": "list_demo_databases", "input": {}}], [{"text": "One database."}]])
+def test_list_managed_databases(world):
+    w = world([[{"tool": "list_managed_databases", "input": {}}], [{"text": "One database."}]])
     run_id = w.run()
     started, finished = [e for e in w.events(run_id) if e["type"].startswith("tool_call")]
-    assert started["name"] == "list_demo_databases" and finished["status"] == "ok"
+    assert started["name"] == "list_managed_databases" and finished["status"] == "ok"
     assert finished["result"] == [{"identifier": "prod-a", "kind": "instance", "engine": "postgres",
                                    "instance_class": "db.t3.micro", "region": "us-east-1", "status": "available",
                                    "cluster": None, "members": []}]
@@ -314,7 +314,7 @@ def test_system_prompt_follows_role(world, store):
     w.run("hello")
     w.run("hello", user="amit", conversation_id=store.create_conversation("amit")["id"])
     privileged, read = w.model.calls[0]["system_prompt"], w.model.calls[1]["system_prompt"]
-    assert "list_demo_databases" in privileged and "prod-a" in privileged
+    assert "list_managed_databases" in privileged and "prod-a" in privileged
     assert "propose_" in privileged and "Approvals page" in privileged
     assert "can't propose" in read
 

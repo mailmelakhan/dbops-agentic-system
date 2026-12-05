@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
 from cr_helpers import add_cr, db, tags_fields
 
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)
 LOCK = "us-east-1/instance/pg-1"
 

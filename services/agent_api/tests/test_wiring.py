@@ -31,11 +31,11 @@ def test_server_parameters_managed_and_self_hosted():
     # Final-review fix F3: the image pre-installs both servers; launch the installed binaries, never uvx.
     assert managed.command == "mcp-proxy-for-aws-cli" and managed.args == ["https://x/mcp"]
     own = mcp.server_parameters(load_settings({"AWS_MCP_MODE": "self-hosted", "DBOPS_AWS_REGIONS": "eu-west-1,us-east-1"}),
-                                {"AWS_PROFILE": "demo", "PATH": "/bin"})
+                                {"AWS_PROFILE": "local", "PATH": "/bin"})
     assert own.command == "awslabs.aws-api-mcp-server" and own.args == []
     assert own.env["PATH"] == "/bin"
     assert own.env["READ_OPERATIONS_ONLY"] == "true" and own.env["AWS_REGION"] == "eu-west-1"
-    assert own.env["AWS_PROFILE"] == "demo"
+    assert own.env["AWS_PROFILE"] == "local"
 
 
 ECS_ENV = {

@@ -5,7 +5,7 @@ from dbops_core import validate
 from dbops_core.validate import InvalidRequest, restore_identifier, validate_cr
 
 REGIONS = ("us-east-1", "us-west-2")
-KEY = "dbops:demo"
+KEY = "dbops:managed"
 
 
 def base(change_type="modify_tags"):
@@ -15,7 +15,7 @@ def base(change_type="modify_tags"):
                                                   "delete_snapshot": "LOW"}[change_type],
         "database": {"identifier": "prod-orders-db", "kind": "instance", "engine": "postgres",
                      "region": "us-east-1"},
-        "params": {"before": {"owner": "a", "dbops:demo": "true"}, "after": {"owner": "b", "dbops:demo": "true"}},
+        "params": {"before": {"owner": "a", "dbops:managed": "true"}, "after": {"owner": "b", "dbops:managed": "true"}},
         "diff": [{"field": "tag:owner", "before": "a", "after": "b"}],
     }
     if change_type == "restore_test":
@@ -45,7 +45,7 @@ def mutate(change_type, fn):
      "params.temporary_identifier"),
     (mutate("modify_tags", lambda c: c["database"].update(region="eu-west-9")), "database.region"),
     (mutate("restore_test", lambda c: c["params"].update(instance_class="db.r6g")), "params.instance_class"),
-    (mutate("modify_tags", lambda c: c["diff"].append({"field": "tag:dbops:demo", "before": "true",
+    (mutate("modify_tags", lambda c: c["diff"].append({"field": "tag:dbops:managed", "before": "true",
                                                        "after": "false"})), "diff[1].field"),
     (mutate("modify_tags", lambda c: c["database"].update(identifier="a--b")), "database.identifier"),
     (mutate("modify_tags", lambda c: c["database"].update(identifier="a" * 64)), "database.identifier"),
@@ -57,7 +57,7 @@ def mutate(change_type, fn):
     (mutate("create_snapshot", lambda c: c["params"].update(snapshot_identifier="1bad")),
      "params.snapshot_identifier"),
     (mutate("modify_instance_class", lambda c: c["params"].update(to_class="large")), "params.to_class"),
-    (mutate("create_snapshot", lambda c: c["params"].update(**{"dbops:demo": "false"})), "params.dbops:demo"),
+    (mutate("create_snapshot", lambda c: c["params"].update(**{"dbops:managed": "false"})), "params.dbops:managed"),
 ])
 def test_validate_rejects(cr, field):
     with pytest.raises(InvalidRequest) as exc:
@@ -113,7 +113,7 @@ def test_source_snapshot_rejects(snap):
     (lambda c: c["params"].update(after=["a"]), "params.after"),
     (lambda c: c["params"].update(before={"": "x"}), "params.before."),
     (lambda c: c["params"].update(after={"k": "v" * 257}), "params.after.k"),
-    (lambda c: c["params"].update(after={"owner": "b", "dbops:demo": "false"}), "params.after.dbops:demo"),
+    (lambda c: c["params"].update(after={"owner": "b", "dbops:managed": "false"}), "params.after.dbops:managed"),
     (lambda c: c["params"].pop("after"), "params.after"),
 ])
 def test_modify_tags_shape(fn, field):
@@ -206,7 +206,7 @@ def _tags_cr(before, after, diff):
     [{"field": "tag:owner", "before": "a", "after": "b"}, {"field": "tag:owner", "before": "a", "after": "b"}],
 ])
 def test_modify_tags_diff_must_match_params(diff):
-    cr = _tags_cr({"owner": "a", "dbops:demo": "true"}, {"owner": "b", "dbops:demo": "true"}, diff)
+    cr = _tags_cr({"owner": "a", "dbops:managed": "true"}, {"owner": "b", "dbops:managed": "true"}, diff)
     with pytest.raises(InvalidRequest) as exc:
         validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
     assert exc.value.field == "diff"

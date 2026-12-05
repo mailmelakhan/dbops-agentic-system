@@ -8,7 +8,7 @@ from executor.aws import RdsView
 from executor.checks import check_drift, check_restore_source, check_scope, check_shape, live_window
 from executor.settings import load_settings
 
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 REGION = "us-east-1"
 
 
@@ -128,7 +128,7 @@ def test_scope_member_of_untagged_cluster_out_of_scope_message(fake, cfg):
         check_scope(cr_of("modify_tags", {}, identifier="member1"), scope, cfg)
     assert exc.value.status == 409 and exc.value.code == "out_of_scope"
     assert exc.value.message == (
-        "member1 and its cluster prod-aurora must both be tagged dbops:demo=true before DB Ops can change "
+        "member1 and its cluster prod-aurora must both be tagged dbops:managed=true before DB Ops can change "
         "this instance. Add the tags in AWS, then approve again.")
 
 

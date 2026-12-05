@@ -166,7 +166,7 @@ def test_rollback_denied_by_role_is_audited(store, aws):
 
 
 def test_rollback_cr_failing_validation_is_422_and_not_inserted(store, aws):
-    bad = tags_fields(params={"before": {"env": "dev"}, "after": {"env": "prod", "dbops:demo": "x"}})
+    bad = tags_fields(params={"before": {"env": "dev"}, "after": {"env": "prod", "dbops:managed": "x"}})
     cr = add_cr(store.engine, bad, status="succeeded")
     with pytest.raises(ApiProblem) as e:
         roll(store, aws, cr["id"])

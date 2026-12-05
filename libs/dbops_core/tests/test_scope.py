@@ -4,7 +4,7 @@ from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 from dbops_core.scope import ScopedDb, ScopeResolver, ScopeSet, ScopeUnavailable
 
-TAG = [{"Key": "dbops:demo", "Value": "true"}]
+TAG = [{"Key": "dbops:managed", "Value": "true"}]
 NOTAG = []
 
 
@@ -42,7 +42,7 @@ class Env:
         s.add_response("describe_db_instances", {"DBInstances": instances})
         s.add_response("describe_db_clusters", {"DBClusters": clusters})
 
-    def resolver(self, regions=("us-east-1",), key="dbops:demo", value="true", **kw):
+    def resolver(self, regions=("us-east-1",), key="dbops:managed", value="true", **kw):
         for s in self.stubbers.values():
             s.activate()
         return ScopeResolver(lambda r: self.clients[r], regions, key, value, **kw)
@@ -103,7 +103,7 @@ def test_case_insensitive_and_arn():
 
 def test_tag_value_must_match():
     e = Env()
-    e.add("us-east-1", [inst("a", [{"Key": "dbops:demo", "Value": "false"}])], [])
+    e.add("us-east-1", [inst("a", [{"Key": "dbops:managed", "Value": "false"}])], [])
     assert e.resolver().current().all() == []
     e = Env()
     e.add("us-east-1", [inst("a", [{"Key": "team", "Value": "dba"}]), inst("b", TAG)], [])

@@ -21,7 +21,7 @@
       "Action": "rds:ModifyDBInstance",
       "Resource": "arn:aws:rds:*:*:db:*",
       "Condition": {
-        "StringEquals": { "aws:ResourceTag/dbops:demo": "true" }
+        "StringEquals": { "aws:ResourceTag/dbops:managed": "true" }
       }
     },
     {
@@ -30,9 +30,9 @@
       "Action": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource"],
       "Resource": ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"],
       "Condition": {
-        "StringEquals": { "aws:ResourceTag/dbops:demo": "true" },
+        "StringEquals": { "aws:ResourceTag/dbops:managed": "true" },
         "ForAllValues:StringNotEquals": {
-          "aws:TagKeys": ["dbops:demo", "dbops:restore-test", "dbops:created-by"]
+          "aws:TagKeys": ["dbops:managed", "dbops:restore-test", "dbops:created-by"]
         },
         "Null": { "aws:TagKeys": "false" }
       }
@@ -44,7 +44,7 @@
       "Resource": ["arn:aws:rds:*:*:db:*", "arn:aws:rds:*:*:cluster:*"],
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/dbops:demo": "true",
+          "aws:ResourceTag/dbops:managed": "true",
           "aws:RequestTag/dbops:created-by": "executor"
         }
       }
@@ -68,7 +68,7 @@
       "Condition": {
         "StringEquals": { "aws:RequestTag/dbops:created-by": "executor" },
         "ForAllValues:StringEquals": { "aws:TagKeys": ["dbops:cr", "dbops:created-by"] },
-        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:demo": "true" },
+        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:managed": "true" },
         "Bool": { "rds:TagsFromRequest": "true" }
       }
     },
@@ -114,7 +114,7 @@
         "ForAllValues:StringEquals": {
           "aws:TagKeys": ["dbops:cr", "dbops:created-by", "dbops:restore-test"]
         },
-        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:demo": "true" },
+        "Null": { "aws:TagKeys": "false", "aws:ResourceTag/dbops:managed": "true" },
         "Bool": { "rds:TagsFromRequest": "true" }
       }
     },
@@ -143,7 +143,7 @@
       "Resource": ["arn:aws:rds:*:*:snapshot:*", "arn:aws:rds:*:*:cluster-snapshot:*"],
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/dbops:demo": "true",
+          "aws:ResourceTag/dbops:managed": "true",
           "aws:RequestTag/dbops:restore-test": "true"
         }
       }
@@ -170,7 +170,7 @@
           "aws:ResourceTag/dbops:restore-test": "true",
           "aws:ResourceTag/dbops:created-by": "executor"
         },
-        "Null": { "aws:ResourceTag/dbops:demo": "true" }
+        "Null": { "aws:ResourceTag/dbops:managed": "true" }
       }
     },
     {

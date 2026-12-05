@@ -5,7 +5,7 @@ from dbops_core_testing.fakes_rds import FakeRds
 
 def test_snapshot_lifecycle_and_calls():
     rds = FakeRds()
-    rds.add_instance("pg-1", tags={"dbops:demo": "true"})
+    rds.add_instance("pg-1", tags={"dbops:managed": "true"})
     rds.create_db_snapshot(DBInstanceIdentifier="pg-1", DBSnapshotIdentifier="s1")
     snap = rds.describe_db_snapshots(DBSnapshotIdentifier="s1")["DBSnapshots"][0]
     assert snap["Status"] == "creating"

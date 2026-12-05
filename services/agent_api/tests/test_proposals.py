@@ -152,7 +152,7 @@ def test_resize_same_class_refused(proposer, aws, mock):
     assert mock.bodies == []
 
 
-SCOPE_TAG = [{"Key": "dbops:demo", "Value": "true"}]
+SCOPE_TAG = [{"Key": "dbops:managed", "Value": "true"}]
 EXECUTOR_TAG = [{"Key": "dbops:created-by", "Value": "executor"}]
 
 
@@ -283,7 +283,7 @@ def test_member_only_tagged_writer_refused(aws, store, mock):
     proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
     with pytest.raises(ProposalError) as e:
         proposer.modify_instance_class(PRIV, None, "aur-2-w", "db.r6g.xlarge")
-    assert str(e.value) == ("aur-2-w and its cluster aur-2 must both be tagged dbops:demo=true before DB Ops "
+    assert str(e.value) == ("aur-2-w and its cluster aur-2 must both be tagged dbops:managed=true before DB Ops "
                             "can change this instance. Add the tags in AWS, then ask again.")
     assert mock.bodies == []
 
@@ -301,10 +301,10 @@ def test_proposal_inserts_into_postgres_and_audits(proposer, store):
 
 
 def test_propose_tags_refuses_scope_tag(proposer, mock):
-    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:demo tag"):
-        proposer.modify_tags(SAFE, None, "pg-1", {"dbops:demo": "false"}, [])
-    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:demo tag"):
-        proposer.modify_tags(SAFE, None, "pg-1", {}, ["dbops:demo"])
+    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:managed tag"):
+        proposer.modify_tags(SAFE, None, "pg-1", {"dbops:managed": "false"}, [])
+    with pytest.raises(ProposalError, match="DB Ops can't change the dbops:managed tag"):
+        proposer.modify_tags(SAFE, None, "pg-1", {}, ["dbops:managed"])
     assert mock.bodies == []
 
 
@@ -315,7 +315,7 @@ def test_propose_untagged_member_of_tagged_cluster_refused(aws, store, mock):
     proposer = Proposer(resolver, lambda region: aws[0], store.engine, PRICES, clock=lambda: NOW)
     with pytest.raises(ProposalError) as e:
         proposer.create_snapshot(SAFE, None, "aur-4-w")
-    assert str(e.value).startswith("aur-4-w and its cluster aur-4 must both be tagged dbops:demo=true")
+    assert str(e.value).startswith("aur-4-w and its cluster aur-4 must both be tagged dbops:managed=true")
     assert mock.bodies == []
 
 
@@ -329,7 +329,7 @@ def test_propose_resize_member_of_untagged_cluster_refused_with_message(aws, sto
                  lambda: proposer.restore_test(PRIV, None, "aur-3-w")):
         with pytest.raises(ProposalError) as e:
             call()
-        assert str(e.value).startswith("aur-3-w and its cluster aur-3 must both be tagged dbops:demo=true")
+        assert str(e.value).startswith("aur-3-w and its cluster aur-3 must both be tagged dbops:managed=true")
         assert str(e.value).endswith("Add the tags in AWS, then ask again.")
     assert mock.bodies == []
 
@@ -382,7 +382,7 @@ def test_restore_refuses_when_no_source_is_restorable(proposer, aws, mock):
         proposer.restore_test(PRIV, None, "pg-1")
     msg = str(e.value)
     assert "pg-1 has no snapshot DB Ops can restore from" in msg
-    assert "CopyTagsToSnapshot" in msg and "dbops:demo=true" in msg
+    assert "CopyTagsToSnapshot" in msg and "dbops:managed=true" in msg
     assert mock.bodies == []
 
 
@@ -393,7 +393,7 @@ def test_restore_refuses_named_untagged_snapshot(proposer, aws, mock):
         proposer.restore_test(PRIV, None, "pg-1", "rds:pg-1-2026-11-19-03-00")
     msg = str(e.value)
     assert msg.startswith("DB Ops can't restore from snapshot rds:pg-1-2026-11-19-03-00")
-    assert "CopyTagsToSnapshot" in msg and "dbops:demo=true" in msg
+    assert "CopyTagsToSnapshot" in msg and "dbops:managed=true" in msg
     assert mock.bodies == []
 
 

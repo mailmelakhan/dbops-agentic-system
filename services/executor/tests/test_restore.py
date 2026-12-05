@@ -20,7 +20,7 @@ from cr_helpers import add_cr, db, restore_fields
 
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)
 LATER = T0 + timedelta(hours=1)  # an event time after restoring started
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 TEMP = "restoretest-pg-1-202611201005"
 CTEMP = "restoretest-aurora-1-202611201005"
 OURS = {"dbops:cr", "dbops:created-by", "dbops:restore-test"}

@@ -198,7 +198,7 @@ def test_filter_alarms_and_metrics():
 def test_filter_passes_through_metric_data_tags_and_orderable():
     raw = {"Label": "CPUUtilization", "Datapoints": [{"Average": 1.0}],
            "MetricDataResults": [{"Id": "m1", "Values": [1.0]}], "Messages": [],
-           "TagList": [{"Key": "dbops:demo", "Value": "true"}],
+           "TagList": [{"Key": "dbops:managed", "Value": "true"}],
            "OrderableDBInstanceOptions": [{"DBInstanceClass": "db.t3.micro"}]}
     assert run(raw) == (raw, True)
 

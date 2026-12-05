@@ -9,7 +9,7 @@ from dbops_core.schema import jobs as jobs_t
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "tests"))
 from cr_helpers import add_cr, db, resize_fields, restore_fields, snapshot_fields, tags_fields
 
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 NOW_ISO = "2026-11-20T10:05:30.000Z"  # conftest APPROVE_NOW
 
 
@@ -144,7 +144,7 @@ def test_approve_member_of_untagged_cluster_out_of_scope(aws_client, engine, fak
     r = _approve(aws_client, cr["id"])
     assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_scope"
     assert r.json()["error"]["message"] == (
-        "aur-1 and its cluster aur must both be tagged dbops:demo=true before DB Ops can change this "
+        "aur-1 and its cluster aur must both be tagged dbops:managed=true before DB Ops can change this "
         "instance. Add the tags in AWS, then approve again.")
 
 

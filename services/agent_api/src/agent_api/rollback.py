@@ -85,7 +85,7 @@ def _check_snapshot_is_ours(cr: dict, rds: Any) -> None:
 
 def propose_rollback(conn: sa.Connection, cr_id: str, caller: Caller, *,
                      rds_client_factory: Callable[[str], Any], now: datetime,
-                     regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:demo") -> dict:
+                     regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:managed") -> dict:
     cr = crs.get_cr(conn, cr_id, for_update=True)  # serialises concurrent rollbacks of one CR (Postgres)
     if cr is None:
         raise ApiProblem(404, "not_found", f"No change request {cr_id}")

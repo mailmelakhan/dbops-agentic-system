@@ -16,11 +16,11 @@ def _cluster(ident, members=()):
 
 def test_change_scope_returns_tagged_instance():
     db = _inst("pg-1")
-    got = change_scope(ScopeSet([db]), "pg-1", "us-east-1", "instance", "dbops:demo", "true")
+    got = change_scope(ScopeSet([db]), "pg-1", "us-east-1", "instance", "dbops:managed", "true")
     assert got is db
 
 
-MEMBER_MESSAGE = ("prod-aurora-1 and its cluster prod-aurora must both be tagged dbops:demo=true before DB Ops "
+MEMBER_MESSAGE = ("prod-aurora-1 and its cluster prod-aurora must both be tagged dbops:managed=true before DB Ops "
                   "can change this instance. Add the tags in AWS, then approve again.")
 
 
@@ -28,24 +28,24 @@ def test_change_scope_member_needs_own_tag():
     scope = ScopeSet([_inst("prod-aurora-1", cluster="prod-aurora", tagged=False),
                       _cluster("prod-aurora", (("prod-aurora-1", True),))])
     with pytest.raises(OutOfScope) as e:
-        change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:demo", "true")
+        change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:managed", "true")
     assert e.value.message == MEMBER_MESSAGE
 
 
 def test_change_scope_member_needs_cluster_tag():
     scope = ScopeSet([_inst("prod-aurora-1", cluster="prod-aurora")])
     with pytest.raises(OutOfScope) as e:
-        change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:demo", "true")
+        change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:managed", "true")
     assert e.value.message == MEMBER_MESSAGE
 
 
 def test_change_scope_member_with_both_tags_ok():
     member = _inst("prod-aurora-1", cluster="prod-aurora")
     scope = ScopeSet([member, _cluster("prod-aurora", (("prod-aurora-1", True),))])
-    assert change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:demo", "true") is member
+    assert change_scope(scope, "prod-aurora-1", "us-east-1", "instance", "dbops:managed", "true") is member
 
 
 def test_change_scope_refuses_unknown():
     with pytest.raises(OutOfScope) as e:
-        change_scope(ScopeSet([]), "nope", "us-east-1", "instance", "dbops:demo", "true")
+        change_scope(ScopeSet([]), "nope", "us-east-1", "instance", "dbops:managed", "true")
     assert e.value.message == "nope is not in scope"

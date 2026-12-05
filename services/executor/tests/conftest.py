@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 TOKEN = "test-token"
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 APPROVE_NOW = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)  # a Friday, outside sun:03:00-sun:03:30
 USERS = [("lakhan", "PRIVILEGED"), ("ankit", "PRIVILEGED"), ("geeta", "SAFE-WRITE"), ("amit", "READ")]
 

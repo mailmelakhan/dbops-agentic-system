@@ -53,7 +53,7 @@ def window_state(window: str, now: datetime) -> tuple[bool, str]:
 
 class Proposer:
     def __init__(self, scope, rds_client_factory: Callable[[str], Any], engine, prices: dict, *,
-                 regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:demo",
+                 regions: tuple[str, ...] = ("us-east-1",), scope_tag_key: str = "dbops:managed",
                  scope_tag_value: str = "true", clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self._scope = scope
         self._factory = rds_client_factory

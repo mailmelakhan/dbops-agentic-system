@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent_api" / "test
 from cr_helpers import add_cr, db, resize_fields
 
 T0 = datetime(2026, 11, 20, 10, 5, 30, tzinfo=UTC)  # a Friday
-KEY, VAL = "dbops:demo", "true"
+KEY, VAL = "dbops:managed", "true"
 FROM, TO = "db.t4g.micro", "db.t4g.small"
 INSIDE_T0 = "fri:10:00-fri:12:00"
 ADMIN = Caller("ankit", Role.PRIVILEGED)
