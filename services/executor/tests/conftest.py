@@ -99,7 +99,6 @@ END_STATES = ("succeeded", "failed", "cancelled", "failed_cleanup_pending")
 def served_cr(settings, engine, users_file):
     """GET /change-requests/{id} from agent-api over the executor's database, checked against agent-api.yaml's
     ChangeRequest: what the executor writes is what agent-api serves (final review F-4)."""
-    import httpx
     from agent_api.app import create_app as agent_app
     from agent_api.settings import load_settings as agent_settings
     from agent_api.store import Store
@@ -108,13 +107,9 @@ def served_cr(settings, engine, users_file):
         def start(self, *a):
             raise AssertionError("no runs here")
 
-    class Unreachable(httpx.BaseTransport):
-        def handle_request(self, request):
-            raise httpx.ConnectError("refused", request=request)
-
     cfg = agent_settings({"DBOPS_USERS_FILE": str(users_file), "DBOPS_SERVICE_TOKEN": TOKEN,
                           "DATABASE_URL": settings.database_url})
-    client = TestClient(agent_app(cfg, Store(settings.database_url), NoRunner(), mock_transport=Unreachable()),
+    client = TestClient(agent_app(cfg, Store(settings.database_url), NoRunner()),
                         headers={"X-DBOps-User": "amit", "X-DBOps-Service-Token": TOKEN})
     doc = yaml.safe_load((CONTRACTS / "agent-api.yaml").read_text())
     schema = doc["paths"]["/change-requests/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]

@@ -10,8 +10,11 @@ class HealthApi(ServiceClient):
     def summary(self) -> dict:
         return self._get("/fleet/summary")
 
-    def alarms(self, identifier: str) -> list[dict]:
-        return self._get(f"/fleet/{identifier}/alarms")
+    def alarms(self, identifier: str, region: str | None = None, kind: str | None = None) -> list[dict]:
+        return self._get(f"/fleet/{identifier}/alarms", {"region": region, "kind": kind})
+
+    def recommendations(self, identifier: str, region: str | None = None, kind: str | None = None) -> list[dict]:
+        return self._get(f"/fleet/{identifier}/recommendations", {"region": region, "kind": kind})
 
     def refresh(self) -> None:
         self._post("/refresh")

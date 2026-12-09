@@ -5,35 +5,93 @@ from mock_backend.state import MockState
 
 REGION = "us-east-1"
 
-# identifier, kind, engine, class, env, score, free_gb, trend_gb_per_day, days_to_full, open_alarms
+# identifier, kind, engine, class, env, score, free_gb, trend_gb_per_day, days_to_full, used_pct, open_alarms
 _FLEET = [
-    ("prod-orders-db", "cluster", "aurora-postgresql", "db.r6g.large", "prod", 42, 45.0, 5.0, 9, 2),
-    ("prod-payments-db", "cluster", "aurora-postgresql", "db.r6g.xlarge", "prod", 91, 600.0, 5.0, 120, 0),
-    ("prod-analytics-db", "instance", "postgres", "db.m6g.2xlarge", "prod", 68, 270.0, 10.0, 27, 1),
-    ("prod-users-db", "cluster", "aurora-mysql", "db.r6g.large", "prod", 88, 420.0, 2.0, 210, 0),
-    ("prod-inventory-db", "cluster", "aurora-mysql", "db.r6g.large", "prod", 84, 285.0, 3.0, 95, 0),
-    ("prod-search-db", "instance", "postgres", "db.m6g.large", "prod", 81, 192.0, 3.0, 64, 0),
-    ("staging-legacy-db", "instance", "postgres", "db.t3.large", "staging", 74, 44.0, 2.0, 22, 0),
-    ("legacy-reports-db", "instance", "mysql", "db.m5.large", "staging", 38, 120.0, 0.0, None, 1),
-    ("staging-orders-db", "cluster", "aurora-postgresql", "db.r6g.large", "staging", 86, 300.0, 1.0, 300, 0),
-    ("staging-payments-db", "cluster", "aurora-postgresql", "db.r6g.large", "staging", 90, 360.0, 2.0, 180, 0),
-    ("staging-users-db", "cluster", "aurora-mysql", "db.t4g.medium", "staging", 79, 90.0, 2.0, 45, 0),
-    ("dev-orders-db", "cluster", "aurora-postgresql", "db.t4g.medium", "dev", 95, 400.0, 1.0, 400, 0),
-    ("dev-sandbox-db", "instance", "postgres", "db.t3.medium", "dev", 70, 33.0, 1.0, 33, 0),
-    ("dev-mysql-db", "instance", "mysql", "db.t3.medium", "dev", 82, 150.0, 1.0, 150, 0),
+    ("prod-orders-db", "cluster", "aurora-postgresql", "db.r6g.large", "prod", 42, 45.0, 5.0, 9, 91.2, 2),
+    ("prod-payments-db", "cluster", "aurora-postgresql", "db.r6g.xlarge", "prod", 91, 600.0, 5.0, 120, 40.0, 0),
+    ("prod-analytics-db", "instance", "postgres", "db.m6g.2xlarge", "prod", 68, 270.0, 10.0, 27, 73.6, 1),
+    ("prod-users-db", "cluster", "aurora-mysql", "db.r6g.large", "prod", 88, 420.0, 2.0, 210, 18.0, 0),
+    ("prod-inventory-db", "cluster", "aurora-mysql", "db.r6g.large", "prod", 84, 285.0, 3.0, 95, 44.4, 0),
+    ("prod-search-db", "instance", "postgres", "db.m6g.large", "prod", 81, 192.0, 3.0, 64, 62.5, 0),
+    ("staging-legacy-db", "instance", "postgres", "db.t3.large", "staging", 74, 44.0, 2.0, 22, 78.0, 0),
+    ("legacy-reports-db", "instance", "mysql", "db.m5.large", "staging", 38, 120.0, 0.0, None, 40.0, 1),
+    ("staging-orders-db", "cluster", "aurora-postgresql", "db.r6g.large", "staging", 86, 300.0, 1.0, 300, 25.0, 0),
+    ("staging-payments-db", "cluster", "aurora-postgresql", "db.r6g.large", "staging", 90, 360.0, 2.0, 180, 28.0, 0),
+    ("staging-users-db", "cluster", "aurora-mysql", "db.t4g.medium", "staging", 79, 90.0, 2.0, 45, 55.0, 0),
+    # Aurora-like: no storage signal (spec 9.1)
+    ("dev-orders-db", "cluster", "aurora-postgresql", "db.t4g.medium", "dev", 95, None, None, None, None, 0),
+    ("dev-sandbox-db", "instance", "postgres", "db.t3.medium", "dev", 70, 33.0, 1.0, 33, 67.0, 0),
+    ("dev-mysql-db", "instance", "mysql", "db.t3.medium", "dev", 82, 150.0, 1.0, 150, 25.0, 0),
 ]
+
+# Seed reasons for the rows that aren't OK (the service derives them from its checks)
+_REASONS = {
+    "prod-orders-db": "CPU p95 over 1 h: 91% (CloudWatch)",
+    "legacy-reports-db": "Automated backups are off (retention 0 days)",
+    "prod-analytics-db": "Connections at 78% of max_connections (CloudWatch)",
+    "staging-legacy-db": "Storage full in 22 days",
+    "staging-users-db": "CPU p95 over 1 h: 74% (CloudWatch)",
+    "dev-sandbox-db": "Read latency 24 ms (CloudWatch)",
+}
+_BASELINE_HOURS = {"dev-sandbox-db": 12}  # baseline still building
+
+
+def panel_status(score: int, days_to_full: int | None, open_alarms: int) -> str:
+    """The panel's rule, as health-analytics computes it (scoring.panel_status)."""
+    if score < 50 or (days_to_full is not None and days_to_full <= 14):
+        return "CRITICAL"
+    if score < 80 or (days_to_full is not None and days_to_full <= 30) or open_alarms > 0:
+        return "WARNING"
+    return "OK"
+
+
+def _days_to_90_pct(free: float | None, trend: float | None, used: float | None) -> int | None:
+    if free is None or used is None or not trend or trend <= 0:
+        return None
+    if used >= 90:
+        return 0
+    allocated = free / (1 - used / 100)
+    return int((free - 0.1 * allocated) / trend)
 
 
 def _fleet() -> list[dict]:
-    return [
-        {
+    dbs = []
+    for ident, kind, engine, cls, env, score, free, trend, days, used, alarms in _FLEET:
+        status = panel_status(score, days, alarms)
+        dbs.append({
             "identifier": ident, "kind": kind, "engine": engine, "instance_class": cls, "env": env,
             "region": REGION, "health_score": score,
-            "storage": {"free_gb": free, "trend_gb_per_day": trend, "days_to_full": days},
-            "open_alarms": alarms,
-        }
-        for ident, kind, engine, cls, env, score, free, trend, days, alarms in _FLEET
-    ]
+            "storage": {"free_gb": free, "trend_gb_per_day": trend, "days_to_full": days,
+                        "days_to_90_pct": _days_to_90_pct(free, trend, used), "used_pct": used},
+            "open_alarms": alarms, "status": status,
+            "reason": None if status == "OK" else _REASONS.get(ident, f"Score {score}"),
+            "data_incomplete": False, "baseline_hours": _BASELINE_HOURS.get(ident),
+        })
+    return dbs
+
+
+def _recommendations() -> dict[str, list[dict]]:
+    def rec(title, severity, evidence, action):
+        return {"title": title, "severity": severity, "evidence": evidence, "suggested_action": action}
+
+    return {
+        "prod-orders-db": [
+            rec("Increase storage or enable storage autoscaling", "critical",
+                ["Days to full: 9 (CloudWatch FreeStorageSpace, 14-day fit)", "Storage used: 91.2% (CloudWatch)"],
+                "Raise allocated storage or turn on storage autoscaling with a maximum above the forecast."),
+            rec("Investigate high CPU", "critical",
+                ["CPU p95 over 24 h: 91% (CloudWatch)", "Top statement: SELECT … FROM orders (38% of load, PI)"],
+                "Look at the top statements by load in Performance Insights and tune or index them."),
+        ],
+        "legacy-reports-db": [
+            rec("Enable automated backups", "critical", ["Backup retention: 0 days (RDS)"],
+                "Set a backup retention period of at least 7 days."),
+            rec("Add a connection pooler (RDS Proxy or PgBouncer)", "warning",
+                ["Connections at 412 of 500 max_connections (CloudWatch)",
+                 "Idle sessions are not checked in part 4"],
+                "Put RDS Proxy or PgBouncer in front of the database."),
+        ],
+    }
 
 
 def _alarms(now: datetime) -> dict[str, list[dict]]:
@@ -52,11 +110,15 @@ def _alarms(now: datetime) -> dict[str, list[dict]]:
         "legacy-reports-db": [
             alarm("legacy-reports-db-connections", "DatabaseConnections", 52, 400.0, "Connections above 400"),
         ],
+        "prod-payments-db": [
+            alarm("dbops-us-east-1-instance-prod-payments-db-1-cpu-anomaly", "CPUUtilization", 6, None,
+                  "outside the 3σ anomaly band", state="OK"),
+        ],
     }
 
 
 def seed_state(now: datetime) -> MockState:
-    state = MockState(fleet=_fleet(), alarms=_alarms(now), as_of=now)
+    state = MockState(fleet=_fleet(), alarms=_alarms(now), as_of=now, recommendations=_recommendations())
     _seed_change_requests(state, now)
     _seed_audit(state, now)
     _seed_reports(state, now)

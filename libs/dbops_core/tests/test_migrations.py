@@ -141,3 +141,38 @@ def test_schema_module_matches_migrations(url):
         assert {c["name"] for c in insp.get_columns(table.name)} == {c.name for c in table.columns}, table.name
         assert {i["name"] for i in insp.get_indexes(table.name)} == {i.name for i in table.indexes}, table.name
     engine.dispose()
+
+
+PART4 = {"health_current", "health_polls", "alerts", "refresh_requests"}
+
+
+def test_migration_0003_tables(url):
+    upgrade(url)
+    engine = make_engine(url)
+    insp = sa.inspect(engine)
+    assert _tables(url) >= PART4
+    cols = {t: {c["name"] for c in insp.get_columns(t)} for t in PART4}
+    assert cols["health_current"] == {"region", "kind", "identifier", "parent_cluster", "fleet_row", "payload",
+                                      "checks", "recommendations", "alarms", "inputs", "polled_at",
+                                      "missing_since_poll", "updated_at"}
+    assert cols["health_polls"] == {"id", "started_at", "ended_at", "ok", "error", "db_count"}
+    assert cols["alerts"] == {"id", "sqs_message_id", "region", "alarm_name", "database", "metric", "level", "state",
+                              "previous_state", "at", "reason", "published", "published_at", "created_at"}
+    assert cols["refresh_requests"] == {"id", "last_at"}
+    assert set(insp.get_pk_constraint("health_current")["constrained_columns"]) == {"region", "kind", "identifier"}
+    uniques = [set(u["column_names"]) for u in insp.get_unique_constraints("alerts")]
+    uniques += [set(i["column_names"]) for i in insp.get_indexes("alerts") if i.get("unique")]
+    assert {"sqs_message_id"} in uniques
+    engine.dispose()
+
+
+    from alembic import command
+    from dbops_core.migrate import _config
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        cfg = _config()
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0002")
+    engine.dispose()
+    assert not (_tables(url) & PART4)
+    assert _tables(url) >= PART3

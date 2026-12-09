@@ -1,0 +1,121 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  DB Ops health-analytics alerts (spec 2026-12-05 section 5). CloudWatch state changes of dbops-* alarms go through
+  an EventBridge rule to an SQS queue that health-analytics long-polls; undeliverable events and messages that keep
+  failing land in a dead-letter queue. Deploy once per managed region (alarm events only reach EventBridge in the
+  alarm's own region); set CreateTopic=true in exactly one home region, whose TopicArn output is
+  HEALTH_ALERTS_TOPIC_ARN. Long-form intrinsics only.
+
+Parameters:
+  CreateTopic:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: "true in the one home region only: creates the SNS topic health-analytics publishes alerts to"
+  TopicName:
+    Type: String
+    Default: dbops-health-alerts
+    Description: >-
+      Name of the SNS topic (CreateTopic=true). The policy in services/health_analytics/iam-policy.json expects
+      dbops-health-alerts; change both together.
+
+Conditions:
+  CreateTopicCondition:
+    Fn::Equals: [{"Ref": "CreateTopic"}, "true"]
+
+Resources:
+  AlertsDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: dbops-health-alerts-dlq
+      MessageRetentionPeriod: 1209600  # 14 days
+      SqsManagedSseEnabled: true
+
+  AlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: dbops-health-alerts
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt: [AlertsDeadLetterQueue, Arn]
+        maxReceiveCount: 5
+
+  AlarmStateChangeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: dbops-health-alarm-state-change
+      Description: State changes (ALARM, OK) of the dbops-* alarms health-analytics manages
+      State: ENABLED
+      EventPattern:
+        source: ["aws.cloudwatch"]
+        detail-type: ["CloudWatch Alarm State Change"]
+        detail:
+          alarmName: [{"prefix": "dbops-"}]
+          state:
+            value: ["ALARM", "OK"]
+      Targets:
+        - Id: dbops-health-alerts
+          Arn:
+            Fn::GetAtt: [AlertsQueue, Arn]
+          DeadLetterConfig:
+            Arn:
+              Fn::GetAtt: [AlertsDeadLetterQueue, Arn]
+
+  AlertsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - {"Ref": "AlertsQueue"}
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AlarmStateChangesFromTheRule
+            Effect: Allow
+            Principal: {"Service": "events.amazonaws.com"}
+            Action: sqs:SendMessage
+            Resource:
+              Fn::GetAtt: [AlertsQueue, Arn]
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  Fn::GetAtt: [AlarmStateChangeRule, Arn]
+
+  # EventBridge writes events it could not deliver to the queue here (the target's DeadLetterConfig).
+  AlertsDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - {"Ref": "AlertsDeadLetterQueue"}
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: UndeliveredEventsFromTheRule
+            Effect: Allow
+            Principal: {"Service": "events.amazonaws.com"}
+            Action: sqs:SendMessage
+            Resource:
+              Fn::GetAtt: [AlertsDeadLetterQueue, Arn]
+            Condition:
+              ArnEquals:
+                aws:SourceArn:
+                  Fn::GetAtt: [AlarmStateChangeRule, Arn]
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Condition: CreateTopicCondition
+    Properties:
+      TopicName: {"Ref": "TopicName"}
+      DisplayName: DB Ops health
+
+Outputs:
+  QueueUrl:
+    Description: This region's entry in HEALTH_ALERTS_QUEUE_URLS (<region>=<url>)
+    Value: {"Ref": "AlertsQueue"}
+  DeadLetterQueueUrl:
+    Description: Messages and events that kept failing; inspect and redrive by hand
+    Value: {"Ref": "AlertsDeadLetterQueue"}
+  TopicArn:
+    Condition: CreateTopicCondition
+    Description: HEALTH_ALERTS_TOPIC_ARN (home region only)
+    Value: {"Ref": "AlertsTopic"}

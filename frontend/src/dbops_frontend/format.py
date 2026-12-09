@@ -46,6 +46,15 @@ def days_label(days: int | None) -> str:
     return f"{icon} {days} d" if icon else f"{days} d"
 
 
+def storage_line(storage: dict) -> str:
+    free, trend, used = storage.get("free_gb"), storage.get("trend_gb_per_day"), storage.get("used_pct")
+    if free is None and trend is None and used is None:
+        return "no storage signal"
+    parts = [f"{used:g}% used" if used is not None else None, f"{free:g} GB free" if free is not None else None,
+             f"{trend:+g} GB/day" if trend is not None else None]
+    return " · ".join(p for p in parts if p)
+
+
 STATUS_STYLE = {"CRITICAL": ("#dc2626", WHITE), "WARNING": ("#f59e0b", DARK_TEXT), "OK": ("#16a34a", WHITE)}
 _UNKNOWN_STYLE = ("#6b7280", WHITE)
 
@@ -61,6 +70,11 @@ def risk_badge_html(tier: str) -> str:
 
 def status_badge_html(status: str) -> str:
     return _badge_html(status, *STATUS_STYLE.get(status, _UNKNOWN_STYLE))
+
+
+def severity_badge_html(severity: str) -> str:
+    text = str(severity).upper()
+    return _badge_html(text, *STATUS_STYLE.get(text, _UNKNOWN_STYLE))
 
 
 def _value(v) -> str:

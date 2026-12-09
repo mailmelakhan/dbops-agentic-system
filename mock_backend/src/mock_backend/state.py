@@ -12,6 +12,7 @@ class MockState:
     alarms: dict[str, list[dict]]
     as_of: datetime
     last_refresh: datetime | None = None
+    recommendations: dict[str, list[dict]] = field(default_factory=dict)
     change_requests: dict[str, dict] = field(default_factory=dict)
     next_cr_number: int = 145
     conversations: dict[str, dict] = field(default_factory=dict)

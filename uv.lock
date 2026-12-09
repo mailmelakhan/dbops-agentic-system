@@ -14,6 +14,7 @@ members = [
     "dbops-core",
     "dbops-frontend",
     "executor",
+    "health-analytics",
     "mock-backend",
 ]
 
@@ -423,6 +424,7 @@ dev = [
     { name = "dbops-core" },
     { name = "dbops-frontend" },
     { name = "executor" },
+    { name = "health-analytics" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "mock-backend" },
@@ -441,6 +443,7 @@ dev = [
     { name = "dbops-core", editable = "libs/dbops_core" },
     { name = "dbops-frontend", editable = "frontend" },
     { name = "executor", editable = "services/executor" },
+    { name = "health-analytics", editable = "services/health_analytics" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "mock-backend", editable = "mock_backend" },
@@ -641,6 +644,35 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e7/85/7c366e69d84c17bb778fe41419e1fbcce3033d5b7ce29bbffff0a98b859f/h2-4.4.1.tar.gz", hash = "sha256:4e866ffb1a869ae14dd9b5e6beb5c24a13da0495ad72b65925ded182521c1516", size = 2157281, upload-time = "2026-08-03T11:45:09.509Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7e/22/e85faf23bd72a92d1921e37d674ca56eb298a3c8be31fdecef0ff2b3aaac/h2-4.4.1-py3-none-any.whl", hash = "sha256:0e25f1462b23c9cb82d9eb02e28bc706dac2a68cb457c6a0d74d63c8a2a5d0e6", size = 62636, upload-time = "2026-08-03T11:44:59.164Z" },
+]
+
+[[package]]
+name = "health-analytics"
+version = "0.1.0"
+source = { editable = "services/health_analytics" }
+dependencies = [
+    { name = "boto3" },
+    { name = "botocore", extra = ["crt"] },
+    { name = "dbops-core" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pyyaml" },
+    { name = "sqlalchemy" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "boto3" },
+    { name = "botocore", extras = ["crt"] },
+    { name = "dbops-core", editable = "libs/dbops_core" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "sqlalchemy", specifier = ">=2" },
+    { name = "uvicorn", specifier = ">=0.32" },
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-"""Our own Strands tools: list_managed_databases and the role-gated propose tools (design §7.2)."""
+"""Our own Strands tools: list_managed_databases, get_database_health and the role-gated propose tools (design §7.2)."""
 
 import json
 import logging
@@ -10,6 +10,7 @@ from dbops_core.identity import Caller, Role
 from dbops_core.scope import ScopeResolver, ScopeUnavailable
 from strands import tool
 
+from agent_api.health_client import HealthClient, HealthUnavailable
 from agent_api.proposals import ProposalError, Proposer
 
 log = logging.getLogger(__name__)
@@ -21,7 +22,7 @@ def _error(message: str) -> dict:
 
 
 def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, proposer: Proposer,
-                emit: Callable[[dict], None]) -> list:
+                emit: Callable[[dict], None], health: HealthClient) -> list:
     def propose(change: Callable[[], dict]) -> dict:
         try:
             cr = change()
@@ -46,6 +47,28 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
                  "cluster": db.cluster,
                  "members": [{"identifier": m, "role": "writer" if w else "reader"} for m, w in db.members]}
                 for db in dbs]
+
+    @tool
+    def get_database_health(identifier: str) -> Any:
+        """Health of one managed database from health-analytics: score, alarms, storage forecast, backups and
+        ranked recommendations. Use it for "why is X red" or "what should I do about X". An Aurora instance
+        answers with its cluster's health when the cluster is managed.
+
+        Args:
+            identifier: The database (instance or cluster) identifier.
+        """
+        try:
+            managed = scope.current()
+        except ScopeUnavailable as exc:
+            return _error(str(exc))
+        db = managed.get(identifier)
+        if db is None:
+            return _error(f"{identifier} is not in scope")
+        cluster_managed = db.cluster is not None and managed.contains(db.cluster, db.region, "cluster")
+        try:
+            return health.database_health(caller.username, db, cluster_managed=cluster_managed)
+        except HealthUnavailable as exc:
+            return _error(str(exc))
 
     @tool
     def propose_modify_tags(identifier: str, add: dict[str, str] | None = None,
@@ -91,4 +114,4 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
     safe_write = [propose_modify_tags, propose_create_snapshot]
     by_role = {Role.READ: [], Role.SAFE_WRITE: safe_write,
                Role.PRIVILEGED: [*safe_write, propose_restore_test, propose_modify_instance_class]}
-    return [list_managed_databases, *by_role[caller.role]]
+    return [list_managed_databases, get_database_health, *by_role[caller.role]]

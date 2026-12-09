@@ -161,3 +161,10 @@ def test_check_llm_credentials(monkeypatch, model, env, error):
 def test_check_llm_credentials_api_key_override():
     from agent_api.llm_check import check_llm_credentials
     check_llm_credentials("anthropic/claude-sonnet-5-5", "k", {})
+
+
+def test_health_url_setting():
+    from agent_api.settings import load_settings
+    assert load_settings({}).health_url == "http://health-analytics:8000"
+    assert load_settings({"HEALTH_URL": "http://h:1"}).health_url == "http://h:1"
+    assert not hasattr(load_settings({}), "mock_backend_url")

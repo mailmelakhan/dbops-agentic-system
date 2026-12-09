@@ -59,3 +59,24 @@ def test_status_badge_html():
 def test_reason_negative_days():
     assert status_reason(db("a", 90, -3)) == "Storage full"
     assert db_status(db("a", 90, -3)) is Status.CRITICAL
+
+
+def test_api_reason_preferred():
+    d = db("a", 42, 9, 2) | {"reason": "Connections near limit", "status": "WARNING"}
+    assert status_reason(d) == "Connections near limit"
+    assert db_status(d) is Status.WARNING
+
+
+def test_client_reason_fallback():
+    d = db("a", 42, 9, 2) | {"reason": None}
+    assert status_reason(d) == "Storage full in 9 days · Score 42 · 2 alarms"
+    assert db_status(d) is Status.CRITICAL
+
+
+def test_null_storage_is_no_signal():
+    d = db("a", 95, None) | {"storage": {"free_gb": None, "trend_gb_per_day": None, "days_to_full": None,
+                                          "days_to_90_pct": None, "used_pct": None}}
+    assert db_status(d) is Status.OK and status_reason(d) == "Score 95"
+    from dbops_frontend.format import storage_line
+    assert storage_line(d["storage"]) == "no storage signal"
+    assert "no storage signal" not in storage_line({"free_gb": 12.5, "trend_gb_per_day": 0.4, "used_pct": 80.0})

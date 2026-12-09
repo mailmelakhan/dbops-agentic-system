@@ -1,0 +1,32 @@
+[project]
+name = "health-analytics"
+version = "0.1.0"
+description = "DB Ops health analytics: polls CloudWatch and RDS, scores health, reconciles alarms and relays alerts"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "dbops-core",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "sqlalchemy>=2",
+    "psycopg[binary]>=3.2",
+    "boto3",
+    "botocore[crt]",
+    "httpx>=0.28",
+    "PyYAML>=6",
+]
+
+[project.scripts]
+dbops-health-reconcile = "health_analytics.alarms:main"
+
+[tool.uv.sources]
+dbops-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/health_analytics"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/health_analytics/class_memory.yaml" = "health_analytics/class_memory.yaml"

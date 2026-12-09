@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 from botocore.exceptions import ClientError
 from dbops_core_testing.fakes_rds import FakeRds
@@ -194,3 +196,61 @@ def test_deleting_a_creating_resource_is_refused():
     rds.advance()
     rds.delete_db_instance(DBInstanceIdentifier="pg-1", SkipFinalSnapshot=True)
     rds.delete_db_cluster(DBClusterIdentifier="c-1", SkipFinalSnapshot=True)
+
+
+def test_parameters_and_pending_actions():
+    rds = FakeRds()
+    inst = rds.add_instance("pg-1", allocated_gib=50, max_allocated_gib=200, backup_retention=3, pi_enabled=True,
+                            parameter_group="custom-pg16")
+    assert inst["AllocatedStorage"] == 50 and inst["MaxAllocatedStorage"] == 200
+    assert inst["BackupRetentionPeriod"] == 3 and inst["PerformanceInsightsEnabled"] is True
+    assert inst["DbiResourceId"] == "db-PG-1"
+    assert inst["DBParameterGroups"][0]["DBParameterGroupName"] == "custom-pg16"
+    assert "LatestRestorableTime" in inst
+    default = rds.add_instance("pg-2")  # existing callers: defaults
+    assert default["AllocatedStorage"] == 100 and default["PerformanceInsightsEnabled"] is False
+    assert default["DBParameterGroups"][0]["DBParameterGroupName"] == "default.postgres16"
+    cl = rds.add_cluster("aur-1")
+    assert cl["BackupRetentionPeriod"] == 7 and "LatestRestorableTime" in cl
+
+    rds.page_size = 2
+    for n in range(5):
+        rds.set_parameter("custom-pg16", f"p{n}", str(n))
+    rds.set_parameter("custom-pg16", "max_connections", "LEAST({DBInstanceClassMemory/9531392},5000)")
+    pages = list(rds.get_paginator("describe_db_parameters").paginate(DBParameterGroupName="custom-pg16"))
+    assert len(pages) == 3
+    params = {p["ParameterName"]: p["ParameterValue"] for page in pages for p in page["Parameters"]}
+    assert params["max_connections"] == "LEAST({DBInstanceClassMemory/9531392},5000)" and params["p4"] == "4"
+    with pytest.raises(ClientError) as e:
+        rds.describe_db_parameters(DBParameterGroupName="nope")
+    assert e.value.response["Error"]["Code"] == "DBParameterGroupNotFound"
+
+    arn = inst["DBInstanceArn"]
+    rds.add_pending_action(arn, "system-update", datetime(2026, 12, 20, tzinfo=UTC))
+    out = rds.describe_pending_maintenance_actions()["PendingMaintenanceActions"]
+    assert out[0]["ResourceIdentifier"] == arn
+    detail = out[0]["PendingMaintenanceActionDetails"][0]
+    assert detail["Action"] == "system-update" and detail["ForcedApplyDate"] == datetime(2026, 12, 20, tzinfo=UTC)
+    assert rds.describe_pending_maintenance_actions(Filters=[{"Name": "db-instance-id", "Values": ["pg-2"]}]) == {
+        "PendingMaintenanceActions": []}
+
+
+def test_latest_restorable_time_can_be_absent():
+    rds = FakeRds()
+    assert "LatestRestorableTime" in rds.add_instance("a")
+    assert "LatestRestorableTime" in rds.add_cluster("c")
+    assert "LatestRestorableTime" not in rds.add_instance("b", latest_restorable=None)
+    assert "LatestRestorableTime" not in rds.add_cluster("d", latest_restorable=None)
+    assert "LatestRestorableTime" not in rds.add_instance("e", backup_retention=0)
+    assert "LatestRestorableTime" not in rds.add_cluster("f", backup_retention=0)
+    when = datetime(2026, 12, 1, tzinfo=UTC)
+    assert rds.add_instance("g", latest_restorable=when)["LatestRestorableTime"] == when
+
+
+def test_describe_db_parameters_parameter_name_filter():
+    rds = FakeRds()
+    rds.set_parameter("g", "max_connections", "200")
+    rds.set_parameter("g", "work_mem", "4")
+    out = rds.describe_db_parameters(DBParameterGroupName="g",
+                                     Filters=[{"Name": "parameter-name", "Values": ["max_connections"]}])
+    assert [p["ParameterName"] for p in out["Parameters"]] == ["max_connections"]

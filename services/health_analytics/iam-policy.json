@@ -1,0 +1,52 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadRdsInventoryParametersAndMaintenance",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBParameters",
+        "rds:DescribePendingMaintenanceActions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadCloudWatchMetricsAndAlarms",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:GetMetricData", "cloudwatch:DescribeAlarms"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadPerformanceInsights",
+      "Effect": "Allow",
+      "Action": ["pi:GetResourceMetrics", "pi:DescribeDimensionKeys"],
+      "Resource": "arn:aws:pi:*:*:metrics/rds/*"
+    },
+    {
+      "Sid": "ReadDbopsAlarmTags",
+      "Effect": "Allow",
+      "Action": "cloudwatch:ListTagsForResource",
+      "Resource": "arn:aws:cloudwatch:*:*:alarm:dbops-*"
+    },
+    {
+      "Sid": "ManageDbopsAlarms",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:TagResource"],
+      "Resource": "arn:aws:cloudwatch:*:*:alarm:dbops-*"
+    },
+    {
+      "Sid": "ConsumeAlertQueues",
+      "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage"],
+      "Resource": "arn:aws:sqs:*:*:dbops-health-alerts"
+    },
+    {
+      "Sid": "PublishAlerts",
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "arn:aws:sns:HOME_REGION:ACCOUNT_ID:dbops-health-alerts"
+    }
+  ]
+}

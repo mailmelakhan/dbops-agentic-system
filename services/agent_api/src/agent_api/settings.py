@@ -24,7 +24,7 @@ class Settings:
     aws_mcp_endpoint: str
     aws_mcp_mode: str
     mcp_tool_allowlist: tuple[str, ...]
-    mock_backend_url: str
+    health_url: str
     users_file: Path
     service_token: str
     run_max_tool_calls: int
@@ -46,7 +46,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         aws_mcp_endpoint=env.get("AWS_MCP_ENDPOINT", "https://aws-mcp.us-east-1.api.aws/mcp"),
         aws_mcp_mode=env.get("AWS_MCP_MODE", "self-hosted").strip().lower(),
         mcp_tool_allowlist=_csv(env.get("MCP_TOOL_ALLOWLIST", DEFAULT_MCP_TOOL_ALLOWLIST)),
-        mock_backend_url=env.get("MOCK_BACKEND_URL", "http://mock-backend:8000"),
+        health_url=env.get("HEALTH_URL", "http://health-analytics:8000"),
         users_file=Path(env.get("DBOPS_USERS_FILE", "/config/users.yaml")),
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
         run_max_tool_calls=int(env.get("RUN_MAX_TOOL_CALLS", "15")),

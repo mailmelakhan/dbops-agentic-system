@@ -86,6 +86,7 @@ def test_health_calls(api):
     h = api(HealthApi, "amit")
     assert h.summary()["total"] == 14
     assert len(h.alarms("prod-orders-db")) == 2
+    assert h.recommendations("prod-orders-db")[0]["severity"] in ("info", "warning", "critical")
     h.refresh()
     assert h.start_fleet_report().startswith("rep-")
 

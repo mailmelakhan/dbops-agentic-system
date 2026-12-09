@@ -121,3 +121,11 @@ def test_generate_health_report_health_down(view_app):
     at.button(key="reports_generate_health").click().run()
     assert at.error[0].value == "health-analytics unavailable, showing nothing rather than stale data"
     assert any("restore_test" in m.value for m in at.markdown)   # seeded reports still listed
+
+
+def test_show_alerts_sets_filter(audit_view):
+    at = audit_view()
+    at.run()
+    at.button(key="audit_show_alerts").click().run()
+    assert not at.exception
+    assert at.selectbox(key="audit_user").value == "health-analytics"

@@ -61,7 +61,7 @@ class AuditRows:
 class World:
     """One runner over the Task 2 store, a fake scope, a fake mock and a scripted model."""
 
-    def __init__(self, settings, store, turns, *, scope=None, responses=DESCRIBE, on_turn=None):
+    def __init__(self, settings, store, turns, *, scope=None, responses=DESCRIBE, on_turn=None, health_transport=None):
         self.store = store
         self.scope = scope or FakeScope()
         self.mock = AuditRows(store.engine)
@@ -74,7 +74,7 @@ class World:
             yield [self.aws]
 
         self.runner = Runner(settings, store, self.scope, proposer, AuditSink(store.engine), provider,
-                             model_factory=lambda: self.model)
+                             model_factory=lambda: self.model, health_transport=health_transport)
         self.conversation_id = store.create_conversation("lakhan")["id"]
 
     def run(self, message="How is prod-a?", user="lakhan", conversation_id=None):
@@ -180,7 +180,7 @@ def test_read_user_has_no_propose_tools(world, store, user, extra):
     w = world([[{"text": "Hi."}]])
     conv = store.create_conversation(user)["id"]
     w.run("hello", user=user, conversation_id=conv)
-    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases"} | extra
+    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases", "get_database_health"} | extra
 
 
 def test_list_managed_databases(world):
@@ -317,6 +317,33 @@ def test_system_prompt_follows_role(world, store):
     assert "list_managed_databases" in privileged and "prod-a" in privileged
     assert "propose_" in privileged and "Approvals page" in privileged
     assert "can't propose" in read
+    for prompt in (privileged, read):
+        assert "use get_database_health" in prompt and "unless the user asks" in prompt
+
+
+def test_get_database_health_uses_production_health_wiring(world, settings, store):
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/fleet":
+            row = {"region": "us-east-1", "kind": "instance", "identifier": "prod-a", "health_score": 40}
+            return httpx.Response(200, json={"as_of": "2026-12-08T00:00:00.000Z", "databases": [row]})
+        return httpx.Response(200, json=[])
+
+    custom = load_settings({"DBOPS_USERS_FILE": str(settings.users_file), "DATABASE_URL": settings.database_url,
+                            "HEALTH_URL": "http://health.internal:9000", "DBOPS_SERVICE_TOKEN": "prod-token"})
+    w = World(custom, store, [[{"tool": "get_database_health", "input": {"identifier": "prod-a"}}],
+                              [{"text": "Done."}]], health_transport=httpx.MockTransport(handler))
+    run_id = w.run()
+    finished = next(e for e in w.events(run_id) if e["type"] == "tool_call_finished")
+    assert finished["status"] == "ok" and finished["result"]["database"]["health_score"] == 40
+    assert [r.url.path for r in seen] == ["/fleet", "/fleet/prod-a/recommendations"]
+    for r in seen:
+        assert r.url.host == "health.internal" and r.url.port == 9000
+        assert r.headers["x-dbops-service-token"] == "prod-token" and r.headers["x-dbops-user"] == "lakhan"
 
 
 def test_start_never_raises(world, store):

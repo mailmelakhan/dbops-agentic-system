@@ -1,0 +1,105 @@
+import json
+
+import httpx
+from agent_api.health_client import HealthClient
+from agent_api.tools import build_tools
+from dbops_core.identity import Caller, Role
+from dbops_core.scope import ScopedDb, ScopeSet
+
+PROD = ScopedDb("us-east-1", "prod-a", "instance", "postgres", "db.t3.micro", "available", None, (), "arn:a", True)
+AURORA = ScopedDb("us-east-1", "aur", "cluster", "aurora-postgresql", None, "available", None,
+                  (("aur-1", True),), "arn:c", True)
+MEMBER = ScopedDb("us-east-1", "aur-1", "instance", "aurora-postgresql", "db.r6g.large", "available", "aur",
+                  (), "arn:i", False)
+ROW = {"region": "us-east-1", "kind": "instance", "identifier": "prod-a", "health_score": 40}
+CLUSTER_ROW = {"region": "us-east-1", "kind": "cluster", "identifier": "aur", "health_score": 90}
+RECS = [{"id": "r1", "title": "Add storage"}]
+
+
+# a member tagged on its own, whose cluster isn't in the managed set: health-analytics gives it its own row
+LONE = ScopedDb("us-east-1", "lone-1", "instance", "aurora-postgresql", "db.r6g.large", "available", "untagged",
+                (), "arn:l", False)
+LONE_ROW = {"region": "us-east-1", "kind": "instance", "identifier": "lone-1", "health_score": 70}
+
+
+class Scope:
+    def current(self):
+        return ScopeSet([PROD, AURORA, MEMBER, LONE])
+
+
+class Health(httpx.BaseTransport):
+    def __init__(self, fleet=None, status=200, body=None, boom=False):
+        self.requests: list[httpx.Request] = []
+        self.fleet, self.status, self.body, self.boom = fleet or [ROW, CLUSTER_ROW], status, body, boom
+
+    def handle_request(self, request):
+        self.requests.append(request)
+        if self.boom:
+            raise httpx.ConnectError("refused", request=request)
+        if self.status != 200:
+            return httpx.Response(self.status, json=self.body)
+        if request.url.path == "/fleet":
+            return httpx.Response(200, json={"as_of": "2026-12-08T00:00:00.000Z", "databases": self.fleet})
+        return httpx.Response(200, json=RECS)
+
+
+def tools(transport, role=Role.READ, user="amit"):
+    health = HealthClient("http://health", "tok", transport)
+    return {t.tool_name: t for t in build_tools(Caller(user, role), "c1", Scope(), None, lambda e: None, health)}
+
+
+def text(result):
+    return json.loads(result["content"][0]["text"])["error"]
+
+
+def test_offered_to_every_role():
+    for role in Role:
+        assert "get_database_health" in tools(Health(), role)
+
+
+def test_returns_row_and_recommendations_with_identity_headers():
+    h = Health()
+    out = tools(h, user="geeta")["get_database_health"](identifier="prod-a")
+    assert out == {"database": ROW, "recommendations": RECS}
+    assert [r.url.path for r in h.requests] == ["/fleet", "/fleet/prod-a/recommendations"]
+    assert dict(h.requests[1].url.params) == {"region": "us-east-1", "kind": "instance"}
+    for r in h.requests:
+        assert r.headers["x-dbops-user"] == "geeta" and r.headers["x-dbops-service-token"] == "tok"
+
+
+def test_out_of_scope_refused_without_http():
+    h = Health()
+    out = tools(h)["get_database_health"](identifier="other-db")
+    assert out["status"] == "error" and text(out) == "other-db is not in scope" and h.requests == []
+
+
+def test_member_instance_asks_for_cluster_row():
+    h = Health()
+    out = tools(h)["get_database_health"](identifier="aur-1")
+    assert out["database"] == CLUSTER_ROW
+    assert h.requests[1].url.path == "/fleet/aur/recommendations"
+    assert dict(h.requests[1].url.params) == {"region": "us-east-1", "kind": "cluster"}
+
+
+def test_tagged_member_of_unmanaged_cluster_asks_for_its_own_row():
+    h = Health(fleet=[ROW, CLUSTER_ROW, LONE_ROW])
+    out = tools(h)["get_database_health"](identifier="lone-1")
+    assert out["database"] == LONE_ROW
+    assert h.requests[1].url.path == "/fleet/lone-1/recommendations"
+    assert dict(h.requests[1].url.params) == {"region": "us-east-1", "kind": "instance"}
+
+
+def test_stale_is_reported():
+    body = {"error": {"code": "stale", "message": "Health data is older than 15 minutes (as of X)"}}
+    out = tools(Health(status=503, body=body))["get_database_health"](identifier="prod-a")
+    assert out["status"] == "error" and "older than" in text(out)
+
+
+def test_unreachable():
+    out = tools(Health(boom=True))["get_database_health"](identifier="prod-a")
+    assert "health-analytics unavailable" in text(out)
+
+
+def test_missing_row():
+    out = tools(Health(fleet=[CLUSTER_ROW]))["get_database_health"](identifier="prod-a")
+    assert out["status"] == "error" and "no data for prod-a" in text(out)

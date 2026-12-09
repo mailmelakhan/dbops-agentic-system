@@ -1,0 +1,17 @@
+health:
+  thresholds:
+    cpu_pct:               {warning: 70, critical: 85, anomaly_band: 3}
+    storage_used_pct:      {warning: 80, critical: 90}
+    connections_pct:       {warning: 75, critical: 90}
+    freeable_mem_pct:      {warning: 20, critical: 10, direction: below}
+    latency_ms:            {warning: 20, critical: 50}
+    longest_txn_seconds:   {warning: 300, critical: 900}   # part 5 (needs a database login)
+    blocked_sessions:      {warning: 5, critical: 20}      # part 5
+  baseline: {window_days: 7, min_hours: 24, sigma: 3}
+  storage_forecast: {fit_days: 14, alert_days_to_full: 14}
+alarms:
+  period_seconds: 60
+  datapoints_to_alarm: 3
+  evaluation_periods: 5
+alert_worker:
+  cooldown_minutes: 10

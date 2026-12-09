@@ -21,7 +21,7 @@ EXPECTED = {
                  for a in ("approve", "reject", "withdraw", "cancel", "retry-cleanup")},
     "health-analytics": {
         ("get", "/fleet"), ("get", "/fleet/summary"), ("get", "/fleet/{identifier}/alarms"),
-        ("post", "/refresh"), ("post", "/reports/fleet-health"),
+        ("get", "/fleet/{identifier}/recommendations"), ("post", "/refresh"), ("post", "/reports/fleet-health"),
     },
 }
 
