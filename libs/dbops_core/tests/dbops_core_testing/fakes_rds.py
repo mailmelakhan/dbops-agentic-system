@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from botocore.exceptions import ClientError, ParamValidationError
 
 ACCOUNT = "123456789012"
+_NOW = object()  # default for latest_restorable: "now"; an explicit None omits the key
 
 
 def _pascal(op: str) -> str:
@@ -27,7 +28,12 @@ class _Paginator:
         self._op = op
 
     def paginate(self, **kw):
-        yield getattr(self._rds, self._op)(**kw)
+        while True:
+            page = getattr(self._rds, self._op)(**kw)
+            yield page
+            if not page.get("Marker"):
+                return
+            kw = {**kw, "Marker": page["Marker"]}
 
 
 class FakeRds:
@@ -43,6 +49,9 @@ class FakeRds:
             {"Engine": e, "DBInstanceClass": c, "EngineVersion": "16.4"}
             for e in ("postgres", "mysql", "aurora-postgresql")
             for c in ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro", "db.r6g.large")]
+        self.parameters: dict[str, dict[str, str]] = {}  # parameter group -> {name: value}
+        self.pending_actions: dict[str, list[dict]] = {}  # resource ARN -> pending maintenance actions
+        self.page_size = 100  # describe_db_parameters page size
         self.calls: list[tuple[str, dict]] = []
         self.request_id: str | None = None  # fixed RequestId for write responses (default fake-req-<n>)
         self._fail: dict[str, list[str]] = {}
@@ -75,13 +84,22 @@ class FakeRds:
     def add_instance(self, identifier: str, engine: str = "postgres", instance_class: str = "db.t4g.micro",
                      cluster: str | None = None, tags: dict[str, str] | None = None,
                      status: str = "available", window: str = "sun:03:00-sun:03:30",
-                     subnet_group: str = "default", security_groups: list[str] | None = None) -> dict:
+                     subnet_group: str = "default", security_groups: list[str] | None = None,
+                     allocated_gib: int = 100, max_allocated_gib: int | None = None, backup_retention: int = 7,
+                     latest_restorable: datetime | None = _NOW, pi_enabled: bool = False,
+                     parameter_group: str = "default.postgres16") -> dict:
         identifier = identifier.lower()
         inst = {"DBInstanceIdentifier": identifier, "DBInstanceClass": instance_class, "Engine": engine,
                 "DBInstanceStatus": status, "PreferredMaintenanceWindow": window,
                 "DBInstanceArn": self._arn("db", identifier), "DBSubnetGroup": {"DBSubnetGroupName": subnet_group},
                 "VpcSecurityGroups": self._sgs(security_groups or ["sg-default"]), "PubliclyAccessible": False,
-                "MultiAZ": False, "DeletionProtection": False}
+                "MultiAZ": False, "DeletionProtection": False,
+                "AllocatedStorage": allocated_gib, "BackupRetentionPeriod": backup_retention,
+                "PerformanceInsightsEnabled": pi_enabled, "DbiResourceId": f"db-{identifier.upper()}",
+                "DBParameterGroups": [{"DBParameterGroupName": parameter_group, "ParameterApplyStatus": "in-sync"}]}
+        self._restorable(inst, latest_restorable, backup_retention)
+        if max_allocated_gib is not None:
+            inst["MaxAllocatedStorage"] = max_allocated_gib
         if cluster:
             inst["DBClusterIdentifier"] = cluster.lower()
         self.instances[identifier] = inst
@@ -91,12 +109,14 @@ class FakeRds:
 
     def add_cluster(self, identifier: str, engine: str = "aurora-postgresql", tags: dict[str, str] | None = None,
                     status: str = "available", subnet_group: str = "default",
-                    security_groups: list[str] | None = None, engine_version: str = "16.4") -> dict:
+                    security_groups: list[str] | None = None, engine_version: str = "16.4",
+                    backup_retention: int = 7, latest_restorable: datetime | None = _NOW) -> dict:
         identifier = identifier.lower()
         cl = {"DBClusterIdentifier": identifier, "Engine": engine, "EngineVersion": engine_version, "Status": status,
               "DBClusterMembers": [], "DBClusterArn": self._arn("cluster", identifier),
               "DBSubnetGroup": subnet_group, "VpcSecurityGroups": self._sgs(security_groups or ["sg-default"]),
-              "DeletionProtection": False}
+              "DeletionProtection": False, "BackupRetentionPeriod": backup_retention}
+        self._restorable(cl, latest_restorable, backup_retention)
         self.clusters[identifier] = cl
         self.tags[cl["DBClusterArn"]] = dict(tags or {})
         self._sync_members()
@@ -124,6 +144,21 @@ class FakeRds:
                   date: datetime | None = None) -> None:
         self.events.append({"SourceIdentifier": source, "SourceType": source_type, "Message": message,
                             "EventCategories": categories or [], "Date": date or datetime.now(UTC)})
+
+    def set_parameter(self, group: str, name: str, value: str) -> None:
+        self.parameters.setdefault(group, {})[name] = value
+
+    def add_pending_action(self, arn: str, action: str, forced_apply_date: datetime | None = None) -> None:
+        self.pending_actions.setdefault(arn, []).append({
+            "Action": action, "ForcedApplyDate": forced_apply_date, "CurrentApplyDate": forced_apply_date,
+            "Description": f"{action} (fake)"})
+
+    @staticmethod
+    def _restorable(item: dict, value, retention: int) -> None:
+        """Real RDS omits LatestRestorableTime when backups are disabled."""
+        value = datetime.now(UTC) if value is _NOW else value
+        if value is not None and retention > 0:
+            item["LatestRestorableTime"] = value
 
     # plumbing ---------------------------------------------------------------------------------
     def _arn(self, kind: str, identifier: str) -> str:
@@ -265,6 +300,32 @@ class FakeRds:
                  if o["Engine"] == kw.get("Engine", o["Engine"])
                  and o["DBInstanceClass"] == kw.get("DBInstanceClass", o["DBInstanceClass"])]
         return {"OrderableDBInstanceOptions": [dict(o) for o in items]}
+
+    def describe_db_parameters(self, **kw) -> dict:
+        self._enter("describe_db_parameters", kw)
+        group = kw["DBParameterGroupName"]
+        if group not in self.parameters and not group.startswith("default."):
+            self._fail_with("describe_db_parameters", "DBParameterGroupNotFound", f"DBParameterGroup {group} not found.")
+        items = [{"ParameterName": n, "ParameterValue": v, "Source": "system", "ApplyType": "static",
+                  "IsModifiable": True} for n, v in sorted(self.parameters.get(group, {}).items())]
+        for f in kw.get("Filters") or []:
+            if f["Name"] == "parameter-name":
+                items = [i for i in items if i["ParameterName"] in f["Values"]]
+        start = int(kw.get("Marker") or 0)
+        out: dict = {"Parameters": items[start:start + self.page_size]}
+        if start + self.page_size < len(items):
+            out["Marker"] = str(start + self.page_size)
+        return out
+
+    def describe_pending_maintenance_actions(self, **kw) -> dict:
+        self._enter("describe_pending_maintenance_actions", kw)
+        arns = list(self.pending_actions)
+        for f in kw.get("Filters") or []:
+            wanted = {v.lower() for v in f["Values"]}
+            arns = [a for a in arns if a.lower() in wanted or a.lower().rsplit(":", 1)[-1] in wanted]
+        return {"PendingMaintenanceActions": [
+            {"ResourceIdentifier": a, "PendingMaintenanceActionDetails": [dict(d) for d in self.pending_actions[a]]}
+            for a in arns]}
 
     # tags -------------------------------------------------------------------------------------
     def list_tags_for_resource(self, **kw) -> dict:

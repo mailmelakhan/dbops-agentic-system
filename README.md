@@ -3,21 +3,25 @@
 An agentic assistant for operating AWS RDS and Aurora databases. DBAs ask questions in chat, see fleet health at a
 glance, and make a small set of AWS-level changes through an explicit approval step.
 
-This repository holds **parts 1-3 of 4** (design specs: [part 1](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md),
-[part 2](docs/superpowers/specs/2026-11-19-agent-api-design.md), [part 3](docs/superpowers/specs/2026-12-03-executor-design.md)):
+This repository holds **parts 1-4** (design specs: [part 1](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md),
+[part 2](docs/superpowers/specs/2026-11-19-agent-api-design.md), [part 3](docs/superpowers/specs/2026-12-03-executor-design.md),
+[part 4](docs/superpowers/specs/2026-12-05-health-analytics-design.md)):
 
 | Path | What it is |
 |---|---|
 | `contracts/` | OpenAPI 3.1 contracts for `agent-api`, `executor` and `health-analytics` |
 | `config/users.yaml` | The hardcoded test users (bcrypt hashes) |
-| `mock_backend/` | A FastAPI mock that implements all three contracts in memory |
+| `mock_backend/` | A FastAPI mock that implements all three contracts in memory: the frontend's test double only |
 | `frontend/` | The Streamlit app: Chat, Approvals, Audit & reports, with a fleet health panel on every page |
 | `services/agent_api/` | Part 2: the chat agent (read-only AWS), change-request reads, audit and reports |
-| `services/executor/` | Part 3: approves, rejects and runs change requests against AWS (the only write principal) |
+| `services/executor/` | Part 3: approves, rejects and runs change requests against AWS (the only RDS write principal) |
+| `services/health_analytics/` | Part 4: fleet health from RDS, CloudWatch and Performance Insights; `dbops-*` alarms; alerts |
+| `infra/health-alerts.yaml` | Part 4: the CloudFormation template for alarm events (EventBridge -> SQS) and the SNS topic |
 | `libs/dbops_core/` | Shared schema and migrations, identity, scope, validation and audit code |
 
-`health-analytics` comes in part 4; until then the mock backend still serves the fleet panel and fleet-health
-reports.
+The running stack no longer includes the mock backend: the fleet panel and fleet-health reports come from
+health-analytics. The mock stays in the repo as the frontend's test double and keeps conforming to all three
+contracts.
 
 ## Run it with Docker Compose
 
@@ -29,12 +33,19 @@ docker compose up --build
 Alternatively pass environment variables explicitly. following example uses gemini model and token, currently deepseek is default, pass `DEEPSEEK_API_KEY` to use that.
 
 ```bash
-AWS_PROFILE=default EXECUTOR_AWS_PROFILE=dbops-executor DBOPS_SERVICE_TOKEN=secret-token-value LLM_MODEL=gemini/gemini-3.1-flash-lite GEMINI_API_KEY=<your-api-key> docker compose up --build
+AWS_PROFILE=default EXECUTOR_AWS_PROFILE=dbops-executor HEALTH_AWS_PROFILE=dbops-health \
+  HEALTH_ALERTS_QUEUE_URLS=us-east-1=<QueueUrl> HEALTH_ALERTS_TOPIC_ARN=<TopicArn> \
+  DBOPS_SERVICE_TOKEN=secret-token-value LLM_MODEL=gemini/gemini-3.1-flash-lite GEMINI_API_KEY=<your-api-key> \
+  docker compose up --build
 ```
+
+health-analytics needs its own AWS profile and the outputs of `infra/health-alerts.yaml`; see Part 4 below.
 
 Open http://127.0.0.1:8501. Only the frontend publishes a port, and only on localhost.
 
 ## Run it without Docker
+
+The frontend alone, against the mock backend (its test double):
 
 ```bash
 uv sync
@@ -93,8 +104,8 @@ keeps conversations, change requests, audit and reports in Postgres. Approving a
    ```
 
    It prints the run's events and exits non-zero if the run fails. It is not part of the test suite.
-7. The **fleet panel is still mock data** until part 4 (health-analytics); only Chat and the change-request
-   proposals come from agent-api.
+7. The **fleet panel** comes from health-analytics (Part 4 below). The chat tool `get_database_health` reads it
+   too (`HEALTH_URL`), and fleet-health reports are read from Postgres.
 
 ### Running agent-api on ECS (or EKS)
 
@@ -108,7 +119,7 @@ keeps conversations, change requests, audit and reports in Postgres. Approving a
   SSM Parameter Store, not as plain environment values.
 - **Everything compose provided:** a managed Postgres for `DATABASE_URL`; `users.yaml` and `prices.yaml` baked into
   the image or mounted, at `DBOPS_USERS_FILE` / `DBOPS_PRICES_FILE`; service discovery (or Service Connect) names for
-  `MOCK_BACKEND_URL` and the frontend's `AGENT_API_URL`.
+  `HEALTH_URL` (health-analytics) and the frontend's `AGENT_API_URL`.
 
 Postgres tests are skipped unless you point them at a database:
 `DBOPS_TEST_PG_URL=postgresql+psycopg://user:pw@host/db uv run pytest services/agent_api/tests/test_store_postgres.py`.
@@ -259,6 +270,156 @@ executor's own profile to confirm):
   a service discovery (or Service Connect) name for the frontend's `EXECUTOR_URL`. Run one executor task: the
   workers coordinate through Postgres leases, but one task is what has been tested.
 
+## Part 4: health-analytics
+
+`health-analytics` serves the fleet panel (`contracts/health-analytics.yaml`). Every `HEALTH_POLL_SECONDS` (and on
+the panel's refresh) it reads RDS, CloudWatch and Performance Insights for the tagged databases, scores them, and
+stores the rows in Postgres. After each poll it reconciles one set of CloudWatch alarms per database, all named
+`dbops-*`. An alert worker long-polls an SQS queue per region for those alarms' state changes, updates the panel at
+once and publishes an alert to an SNS topic. It uses a **third AWS principal**, with no RDS write action at all.
+
+1. **Deploy the alerts template once per managed region.** CloudWatch alarm events only reach EventBridge in the
+   alarm's own region, so every region in `DBOPS_AWS_REGIONS` needs a stack. Set `CreateTopic=true` in exactly one
+   home region; SNS accepts publishes from any region.
+
+   ```bash
+   # home region: queue, dead-letter queue, rule and the SNS topic
+   aws cloudformation deploy --region us-east-1 --stack-name dbops-health-alerts \
+     --template-file infra/health-alerts.yaml --parameter-overrides CreateTopic=true
+   # each other managed region: queue, dead-letter queue and rule only
+   aws cloudformation deploy --region eu-west-1 --stack-name dbops-health-alerts \
+     --template-file infra/health-alerts.yaml
+   aws cloudformation describe-stacks --region us-east-1 --stack-name dbops-health-alerts \
+     --query 'Stacks[0].Outputs'
+   ```
+
+   Each stack creates:
+   - the SQS queue `dbops-health-alerts`, with a redrive to `dbops-health-alerts-dlq` after 5 receives (the DLQ
+     keeps messages 14 days);
+   - an EventBridge rule for `CloudWatch Alarm State Change` events of `dbops-*` alarms going to `ALARM` or `OK`,
+     targeting the queue (events it can't deliver go to the DLQ);
+   - queue policies that let only that rule send.
+
+   Put the outputs in `.env`: `HEALTH_ALERTS_QUEUE_URLS` takes one `<region>=<QueueUrl>` pair per managed region,
+   comma-separated (`us-east-1=https://sqs...,eu-west-1=https://sqs...`), and `HEALTH_ALERTS_TOPIC_ARN` is the home
+   stack's `TopicArn`. health-analytics refuses to start if a managed region has no queue or the topic is unset.
+   Check `DeadLetterQueueUrl` now and then: messages there kept failing and need a look (and a redrive by hand).
+   The template's own resources are created by the admin who deploys it, never by health-analytics.
+2. **Subscribe to the topic.** Alerts are plain-text SNS messages (subject: database, metric, level and state).
+   - **Email:** `aws sns subscribe --region us-east-1 --topic-arn <TopicArn> --protocol email
+     --notification-endpoint dba-team@example.com`, then confirm from the email.
+   - **SMS:** `--protocol sms --notification-endpoint +15555550100` (an account in the SMS sandbox can only text
+     verified numbers).
+   - **Slack, Teams or Chime:** add the topic to a channel configuration in AWS Chatbot (Amazon Q Developer in chat
+     applications). Chatbot only shows messages it recognises, so send a test alert (the smoke script below) and
+     check it reaches the channel before relying on it.
+3. **A third AWS principal.** Create an IAM user or role (for example `dbops-health`), separate from agent-api's and
+   the executor's, and attach [`services/health_analytics/iam-policy.json`](services/health_analytics/iam-policy.json)
+   after putting your home region and account ID into the topic ARN placeholder:
+
+   ```bash
+   sed -e 's/HOME_REGION/us-east-1/' -e 's/ACCOUNT_ID/123456789012/' \
+     services/health_analytics/iam-policy.json > health-policy.json
+   aws iam put-user-policy --user-name dbops-health --policy-name dbops-health \
+     --policy-document file://health-policy.json
+   ```
+
+   Put its credentials in a third profile in `~/.aws` and set `HEALTH_AWS_PROFILE` in `.env`. Compose maps it to
+   the container's `AWS_PROFILE` and passes the other two profiles; health-analytics refuses to start if its profile
+   is unset or equals `AWS_PROFILE` or `EXECUTOR_AWS_PROFILE`. `~/.aws` is mounted read-only except `~/.aws/login`
+   (the image includes `botocore[crt]` for `aws login` profiles; SSO profiles need what the executor's need, Part
+   3). If its credentials can't be loaded, the log says so, and once the panel's data goes stale (no successful
+   poll yet, or none for three poll intervals) its message ends with `(last poll failed: AWS credential failure:
+   ...)`; never "AWS unreachable".
+
+   **What the policy allows** (exactly the calls the code makes; `test_iam_policy.py` enforces it):
+   - reads: `rds:DescribeDBInstances`, `rds:DescribeDBClusters`, `rds:DescribeDBParameters` (`max_connections`),
+     `rds:DescribePendingMaintenanceActions`, `cloudwatch:GetMetricData`, `cloudwatch:DescribeAlarms` (on `*`: none
+     of them is scoped to the alarms it needs), and `pi:GetResourceMetrics`, `pi:DescribeDimensionKeys` on
+     `arn:aws:pi:*:*:metrics/rds/*`;
+   - alarms: `cloudwatch:PutMetricAlarm`, `cloudwatch:TagResource` (also needed by `PutMetricAlarm` with tags),
+     `cloudwatch:DeleteAlarms` and `cloudwatch:ListTagsForResource`, only on `arn:aws:cloudwatch:*:*:alarm:dbops-*`;
+   - `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the `dbops-health-alerts` queue of any region (not the DLQ);
+   - `sns:Publish` on the topic.
+
+   No RDS write action, and no `cloudwatch:PutAnomalyDetector` / `DeleteAnomalyDetector` (item 4). The policy has
+   not been run against a restricted principal yet: the smoke script, run with this profile, is the check.
+
+   **Performance Insights on a customer-managed KMS key.** PI data of an instance encrypted with a customer-managed
+   KMS key also needs `kms:Decrypt` on that key, which the policy does not grant. On such instances the PI read is
+   refused, and recommendations say "Performance Insights unavailable (read failed)" instead of listing top
+   statements (the row is not marked incomplete). Add `kms:Decrypt` on those keys yourself if you want them.
+4. **The `dbops-*` alarms.** Per tagged DB instance, warning and critical alarms on CPU, freeable memory,
+   connections, read/write latency, storage (standalone) and commit latency (Aurora members), plus a CPU
+   anomaly-detection alarm; named `dbops-<region>-instance-<identifier>-<metric>-<level>` and tagged
+   `dbops:managed-by=health-analytics`, `dbops:database=<identifier>` and
+   `dbops:scope=<DBOPS_SCOPE_TAG_KEY>=<DBOPS_SCOPE_TAG_VALUE>`. Thresholds come from `config/health.yaml` (mounted
+   at `/config/health.yaml`, validated at startup). The reconciler only ever writes `dbops-*` alarms and only
+   deletes ones carrying both the managed-by tag and this install's scope tag, so don't create your own `dbops-*`
+   alarms. What to know:
+   - **A database that leaves the managed set** (untagged or deleted) loses its alarms two successful polls later.
+     A poll whose scope read fails changes nothing.
+   - **A region that suddenly reads empty** keeps its alarms: this looks like a lost tag or permission rather than
+     every database leaving at once. It is audited (`alarms.delete_skipped`, once per region) and the alarms stay
+     until an operator confirms with:
+
+     ```bash
+     docker compose exec health-analytics dbops-health-reconcile --allow-empty
+     ```
+
+   - **A region removed from `DBOPS_AWS_REGIONS`** is no longer looked at, so its alarms are **not** cleaned up.
+     Delete them by hand (`aws cloudwatch describe-alarms --region <region> --alarm-name-prefix dbops-<region>-`,
+     then `aws cloudwatch delete-alarms`), and delete that region's stack.
+   - **Anomaly detectors outlive their alarms.** The CPU anomaly alarm is created with `PutMetricAlarm` alone and
+     CloudWatch creates its detector itself. Deleting the alarm leaves the detector behind (harmless, but it
+     keeps training), and health-analytics can't delete it: `cloudwatch:DeleteAnomalyDetector` can't be scoped to
+     `dbops-*`. An admin removes leftovers for databases that are gone:
+
+     ```bash
+     aws cloudwatch describe-anomaly-detectors --region us-east-1 --namespace AWS/RDS --metric-name CPUUtilization
+     aws cloudwatch delete-anomaly-detector --region us-east-1 --single-metric-anomaly-detector \
+       'Namespace=AWS/RDS,MetricName=CPUUtilization,Stat=Average,Dimensions=[{Name=DBInstanceIdentifier,Value=<gone-db>}]'
+     ```
+
+5. **Smoke script.** Run by hand against a real account, with the template deployed and one tagged DB instance.
+   It runs inside the health-analytics container (its profile, and the service on localhost):
+
+   ```bash
+   docker compose exec health-analytics python /app/scripts/smoke_health.py --health-url http://localhost:8000 \
+     --user lakhan --region us-east-1 --identifier my-tagged-db --force-alarm
+   ```
+
+   It waits up to 15 minutes for the database's alarms to appear in CloudWatch and on the panel. With
+   `--force-alarm` it lowers the `cpu-warning` alarm's threshold to 0, waits for the panel to show it in `ALARM`
+   and the row not `OK`, asks you to confirm the SNS message arrived, and restores the alarm's original settings
+   whatever happens. It only touches `dbops-*` alarms and exits non-zero on a timeout.
+
+   **`--force-alarm` sends real alerts.** The forced `ALARM` (and its `RESOLVED`) goes to every subscriber of the
+   topic: email, SMS and chat channels. It may go out more than once: if a poll runs during the test, the
+   reconciler restores the alarm's threshold (alarm back to `OK`, a `RESOLVED`), and the script re-forces it while
+   waiting, so it fires again. For the run, point `HEALTH_ALERTS_TOPIC_ARN` at a test topic or channel (restart
+   health-analytics to pick it up), or set a long `HEALTH_POLL_SECONDS` (e.g. `3600`), and warn the people
+   subscribed.
+
+   **Cost.** The `dbops-*` alarms are billed as CloudWatch alarms (per alarm-month; an anomaly-detection alarm costs
+   more than a standard one), so every tagged database, and the smoke run's database, adds alarm and anomaly-alarm
+   charges to the account.
+6. **The mock is a test double only.** Nothing in the running stack calls `mock_backend` any more; it stays for the
+   frontend's tests ("Run it without Docker") and is checked against all three contracts.
+7. **Audit.** health-analytics writes `alert.fired`, `alert.resolved` (user `health-analytics`) and
+   `alarms.delete_skipped`.
+
+### Running health-analytics on ECS (or EKS)
+
+- **Credentials:** its own task role carrying `services/health_analytics/iam-policy.json`, never agent-api's or the
+  executor's. Don't set `AWS_PROFILE`, `HEALTH_AWS_PROFILE`, `AGENT_API_AWS_PROFILE` or `EXECUTOR_AWS_PROFILE`: the
+  profile check is skipped on ECS and EKS role credentials. Add `169.254.170.2,169.254.170.23` to `NO_PROXY` if
+  `HTTPS_PROXY` is set.
+- **Everything compose provided:** the shared Postgres (`dbops-migrate` first), `users.yaml` and `health.yaml` at
+  `DBOPS_USERS_FILE` / `DBOPS_HEALTH_CONFIG`, and a service discovery name for the frontend's and agent-api's
+  `HEALTH_URL`. Several replicas are safe: the poller and reconciler take a Postgres advisory lock per cycle, and
+  SQS hands each message to one reader.
+
 ## Test users
 
 The password for every test user is `dbops-local`. Change the hashes in `config/users.yaml` with
@@ -275,17 +436,18 @@ The password for every test user is `dbops-local`. Change the hashes in `config/
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `AGENT_API_URL`, `EXECUTOR_URL`, `HEALTH_URL` | frontend | Base URLs of agent-api, the executor and (until part 4) the mock |
+| `AGENT_API_URL`, `EXECUTOR_URL`, `HEALTH_URL` | frontend | Base URLs of agent-api, the executor and health-analytics |
+| `HEALTH_URL` | agent-api | health-analytics, for the `get_database_health` chat tool |
 | `LLM_MODEL`, `LLM_API_KEY`, `LLM_API_BASE`, `DEEPSEEK_API_KEY` (or another provider's key), `AWS_PROFILE`, `AWS_MCP_MODE`, `AWS_MCP_ENDPOINT`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE`, `DBOPS_AWS_REGIONS` | agent-api | See Part 2 and `.env.example` |
 | `DBOPS_SERVICE_TOKEN` | all | Shared secret sent as `X-DBOps-Service-Token` |
 | `DBOPS_USERS_FILE` | all | Path to `users.yaml` (default `/config/users.yaml`) |
 | `EXECUTOR_AWS_PROFILE`, `EXECUTOR_WORKERS`, `RESTORE_TEST_TIMEOUT_MINUTES`, `SNAPSHOT_TIMEOUT_HOURS`, `MODIFY_TIMEOUT_HOURS` | executor | See Part 3 and `.env.example`; the executor also reads `DATABASE_URL`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE` and `DBOPS_AWS_REGIONS` |
-| `MOCK_TIME_SCALE` | mock | `1.0` for realistic delays, `0` to make runs and changes finish instantly |
+| `HEALTH_AWS_PROFILE`, `HEALTH_ALERTS_QUEUE_URLS`, `HEALTH_ALERTS_TOPIC_ARN`, `HEALTH_POLL_SECONDS`, `DBOPS_ENV_TAG_KEY`, `DBOPS_HEALTH_CONFIG` | health-analytics | See Part 4 and `.env.example`; it also reads `DATABASE_URL`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE` and `DBOPS_AWS_REGIONS` |
+| `MOCK_TIME_SCALE` | mock (tests only) | `1.0` for realistic delays, `0` to make runs and changes finish instantly |
 
 ## Mock behaviour worth knowing
 
-When the frontend runs against the mock alone ("Run it without Docker"); in compose only the fleet panel and
-fleet-health reports come from it.
+When the frontend runs against the mock alone ("Run it without Docker"); compose doesn't run the mock.
 
 - Chat messages containing `snapshot`, `tag`, `restore` or `resize` propose that change (if your role allows it);
   `fail` makes the run fail; anything else gets a read-only answer with two tool calls.
@@ -298,7 +460,7 @@ fleet-health reports come from it.
 
 ```bash
 uv sync
-uv run pytest          # contracts, mock backend, frontend, agent-api, executor and dbops_core
+uv run pytest          # contracts, compose, mock backend, frontend, agent-api, executor, health-analytics, dbops_core
 uv run ruff check .
 ```
 

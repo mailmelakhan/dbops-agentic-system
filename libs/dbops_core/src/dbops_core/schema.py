@@ -129,3 +129,55 @@ report_files = sa.Table(
     sa.Column("format", sa.String, primary_key=True),
     sa.Column("content", sa.Text, nullable=False),
 )
+
+# part 4: health-analytics
+health_current = sa.Table(
+    "health_current", metadata,
+    sa.Column("region", sa.String, primary_key=True),
+    sa.Column("kind", sa.String, primary_key=True),
+    sa.Column("identifier", sa.String, primary_key=True),
+    sa.Column("parent_cluster", sa.String, nullable=True),  # set on Aurora members
+    sa.Column("fleet_row", sa.Boolean, nullable=False),  # true for standalone instances and clusters
+    sa.Column("payload", JSONType, nullable=False),  # FleetDatabase dict
+    sa.Column("checks", JSONType, nullable=False),  # list of CheckResult dicts
+    sa.Column("recommendations", JSONType, nullable=False),
+    sa.Column("alarms", JSONType, nullable=False),  # contract Alarm dicts plus level
+    sa.Column("inputs", JSONType, nullable=False),  # alarm inputs
+    sa.Column("polled_at", TS, nullable=False),
+    sa.Column("missing_since_poll", sa.Integer, nullable=True),
+    sa.Column("updated_at", TS, nullable=False),
+)
+health_polls = sa.Table(
+    "health_polls", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("started_at", TS, nullable=False, index=True),
+    sa.Column("ended_at", TS, nullable=True),
+    sa.Column("ok", sa.Boolean, nullable=True),
+    sa.Column("error", sa.Text, nullable=True),
+    sa.Column("db_count", sa.Integer, nullable=True),
+)
+alerts = sa.Table(
+    "alerts", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("sqs_message_id", sa.String, nullable=False),
+    sa.Column("region", sa.String, nullable=False),
+    sa.Column("alarm_name", sa.String, nullable=False),
+    sa.Column("database", sa.String, nullable=False),
+    sa.Column("metric", sa.String, nullable=False),
+    sa.Column("level", sa.String, nullable=False),
+    sa.Column("state", sa.String, nullable=False),
+    sa.Column("previous_state", sa.String, nullable=False),
+    sa.Column("at", TS, nullable=False),
+    sa.Column("reason", sa.Text, nullable=False),
+    sa.Column("published", sa.Boolean, nullable=False, default=False, server_default=sa.false()),
+    sa.Column("published_at", TS, nullable=True),
+    sa.Column("created_at", TS, nullable=False),
+)
+_alerts_sqs_message_id = sa.Index("alerts_sqs_message_id", alerts.c.sqs_message_id, unique=True)
+_alerts_dedupe = sa.Index("alerts_database_metric_level_created_at", alerts.c.database, alerts.c.metric,
+                          alerts.c.level, alerts.c.created_at)
+refresh_requests = sa.Table(
+    "refresh_requests", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),  # always 1
+    sa.Column("last_at", TS, nullable=False),
+)

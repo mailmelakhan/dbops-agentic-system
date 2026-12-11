@@ -16,6 +16,8 @@ _BAND_STATUS = {Band.RED: Status.CRITICAL, Band.AMBER: Status.WARNING}
 
 
 def db_status(db: dict) -> Status:
+    if db.get("status") in Status.__members__:
+        return Status[db["status"]]
     bands = (score_band(db["health_score"]), days_band(db["storage"]["days_to_full"]))
     statuses = [_BAND_STATUS[b] for b in bands if b in _BAND_STATUS]
     if db["open_alarms"] > 0:
@@ -30,7 +32,9 @@ def _storage_text(days: int) -> str:
 
 
 def status_reason(db: dict) -> str:
-    """The causes behind the status, red before amber; with no cause, just the score."""
+    """The API's reason when given, else the causes behind the status, red before amber, or just the score."""
+    if db.get("reason"):
+        return db["reason"]
     score, days, alarms = db["health_score"], db["storage"]["days_to_full"], db["open_alarms"]
     causes: list[tuple[Band, str]] = []
     if days_band(days) in _BAND_STATUS:

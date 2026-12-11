@@ -64,3 +64,11 @@ def start_fleet_report(request: Request, caller: CallerDep, state: StateDep, bod
         report_id = reports.start_report(state, kind="fleet_health", title=title, created_by=caller.username,
                                          now=now_of(request), build=reports.fleet_health_builder(state, env))
     return {"report_id": report_id}
+
+
+@router.get("/fleet/{identifier}/recommendations")
+def recommendations(identifier: str, _: CallerDep, state: StateDep):
+    with state.lock:
+        if not any(d["identifier"] == identifier for d in state.fleet):
+            raise ApiProblem(404, "not_found", f"No database {identifier!r}")
+        return state.recommendations.get(identifier, [])

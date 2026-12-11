@@ -14,6 +14,7 @@ VIEWS = ["Audit log", "Reports"]
 COLUMNS = ["Time", "User", "Action / tool", "Database", "Result", "CR"]
 RESULT_LABEL = {"ok": "✅ ok", "error": "⛔ error", "denied": "✋ denied"}
 PAGE_SIZE = 50
+ALERTS_USER = "health-analytics"
 
 
 def audit_frame(items: list[dict]) -> pd.DataFrame:
@@ -40,7 +41,11 @@ def _go(view: str) -> None:
 
 def _filters(facets: dict) -> dict:
     cols = st.columns([1, 1, 1, 2])
-    user = cols[0].selectbox("User", ["All", *facets["users"]], key="audit_user")
+    users = facets["users"]
+    pending = st.session_state.get("audit_user")
+    if pending not in (None, "All", *users):
+        users = [*users, pending]
+    user = cols[0].selectbox("User", ["All", *users], key="audit_user")
     tool = cols[1].selectbox("Tool", ["All", *facets["tools"]], key="audit_tool")
     database = cols[2].selectbox("Database", ["All", *facets["databases"]], key="audit_db")
     today = date.today()
@@ -55,6 +60,10 @@ def _filters(facets: dict) -> dict:
     }
 
 
+def _show_alerts() -> None:
+    st.session_state["audit_user"] = ALERTS_USER
+
+
 def _audit_log() -> None:
     agent = agent_client()
     try:
@@ -65,6 +74,7 @@ def _audit_log() -> None:
     except ApiError as err:
         api_error_banner("agent-api", err)
         return
+    st.button("Show alerts", key="audit_show_alerts", on_click=_show_alerts)
     filters = _filters(facets)
     signature = tuple(sorted(filters.items()))
     if st.session_state.get("audit_filter_sig") != signature:

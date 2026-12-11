@@ -1,11 +1,15 @@
 openapi: 3.1.0
 info:
   title: DB Ops health-analytics
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Fleet health from scheduled polling. Score bands for colouring are >=80 green, 50-79 amber, <50 red.
     Days to full: <=14 red, 15-30 amber, otherwise neutral.
     Spec: docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md §7.3.
+    0.2.0 (docs/superpowers/specs/2026-12-05-health-analytics-design.md §9): served from Postgres by health-analytics.
+    FleetDatabase gains status, reason and data_incomplete; Storage gains days_to_90_pct and used_pct; Storage.free_gb,
+    Storage.trend_gb_per_day and Alarm.threshold become nullable (breaking). /fleet and /fleet/summary return
+    503 stale when the newest successful poll is older than three poll intervals, or when there is none yet.
 security:
   - dbopsUser: []
     serviceToken: []
@@ -24,6 +28,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Fleet" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/Stale" }
   /fleet/summary:
     get:
       summary: Fleet summary numbers
@@ -35,12 +40,15 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/FleetSummary" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/Stale" }
   /fleet/{identifier}/alarms:
     get:
-      summary: One database's alarms
+      summary: One database's alarms (an Aurora member's identifier resolves to its cluster)
       operationId: getAlarms
       parameters:
-        - { name: identifier, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/Identifier"
+        - $ref: "#/components/parameters/Region"
+        - $ref: "#/components/parameters/Kind"
       responses:
         "200":
           description: Alarms
@@ -50,11 +58,27 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Alarm" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "404":
-          description: "not_found"
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Ambiguous" }
+  /fleet/{identifier}/recommendations:
+    get:
+      summary: One database's recommendations from the last poll, most severe first
+      operationId: getRecommendations
+      parameters:
+        - $ref: "#/components/parameters/Identifier"
+        - $ref: "#/components/parameters/Region"
+        - $ref: "#/components/parameters/Kind"
+      responses:
+        "200":
+          description: Recommendations
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Recommendation" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Ambiguous" }
   /refresh:
     post:
       summary: Ask for a re-poll now (rate-limited to once a minute)
@@ -104,9 +128,40 @@ components:
       type: apiKey
       in: header
       name: X-DBOps-Service-Token
+  parameters:
+    Identifier: { name: identifier, in: path, required: true, schema: { type: string } }
+    Region:
+      name: region
+      in: query
+      required: false
+      description: Choose between databases with the same identifier in different regions
+      schema: { type: string }
+    Kind:
+      name: kind
+      in: query
+      required: false
+      description: Choose between an instance and a cluster with the same identifier
+      schema: { type: string, enum: [instance, cluster] }
   responses:
     Unauthenticated:
       description: "unauthenticated"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: "not_found: the identifier is not a managed database"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Ambiguous:
+      description: "ambiguous: the identifier matches more than one managed database; pass region and/or kind"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Stale:
+      description: >
+        stale: the newest successful poll is older than three poll intervals (the message gives its time),
+        or no poll has succeeded yet
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -123,14 +178,18 @@ components:
             message: { type: string }
     Storage:
       type: object
-      required: [free_gb, trend_gb_per_day, days_to_full]
+      description: Storage fields are null when the storage metrics are unknown (e.g. Aurora clusters)
+      required: [free_gb, trend_gb_per_day, days_to_full, days_to_90_pct, used_pct]
       properties:
-        free_gb: { type: number }
-        trend_gb_per_day: { type: number }
+        free_gb: { type: [number, "null"] }
+        trend_gb_per_day: { type: [number, "null"] }
         days_to_full: { type: [integer, "null"] }
+        days_to_90_pct: { type: [integer, "null"] }
+        used_pct: { type: [number, "null"] }
     FleetDatabase:
       type: object
-      required: [identifier, kind, engine, instance_class, env, region, health_score, storage, open_alarms]
+      required: [identifier, kind, engine, instance_class, env, region, health_score, storage, open_alarms, status,
+                 reason, data_incomplete]
       properties:
         identifier: { type: string }
         kind: { type: string, enum: [instance, cluster] }
@@ -141,6 +200,16 @@ components:
         health_score: { type: integer, minimum: 0, maximum: 100 }
         storage: { $ref: "#/components/schemas/Storage" }
         open_alarms: { type: integer, minimum: 0 }
+        status: { type: string, enum: [OK, WARNING, CRITICAL] }
+        reason:
+          type: [string, "null"]
+          description: Why the database is not OK; null when OK
+        data_incomplete:
+          type: boolean
+          description: Some checks couldn't read AWS on the last poll
+        baseline_hours:
+          type: [integer, "null"]
+          description: Hours of CPU baseline while it is still building (under the minimum); null once built
     Fleet:
       type: object
       required: [as_of, databases]
@@ -166,5 +235,17 @@ components:
         metric: { type: string }
         state: { type: string, enum: [OK, ALARM, INSUFFICIENT_DATA] }
         since: { type: string, format: date-time }
-        threshold: { type: number }
+        threshold:
+          type: [number, "null"]
+          description: null for anomaly-detection alarms
         description: { type: string }
+    Recommendation:
+      type: object
+      required: [title, severity, evidence, suggested_action]
+      properties:
+        title: { type: string }
+        severity: { type: string, enum: [info, warning, critical] }
+        evidence:
+          type: array
+          items: { type: string }
+        suggested_action: { type: string }

@@ -2,13 +2,12 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 import boto3
-import httpx
 from dbops_core import reports
 from dbops_core.errors import install_error_handlers
 from dbops_core.identity import Caller, load_roles
 from fastapi import FastAPI
 
-from agent_api import fleet_bridge, routes_changes, routes_conversations
+from agent_api import routes_changes, routes_conversations, routes_reports
 from agent_api.settings import Settings
 from agent_api.store import Store
 
@@ -22,8 +21,7 @@ def _default_rds(region: str):
 
 
 def create_app(settings: Settings, store: Store, runner: RunnerProtocol, *,
-               rds_client_factory: Callable[[str], Any] = _default_rds,
-               mock_transport: httpx.BaseTransport | None = None) -> FastAPI:
+               rds_client_factory: Callable[[str], Any] = _default_rds) -> FastAPI:
     app = FastAPI(title="DB Ops agent-api")
     app.state.settings = settings
     app.state.service_token = settings.service_token
@@ -42,5 +40,5 @@ def create_app(settings: Settings, store: Store, runner: RunnerProtocol, *,
 
     app.include_router(routes_conversations.router)
     app.include_router(routes_changes.router)
-    app.include_router(fleet_bridge.router(settings.mock_backend_url, mock_transport))
+    app.include_router(routes_reports.router)
     return app

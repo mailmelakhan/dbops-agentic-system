@@ -76,7 +76,7 @@ def add_cr(engine, fields, *, status="pending", **kwargs) -> dict:
 
 
 class Unreachable(httpx.BaseTransport):
-    """The mock backend is down (the fleet bridge's upstream)."""
+    """health-analytics is down."""
 
     def handle_request(self, request):
         raise httpx.ConnectError("refused", request=request)
