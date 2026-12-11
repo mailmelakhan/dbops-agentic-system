@@ -124,7 +124,7 @@ keeps conversations, change requests, audit and reports in Postgres. Approving a
 Postgres tests are skipped unless you point them at a database:
 `DBOPS_TEST_PG_URL=postgresql+psycopg://user:pw@host/db uv run pytest services/agent_api/tests/test_store_postgres.py`.
 
-## Part 3: executor
+## Executor
 
 `executor` is the only service with AWS write permissions. It approves, rejects, withdraws and cancels change
 requests (`contracts/executor.yaml`) and runs approved ones on worker threads: tag changes, snapshots, restore tests
@@ -270,7 +270,7 @@ executor's own profile to confirm):
   a service discovery (or Service Connect) name for the frontend's `EXECUTOR_URL`. Run one executor task: the
   workers coordinate through Postgres leases, but one task is what has been tested.
 
-## Part 4: health-analytics
+## Health Analytics
 
 `health-analytics` serves the fleet panel (`contracts/health-analytics.yaml`). Every `HEALTH_POLL_SECONDS` (and on
 the panel's refresh) it reads RDS, CloudWatch and Performance Insights for the tagged databases, scores them, and
