@@ -55,7 +55,7 @@ def _top(items: list[dict], key: str) -> str:
     return ", ".join(f"{_md(i[key])} {i['share']:.0%}" for i in items[:3])
 
 
-def _sections(conn: sa.Connection, found, min_calls: int) -> list[dict]:
+def _sections(conn: sa.Connection, found, min_calls: int, hours: float) -> list[dict]:
     """Group per fleet database: a cluster's members together (merged by text), a standalone instance alone."""
     groups: dict[tuple[str, str, bool], dict] = {}
     for inst, rid, s in found:
@@ -68,7 +68,7 @@ def _sections(conn: sa.Connection, found, min_calls: int) -> list[dict]:
     out = []
     for g in groups.values():
         merged = [(s, ran) for s, ran in merge_by_text(g["stats"], g["names"])
-                  if min_calls <= 0 or (s.calls is not None and s.calls >= min_calls)]
+                  if slowq_routes.meets_min_calls(s, min_calls, hours)]
         merged.sort(key=lambda m: (m[0].avg_ms_per_call is None, -(m[0].avg_ms_per_call or 0.0), m[0].statement_id))
         if merged:
             out.append({**{k: g[k] for k in ("database", "region", "cluster", "engine", "env")},
@@ -79,7 +79,8 @@ def _sections(conn: sa.Connection, found, min_calls: int) -> list[dict]:
 
 def build_slow_report(conn: sa.Connection, *, identifier: str | None, region: str | None, kind: str | None,
                       env: str | None, window: str, now: datetime, min_calls: int = 0) -> dict[str, str]:
-    """`min_calls` leaves out statements with fewer calls in the window (merged count); the route passes
+    """`min_calls` leaves out statements with fewer calls in the window (merged call rate x the window, by
+    `slowq_routes.meets_min_calls`); the route passes
     `default_min_calls(window)` so rare statements do not fill the report."""
     check_window(window)
     end = slowq_routes._utc(now)
@@ -90,7 +91,7 @@ def build_slow_report(conn: sa.Connection, *, identifier: str | None, region: st
     if env:
         filters["env"] = env
     found, unavailable = slowq_routes.select_stats(conn, start=start, end=end, filters=filters)
-    sections = _sections(conn, found, min_calls)
+    sections = _sections(conn, found, min_calls, slowq_routes.window_hours(window))
 
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=COLUMNS, lineterminator="\n")

@@ -59,7 +59,7 @@ def write_window(conn: sa.Connection, reading: DbReading, poll_id: int) -> None:
 
 def _windows(conn: sa.Connection, start: datetime, end: datetime, resource_ids: list[str] | None) -> list:
     w = slow_query_windows
-    q = sa.select(w).where(w.c.window_end >= start, w.c.window_start <= end)
+    q = sa.select(w).where(w.c.window_end > start, w.c.window_start < end)  # overlapping, not just touching
     if resource_ids is not None:
         q = q.where(w.c.resource_id.in_(resource_ids))
     return conn.execute(q).all()
@@ -74,8 +74,9 @@ def _top(sums: dict[str, float], denom: float, key: str) -> list[dict]:
 
 def aggregate(conn: sa.Connection, *, start: datetime, end: datetime,
               resource_ids: list[str] | None = None) -> dict[str, list[SlowStat]]:
-    """Per resource_id, statements over every window overlapping [start, end] (counted in full). calls_per_sec
-    divides by the seconds of those windows, so a short history is not diluted by the requested span."""
+    """Per resource_id, statements over every window overlapping (start, end), counted in full (a window that only
+    touches a boundary is left out). calls_per_sec divides by the seconds of those windows, so a short history is not
+    diluted by the requested span; use `SlowStat.calls_per_hour`, not the summed `calls`, for counts per period."""
     windows = _windows(conn, start, end, resource_ids)
     secs = {(w.resource_id, w.window_end): _secs(w.window_start, w.window_end) for w in windows}
     total_secs: dict[str, float] = defaultdict(float)

@@ -67,6 +67,16 @@ def default_min_calls(cfg: HealthConfig, window: str) -> int:
     return cfg.min_calls_per_hour * window_hours(window)
 
 
+def meets_min_calls(s: SlowStat, min_calls: float, hours: float) -> bool:
+    """True when the statement's calls over a window of `hours` (calls_per_sec x the window's seconds) reach
+    `min_calls`; a statement without a call rate never does. 0 keeps every statement. The summed `calls` is not used:
+    windows overlapping the period count in full, so it overstates the period's calls."""
+    if min_calls <= 0:
+        return True
+    rate = s.calls_per_hour
+    return rate is not None and rate * hours >= min_calls
+
+
 def _instances(conn: sa.Connection) -> list[Instance]:
     """Present standalone instances and the present members of present clusters. A member's env is its cluster's."""
     t = health_current
@@ -124,7 +134,7 @@ def select_stats(conn: sa.Connection, *, start: datetime, end: datetime,
     instances = {(i.region, i.identifier): i for i in _instances(conn) if _wanted(i, filters)}
     w = slow_query_windows
     rid_rows = conn.execute(sa.select(w.c.resource_id, w.c.region, w.c.identifier).distinct()
-                            .where(w.c.window_end >= start, w.c.window_start <= end)).all()
+                            .where(w.c.window_end > start, w.c.window_start < end)).all()
     owner = {r.resource_id: instances[(r.region, r.identifier)] for r in rid_rows
              if (r.region, r.identifier) in instances}
     rids = sorted(owner)
@@ -164,14 +174,15 @@ def _row(inst: Instance, s: SlowStat, seen: tuple[datetime, datetime]) -> dict:
 
 def list_rows(conn: sa.Connection, *, window: str, sort: str, filters: dict, limit: int, now: datetime) -> dict:
     """The `SlowQueries` body without `as_of`. filters: as `_wanted`, plus min_calls (statements with fewer calls in
-    the window, or with no call count, are left out; 0 keeps them all). Rows are sorted by `sort`, largest first,
+    the window by `meets_min_calls`, or with no call rate, are left out; 0 keeps them all). Rows are sorted by `sort`, largest first,
     nulls last, and cut to `limit`. 400 bad_request for an unknown window or sort."""
     end = _utc(now)
     start = end - timedelta(hours=window_hours(window))
     check_sort(sort)
     min_calls = filters.get("min_calls") or 0
     found, unavailable = select_stats(conn, start=start, end=end, filters=filters)
-    kept = [(i, rid, s) for i, rid, s in found if min_calls <= 0 or (s.calls is not None and s.calls >= min_calls)]
+    hours = window_hours(window)
+    kept = [(i, rid, s) for i, rid, s in found if meets_min_calls(s, min_calls, hours)]
     seen = _seen(conn, sorted({rid for _, rid, _ in kept})) if kept else {}
 
     def order(item: tuple[Instance, str, SlowStat]):

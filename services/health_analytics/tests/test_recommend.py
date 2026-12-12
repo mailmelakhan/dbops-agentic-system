@@ -160,7 +160,7 @@ T_TXN = "Review transactions left open"
 
 def _st(i, avg=2000.0, **kw):
     base = {"statement_id": f"s{i}", "text": f"SELECT {i}", "shortened": False, "avg_ms_per_call": avg,
-            "calls": 40.0, "calls_per_sec": 0.01, "rows_per_call": 3.0, "load_share": 0.1,
+            "calls": 40.0, "calls_per_sec": 40.0 / 3600, "rows_per_call": 3.0, "load_share": 0.1,
             "users": [{"user": "orders_svc", "share": 0.9}], "waits": [{"wait_event": "CPU", "share": 0.6}]}
     base.update(kw)
     return SlowStat(**base)

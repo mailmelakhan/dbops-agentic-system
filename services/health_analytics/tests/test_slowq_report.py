@@ -39,7 +39,7 @@ def test_report_instance_md_has_header_and_statements(seeded):
     assert slowq_report.NOTE in md
     assert "## orders-db (us-east-1, instance, postgres, env prod)" in md
     assert md.index("SELECT o-slow") < md.index("SELECT o-old") < md.index("SELECT o-fast")
-    assert "SELECT o-rare" not in md  # 50 calls: under the default min_calls
+    assert "SELECT o-rare" not in md  # 3 calls per hour: under the default min_calls
     assert "Ran on" not in md
 
 

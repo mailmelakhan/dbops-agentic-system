@@ -135,3 +135,38 @@ def test_prune_keeps_seven_days(engine):
         assert [r.statement_id for r in c.execute(slow_query_samples.select())] == ["new"]
         assert len(c.execute(slow_query_windows.select()).all()) == 1
         assert [r.statement_id for r in c.execute(slow_query_statements.select())] == ["new"]
+
+
+def test_window_touching_only_the_start_boundary_is_excluded(engine):
+    _put(engine, _reading("db-A", T0 - S300, samples=[_s(sid="before")]))  # ends exactly at T0
+    _put(engine, _reading("db-A", T0, samples=[_s(sid="inside")]))
+    _put(engine, _reading("db-A", T0 + S300, samples=[_s(sid="after")]))  # starts exactly at T0 + 300 s
+    with engine.connect() as c:
+        got = aggregate(c, start=T0, end=T0 + S300)
+        assert instances_without_data(c, start=T0 + 2 * S300, end=T0 + 3 * S300, resource_ids=["db-A"]) == {
+            "db-A": "no samples in window"}
+    assert [s.statement_id for s in got["db-A"]] == ["inside"]
+
+
+def test_backfill_window_then_five_minute_windows_counts_calls_per_hour(engine, cfg):
+    """A 1 h first-poll backfill window, then 5-minute windows, all at 1 call/s. At T0 + 55 min the last hour
+    overlaps the backfill window, so the summed calls are 6900; the per-hour figure is 3600."""
+    from dataclasses import replace
+
+    from health_analytics.checks import slow_queries_check
+    from health_analytics.model import PiReading
+
+    hour = timedelta(hours=1)
+    first = _reading("db-A", T0 - hour, samples=[_s(calls=3600, ms=3600 * 2000.0)])
+    _put(engine, replace(first, pi_window=(T0 - hour, T0)))
+    for i in range(11):
+        _put(engine, _reading("db-A", T0 + i * S300, samples=[_s(calls=300, ms=300 * 2000.0)]))
+    now = T0 + timedelta(minutes=55)
+    with engine.connect() as c:
+        [s] = aggregate(c, start=now - hour, end=now)["db-A"]
+    assert s.calls == 6900 and s.calls_per_hour == pytest.approx(3600)
+    r = replace(first, pi=PiReading(enabled=True), slow_hour=[s])
+    c = slow_queries_check(r, cfg)
+    assert c.level == "warning" and "3600 calls in the last hour" in c.evidence
+    # the min-calls filter uses the per-hour figure: 5000 calls/hour is above 3600, though the summed calls aren't
+    assert slow_queries_check(r, replace(cfg, min_calls_per_hour=5000)).level == "ok"

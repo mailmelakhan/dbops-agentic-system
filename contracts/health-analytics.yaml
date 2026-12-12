@@ -244,7 +244,7 @@ components:
       name: min_calls
       in: query
       required: false
-      description: Leave out statements with fewer calls in the window; default min_calls_per_hour x window hours
+      description: Leave out statements whose calls in the window (calls_per_sec x the window's seconds) are fewer; default min_calls_per_hour x window hours
       schema: { type: integer, minimum: 0 }
   responses:
     BadRequest:

@@ -250,7 +250,7 @@ def _statement_text(text: str) -> str:
 
 def slow_queries_check(r: DbReading, cfg: HealthConfig) -> CheckResult:
     """The highest average time per call among the last hour's statements with at least `min_calls_per_hour` calls
-    (spec 8.2). Unknown, with the reason as evidence, when PI is off or failed, the engine has no per-statement stats,
+    per hour (calls_per_sec x 3600, spec 8.2). Unknown, with the reason as evidence, when PI is off or failed, the engine has no per-statement stats,
     or the hour has statements but none carries stats (and this poll's window had none). An instance of a known
     engine family that ran no statements in the hour is ok with no value."""
     if (why := _pi_reason(r)) is not None:
@@ -263,15 +263,15 @@ def slow_queries_check(r: DbReading, cfg: HealthConfig) -> CheckResult:
     if not r.stats_available and all(s.avg_ms_per_call is None for s in r.slow_hour):
         return no_stats
     t = cfg.thresholds["slow_query_ms"]
-    frequent = [s for s in r.slow_hour if s.avg_ms_per_call is not None and s.calls is not None
-                and s.calls >= cfg.min_calls_per_hour]
+    frequent = [s for s in r.slow_hour if s.avg_ms_per_call is not None and s.calls_per_hour is not None
+                and s.calls_per_hour >= cfg.min_calls_per_hour]
     if not frequent:
         return CheckResult("slow_queries", "ok")
     worst = max(frequent, key=lambda s: s.avg_ms_per_call or 0.0)
     v = float(worst.avg_ms_per_call or 0.0)
     lvl = level_for(v, t)
     user = f", user {worst.users[0]['user']}" if worst.users and worst.users[0].get("user") else ""
-    text = (f"Slow statement: {_duration(v, t, lvl)} per call, {worst.calls:.0f} calls in the last hour{user}: "
+    text = (f"Slow statement: {_duration(v, t, lvl)} per call, {worst.calls_per_hour or 0.0:.0f} calls in the last hour{user}: "
             f"{_statement_text(worst.text)} {_bound(lvl, t, ' ms')}")
     return _result("slow_queries", lvl, text, v, t)
 

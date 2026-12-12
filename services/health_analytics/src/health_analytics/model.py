@@ -95,6 +95,13 @@ class SlowStat:
     user_num: dict[str, float] = field(default_factory=dict)
     wait_num: dict[str, float] = field(default_factory=dict)
 
+    @property
+    def calls_per_hour(self) -> float | None:
+        """The call rate as calls per hour (calls_per_sec x 3600). Filters and "N calls in the last hour" use this,
+        never the summed `calls`: every window overlapping a period counts in full, so a 1 h backfill window keeps
+        adding its whole hour of calls while it still overlaps."""
+        return None if self.calls_per_sec is None else self.calls_per_sec * 3600
+
 
 @dataclass
 class DbReading:

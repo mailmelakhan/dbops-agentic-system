@@ -597,7 +597,9 @@ def test_slow_statement_flags_panel(w):
     w.poll()  # this window is fast, but the hour still holds the slow statement
     p = w.row("instance", "orders-db")["payload"]
     assert p["status"] == "WARNING"
-    assert p["reason"].startswith("Slow statement: 2.0 s per call, 360 calls in the last hour, user orders_svc: "
+    # 360 calls over the first 1 h window and none in the 5-min one: 360 / 3900 s x 3600 = 332 per hour, not the
+    # summed 360 (the first window only overlaps the last hour by 55 min)
+    assert p["reason"].startswith("Slow statement: 2.0 s per call, 332 calls in the last hour, user orders_svc: "
                                   "SELECT * FROM orders WHERE customer = ?")
 
 

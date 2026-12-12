@@ -162,8 +162,8 @@ def _slow_lines(s: SlowStat) -> str:
     parts = []
     if s.avg_ms_per_call is not None:
         parts.append(f"{_fmt_ms(s.avg_ms_per_call)} per call")
-    if s.calls is not None:
-        parts.append(f"{s.calls:.0f} calls in the last hour")
+    if s.calls_per_hour is not None:
+        parts.append(f"{s.calls_per_hour:.0f} calls in the last hour")
     if s.rows_per_call is not None:
         parts.append(f"{s.rows_per_call:.0f} rows per call")
     users = [f"{u['user']} {u['share'] * 100:.0f}%" for u in s.users[:3] if u.get("user")]
@@ -185,7 +185,7 @@ def _slow(r: DbReading, checks: list[CheckResult], cfg: HealthConfig) -> dict | 
         return None
     t = cfg.thresholds["slow_query_ms"].warning
     slow = sorted((s for s in r.slow_hour if s.avg_ms_per_call is not None and s.avg_ms_per_call >= t
-                   and s.calls is not None and s.calls >= cfg.min_calls_per_hour),
+                   and s.calls_per_hour is not None and s.calls_per_hour >= cfg.min_calls_per_hour),
                   key=lambda s: s.avg_ms_per_call or 0.0, reverse=True)[:_SLOW_STATEMENTS]
     if not slow:
         return None

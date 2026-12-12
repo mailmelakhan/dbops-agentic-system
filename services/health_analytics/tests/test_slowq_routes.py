@@ -82,7 +82,7 @@ def seeded(engine):
             _s("o-slow", 600, 2000.0, 1.0, users=[{"user": "app", "aas": 0.8}],
                waits=[{"wait_event": "IO:DataFileRead", "aas": 0.6}]),
             _s("o-fast", 3000, 5.0, 0.2),
-            _s("o-rare", 50, 9000.0, 0.3)])
+            _s("o-rare", 0.25, 9000.0, 0.3)])  # 3 calls per hour over its 300 s window
         _window(conn, "orders-db", "db-ORDERS", NOW - timedelta(hours=3), [_s("o-old", 200, 500.0, 0.4)])
         _window(conn, "prod-users-1", "db-PU1", recent, [_s("pu1-q", 1000, 100.0, 0.5)],
                 engine="aurora-postgresql", cluster="prod-users")
@@ -141,13 +141,19 @@ def test_list_sort_and_filters(client, seeded, contract):
 
 
 def test_list_min_calls_default_scales_with_window(client, seeded):
+    """min_calls is compared with calls_per_sec x the window's seconds, not the summed calls (a window overlapping
+    the period counts in full). The default, 5 x the window's hours, is so a rate of 5 calls per hour."""
     day = _ids(client.get("/slow-queries").json())
-    assert "o-rare" not in day  # 50 calls < 5 x 24
+    assert "o-rare" not in day  # 3 calls per hour x 24 = 72 < 5 x 24 (and diluted by the older window)
     hour = _ids(client.get("/slow-queries", params={"window": "1h"}).json())
-    assert "o-rare" in hour and "o-old" not in hour  # 50 >= 5 x 1; o-old is 3 h ago
+    assert "o-rare" not in hour and "o-old" not in hour  # 3 < 5 x 1; o-old is 3 h ago
+    assert "o-rare" in _ids(client.get("/slow-queries", params={"window": "1h", "min_calls": 2}).json())
+    assert "o-rare" not in _ids(client.get("/slow-queries", params={"window": "1h", "min_calls": 4}).json())
     assert "o-rare" in _ids(client.get("/slow-queries", params={"min_calls": 0}).json())
     week = _ids(client.get("/slow-queries", params={"window": "7d"}).json())
-    assert week == ["pu1-q", "b-q", "o-fast"]  # 5 x 168 = 840 calls minimum: o-slow (600) drops out
+    assert week == ["o-slow", "o-old", "pu2-q", "pu1-q", "b-q", "o-fast"]  # each well above 5 calls per hour
+    # o-slow: 1 call/s over orders-db's two windows = 604,800 in 7 d; summed calls are only 600
+    assert "o-slow" in _ids(client.get("/slow-queries", params={"window": "7d", "min_calls": 600_000}).json())
 
 
 def test_list_limit_applies(client, seeded, cfg):
@@ -188,7 +194,7 @@ def test_fleet_slow_queries_cluster_one_row_per_member(client, seeded, contract)
     member = client.get("/fleet/prod-users-1/slow-queries", params={"kind": "instance"}).json()
     assert _ids(member) == ["pu2-q", "pu1-q"]  # a member resolves to its cluster, like /alarms
     one = client.get("/fleet/orders-db/slow-queries", params={"region": "us-east-1", "window": "1h"}).json()
-    assert _ids(one) == ["o-rare", "o-slow", "o-fast"]
+    assert _ids(one) == ["o-slow", "o-fast"]
     assert one["unavailable"] == []
     assert client.get("/fleet/nopi-db/slow-queries").json()["unavailable"] == [
         {"identifier": "nopi-db", "region": "us-east-1", "reason": "Performance Insights is off"}]
