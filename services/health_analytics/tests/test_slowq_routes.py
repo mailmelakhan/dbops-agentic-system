@@ -232,3 +232,14 @@ def test_list_rows_carry_shortened_from_storage(client, seeded, contract):
     shortened = {r["statement_id"]: r["shortened"] for r in body["rows"]}
     assert shortened["b-q"] is True
     assert {k for k, v in shortened.items() if v} == {"b-q"}
+
+
+def test_invalid_parameters_are_422_validation_error_in_the_contract(client, seeded, contract):
+    for path, spec in (("/slow-queries", "/slow-queries"),
+                       ("/fleet/orders-db/slow-queries", "/fleet/{identifier}/slow-queries")):
+        r = client.get(path, params={"min_calls": -1})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+        contract.check("get", spec, 422, r.json())
+    r = client.post("/reports/slow-queries", json={"identifier": ["orders-db"], "window": "24h"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+    contract.check("post", "/reports/slow-queries", 422, r.json())

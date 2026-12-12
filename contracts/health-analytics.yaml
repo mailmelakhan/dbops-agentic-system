@@ -106,6 +106,7 @@ paths:
               schema: { $ref: "#/components/schemas/SlowQueries" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationError" }
         "503": { $ref: "#/components/responses/Stale" }
   /fleet/{identifier}/slow-queries:
     get:
@@ -130,6 +131,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Ambiguous" }
+        "422": { $ref: "#/components/responses/ValidationError" }
         "503": { $ref: "#/components/responses/Stale" }
   /refresh:
     post:
@@ -204,6 +206,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Ambiguous" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 components:
   securitySchemes:
     dbopsUser:
@@ -264,6 +267,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Ambiguous:
       description: "ambiguous: the identifier matches more than one managed database; pass region and/or kind"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationError:
+      description: "validation_error: the request body or parameters are invalid"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

@@ -106,3 +106,15 @@ def test_mock_fleet_sessions_conform(client, contract):
     assert len(with_sessions) == 2
     cluster = next(d for d in body["databases"] if d.get("sessions") and d["kind"] == "cluster")
     assert len(cluster["sessions"]) > 1  # one entry per member
+
+
+def test_mock_slow_routes_422_like_the_contract(client, contract):
+    c = client("amit")
+    for path, spec in (("/slow-queries", "/slow-queries"),
+                       ("/fleet/prod-orders-db/slow-queries", "/fleet/{identifier}/slow-queries")):
+        r = c.get(path, params={"min_calls": -1})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+        contract.check("health-analytics", "get", spec, 422, r.json())
+    r = c.post("/reports/slow-queries", json={"identifier": ["prod-orders-db"], "window": "24h"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+    contract.check("health-analytics", "post", "/reports/slow-queries", 422, r.json())
