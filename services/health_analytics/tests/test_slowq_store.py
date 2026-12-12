@@ -117,9 +117,10 @@ def test_merge_by_text_sums_members(engine):
 
 def test_instances_without_data_reasons(engine):
     _put(engine, _reading("db-A", T0, samples=[_s()]))
-    _put(engine, _reading("db-B", T0, stats=False, samples=[]))
+    _put(engine, _reading("db-B", T0, stats=False, samples=[_s(calls=None, ms=None, rows=None)]))
+    _put(engine, _reading("db-I", T0, stats=False, samples=[]))  # PI on, but the instance ran nothing
     with engine.connect() as c:
-        got = instances_without_data(c, start=T0, end=T0 + S300, resource_ids=["db-A", "db-B", "db-C"])
+        got = instances_without_data(c, start=T0, end=T0 + S300, resource_ids=["db-A", "db-B", "db-C", "db-I"])
     assert got == {"db-B": "statement statistics unavailable", "db-C": "no samples in window"}
 
 

@@ -243,3 +243,15 @@ def test_invalid_parameters_are_422_validation_error_in_the_contract(client, see
     r = client.post("/reports/slow-queries", json={"identifier": ["orders-db"], "window": "24h"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
     contract.check("post", "/reports/slow-queries", 422, r.json())
+
+
+def test_idle_instance_is_not_listed_unavailable(client, seeded):
+    """PI on, the instance ran nothing: windows with no samples and no stats. It isn't "statement statistics
+    unavailable"; it has nothing to show."""
+    with seeded.begin() as conn:
+        put(conn, RowKey("us-east-1", "instance", "idle-db"), payload("idle-db"))
+        rows.upsert_row(conn, RowKey("us-east-1", "instance", "idle-db"), checks=[_check("slow_queries", "ok")])
+        _window(conn, "idle-db", "db-IDLE", NOW - timedelta(minutes=5), [], stats=False)
+    body = client.get("/slow-queries").json()
+    assert all(u["identifier"] != "idle-db" for u in body["unavailable"])
+    assert client.get("/fleet/idle-db/slow-queries").json()["unavailable"] == []

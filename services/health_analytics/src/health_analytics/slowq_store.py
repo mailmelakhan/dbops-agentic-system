@@ -194,10 +194,30 @@ def merge_by_text(stats: dict[str, list[SlowStat]], names: dict[str, str]) -> li
 
 def instances_without_data(conn: sa.Connection, *, start: datetime, end: datetime,
                            resource_ids: list[str]) -> dict[str, str]:
-    seen: dict[str, bool] = {}
-    for w in _windows(conn, start, end, resource_ids):
-        seen[w.resource_id] = seen.get(w.resource_id, False) or bool(w.stats_available)
-    return {rid: (NO_STATS if rid in seen else NO_SAMPLES) for rid in resource_ids if not seen.get(rid, False)}
+    """The instances with nothing to show and why: no window in the period (NO_SAMPLES), or windows holding
+    statements but never any statistics (NO_STATS). An instance whose windows hold no statements at all (PI on, the
+    instance ran nothing) is idle, not unavailable, and is left out."""
+    windows = _windows(conn, start, end, resource_ids)
+    stats: dict[str, bool] = {}
+    for w in windows:
+        stats[w.resource_id] = stats.get(w.resource_id, False) or bool(w.stats_available)
+    sm = slow_query_samples
+    keys = {(w.resource_id, _utc(w.window_end)) for w in windows}
+    ran: set[str] = set()
+    if windows:
+        ends = [w.window_end for w in windows]
+        for rid, wend in conn.execute(
+                sa.select(sm.c.resource_id, sm.c.window_end).distinct().where(
+                    sm.c.resource_id.in_(sorted(stats)), sm.c.window_end >= min(ends), sm.c.window_end <= max(ends))):
+            if (rid, _utc(wend)) in keys:
+                ran.add(rid)
+    out = {}
+    for rid in resource_ids:
+        if rid not in stats:
+            out[rid] = NO_SAMPLES
+        elif not stats[rid] and rid in ran:
+            out[rid] = NO_STATS
+    return out
 
 
 def prune(conn: sa.Connection, now: datetime) -> int:
