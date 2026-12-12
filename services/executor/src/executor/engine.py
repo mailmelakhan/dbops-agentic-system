@@ -159,6 +159,31 @@ class _LeaseLost(Exception):
     """Another worker holds the job now; this tick stops without writing."""
 
 
+class LockLost(BaseException):
+    """This executor no longer holds the singleton lock (spec 5.2): the tick stops at once, writing nothing further.
+    A BaseException so that no step's or check's `except Exception` turns it into a failure; the job's lease then
+    expires and the next lock holder resumes from what was committed."""
+
+
+class _FencedClient:
+    """An AWS client whose every call first checks that this executor still holds the singleton lock."""
+
+    def __init__(self, client: Any, fence: Callable[[], bool]):
+        self._client, self._fence = client, fence
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            if not self._fence():
+                raise LockLost(f"executor lock lost before {name}")
+            return attr(*args, **kwargs)
+
+        return call
+
+
 def _precheck(cr: dict, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings) -> None:
     """Spec 7.3, before the first write: shape (first, the others index cr["database"]), live scope, drift."""
     check_shape(cr, settings)
@@ -363,11 +388,35 @@ def _apply(engine: sa.Engine, job: dict, owner: str, now: datetime, jstate: dict
 
 
 def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings,
-         now: datetime, lease_s: float = LEASE_S, clock: Callable[[], datetime] | None = None) -> None:
+         now: datetime, lease_s: float = LEASE_S, clock: Callable[[], datetime] | None = None,
+         fence: Callable[[], bool] | None = None) -> None:
     """Run one tick of a claimed job (spec 7.2). `job` is the row jobs.claim returned; its lease_owner fences
     every write. Exceptions other than AWS/check errors raised by a step become Failed; BaseExceptions propagate
     (the lease then expires and the next tick resumes from what was committed). `clock` gives the current time
-    for renewing the lease right before begin() (default: `now`)."""
+    for renewing the lease right before begin() (default: `now`). `fence` (the worker's singleton-lock check) is
+    checked before every AWS call through `factory`, before the write that marks a step begun, and on every lease
+    renewal (ctx.keep_lease); when it fails, the tick stops (LockLost) without writing anything further."""
+    if fence is not None:
+        factory = _fenced_factory(factory, fence)
+    try:
+        _tick(engine, job, view=view, factory=factory, settings=settings, now=now, lease_s=lease_s, clock=clock,
+              fence=fence)
+    except LockLost as exc:
+        log.warning("job %s: %s; this tick wrote nothing further (the lease will expire)", job["id"], exc)
+
+
+def _fenced_factory(factory: Callable[[str], Any], fence: Callable[[], bool]) -> Callable[[str], Any]:
+    return lambda region: _FencedClient(factory(region), fence)
+
+
+def _check_fence(fence: Callable[[], bool] | None, what: str) -> None:
+    if fence is not None and not fence():
+        raise LockLost(f"executor lock lost before {what}")
+
+
+def _tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str], Any], settings: ExecutorSettings,
+          now: datetime, lease_s: float, clock: Callable[[], datetime] | None,
+          fence: Callable[[], bool] | None) -> None:
     owner = job["lease_owner"]
     jstate = copy.deepcopy(job.get("step_state") or {})
     jstate.pop("tick_errors", None)  # this tick's first commit resets the count of failed ticks
@@ -392,6 +441,7 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
         states = jstate.setdefault("states", [])
         states.extend({} for _ in range(len(plan.steps) - len(states)))
         def renew() -> bool:
+            _check_fence(fence, "renewing the lease")
             with engine.begin() as conn:
                 return jobs.renew(conn, job["id"], owner, (clock or (lambda: now))(), lease_s)
 
@@ -427,6 +477,7 @@ def tick(engine: sa.Engine, job: dict, *, view: RdsView, factory: Callable[[str]
         if outcome is None:
             try:
                 if not state.get("begun"):
+                    _check_fence(fence, "beginning the step")
                     state.update(begun=True, started_at=iso(now))
                     with engine.begin() as conn:  # committed on its own, before the AWS call
                         # renew from the current time: the pre-write check may have taken a while
@@ -458,19 +509,28 @@ class Worker:
 
     def __init__(self, engine: sa.Engine, *, view: RdsView, factory: Callable[[str], Any],
                  settings: ExecutorSettings, owner: str, clock: Callable[[], datetime] = db_now,
-                 sleep: Callable[[float], Any] | None = None, lease_s: float = LEASE_S, idle_s: float = IDLE_S):
+                 sleep: Callable[[float], Any] | None = None, lease_s: float = LEASE_S, idle_s: float = IDLE_S,
+                 held: threading.Event | None = None):
+        """`held`: set while this executor holds the singleton lock (spec 5.2). Without it the worker claims
+        nothing, makes no AWS call and leaves its loop; None (tests) means always held."""
         self.engine, self.view, self.factory, self.settings = engine, view, factory, settings
+        self.held = held
         self.owner, self.clock, self.sleep = owner, clock, sleep
         self.lease_s, self.idle_s = lease_s, idle_s
 
+    def _holds_lock(self) -> bool:
+        return self.held is None or self.held.is_set()
+
     def run_once(self) -> bool:
+        if not self._holds_lock():
+            return False
         now = self.clock()
         job = jobs.claim(self.engine, self.owner, now, self.lease_s)
         if job is None:
             return False
         try:
             tick(self.engine, job, view=self.view, factory=self.factory, settings=self.settings, now=now,
-                 lease_s=self.lease_s, clock=self.clock)
+                 lease_s=self.lease_s, clock=self.clock, fence=None if self.held is None else self.held.is_set)
         except Exception:
             log.exception("job %s: tick failed", job["id"])
             try:
@@ -503,7 +563,7 @@ class Worker:
 
     def run_forever(self, stop: threading.Event) -> None:
         sleep = self.sleep or stop.wait
-        while not stop.is_set():
+        while not stop.is_set() and self._holds_lock():
             try:
                 found = self.run_once()
             except Exception:

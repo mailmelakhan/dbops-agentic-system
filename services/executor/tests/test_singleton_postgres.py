@@ -3,6 +3,7 @@ runs workers (skipped unless DBOPS_TEST_PG_URL is set)."""
 
 import dataclasses
 import os
+import threading
 import time
 
 import pytest
@@ -10,6 +11,7 @@ import sqlalchemy as sa
 from dbops_core.db import make_engine
 from dbops_core.migrate import upgrade
 from dbops_core_testing.fakes_rds import FakeRds
+from executor import app as app_module
 from executor.app import create_app
 from executor.aws import RdsView
 from executor.settings import load_settings
@@ -45,12 +47,12 @@ def make_executor(users_file, pg):
     settings = dataclasses.replace(settings, workers=2)
     engines = []
 
-    def make():
+    def make(**kw):
         eng = make_engine(PG_URL)
         engines.append(eng)
         fake = FakeRds()
         return create_app(settings, eng, rds_view=RdsView(lambda r: fake), scope=None, clock=None,
-                          factory=lambda r: fake, singleton=SingletonLock(eng, retry_s=RETRY_S))
+                          factory=lambda r: fake, singleton=SingletonLock(eng, retry_s=RETRY_S), **kw)
 
     yield make
     for eng in engines:
@@ -120,3 +122,79 @@ def test_lock_lost_stops_workers(make_executor, pg):
         assert not set(second_gen) & set(first_gen)
         new_pids = _holder_pids(pg)
         assert len(new_pids) == 1 and new_pids != pids
+
+
+def _try_lock(engine) -> bool:
+    """Whether another session could take the lock now (released again at once)."""
+    with engine.connect() as conn:
+        got = conn.execute(sa.text("SELECT pg_try_advisory_lock(hashtext('dbops-executor-singleton'))")).scalar()
+        if got:
+            conn.execute(sa.text("SELECT pg_advisory_unlock(hashtext('dbops-executor-singleton'))"))
+        conn.commit()
+        return bool(got)
+
+
+def test_lock_connection_has_bounded_timeouts(pg):
+    lock = SingletonLock(pg)
+    conn = lock._connect()
+    try:
+        assert conn.execute(sa.text("SHOW statement_timeout")).scalar() == "5s"
+        params = conn.connection.dbapi_connection.info.get_parameters()
+        assert {k: params.get(k) for k in ("connect_timeout", "keepalives", "keepalives_idle",
+                                           "keepalives_interval", "keepalives_count", "tcp_user_timeout")} == {
+            "connect_timeout": "5", "keepalives": "1", "keepalives_idle": "5", "keepalives_interval": "2",
+            "keepalives_count": "2", "tcp_user_timeout": "10000"}
+    finally:
+        conn.close()
+    assert conn is not None and pg.pool.checkedout() == 0  # not a connection of the app's pool
+
+
+def test_held_cleared_before_on_lost_when_the_connection_dies(pg):
+    lock, stop, events = SingletonLock(pg, retry_s=RETRY_S), threading.Event(), []
+    thread = threading.Thread(target=lock.run, args=(lambda: events.append(("acquired", lock.held.is_set())),
+                                                     lambda: events.append(("lost", lock.held.is_set())), stop))
+    thread.start()
+    try:
+        assert _wait_for(lambda: events)
+        [pid] = _holder_pids(pg)
+        with pg.connect() as conn:
+            conn.execute(sa.text("SELECT pg_terminate_backend(:p)"), {"p": pid})
+        assert _wait_for(lambda: len(events) >= 2)
+        assert events[:2] == [("acquired", True), ("lost", False)]
+        assert _wait_for(lambda: len(events) >= 3) and events[2] == ("acquired", True)  # and it takes it again
+    finally:
+        stop.set()
+        thread.join(10)
+    assert not thread.is_alive() and not lock.held.is_set() and _try_lock(pg)
+
+
+class Stubborn:
+    """A worker stuck (in a long AWS call, say) that ignores its stop Event until the test opens `gate`."""
+
+    gate = threading.Event()
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def run_forever(self, stop):
+        Stubborn.gate.wait(30)
+
+
+def test_lock_kept_until_stubborn_workers_exit(make_executor, pg, monkeypatch):
+    monkeypatch.setattr(app_module, "Worker", Stubborn)
+    Stubborn.gate = threading.Event()
+    app = make_executor(drain_log_s=0.05)
+    client = TestClient(app)
+    client.__enter__()
+    assert _wait_for(lambda: _healthy(client))
+    closing = threading.Thread(target=client.__exit__, args=(None, None, None))
+    closing.start()  # shutdown: on_lost waits for the workers before the lock is released
+    try:
+        assert _wait_for(lambda: len(app.state.draining) == 2)
+        time.sleep(RETRY_S * 3)
+        assert closing.is_alive() and not _try_lock(pg)  # no other executor can take over yet
+    finally:
+        Stubborn.gate.set()
+    closing.join(10)
+    assert not closing.is_alive() and app.state.draining == []
+    assert _try_lock(pg)
