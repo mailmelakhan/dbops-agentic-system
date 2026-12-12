@@ -75,6 +75,8 @@ TEXT_MAX = 80
 
 
 def _per_call(ms) -> str:
+    if ms is None:
+        return "n/a"
     return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{round(ms)} ms"
 
 
@@ -97,7 +99,8 @@ def render_slow_statements(identifier: str, region: str | None = None, kind: str
     if not rows:
         st.caption("No slow statements.")
     for r in rows[:SLOW_TOP]:
-        calls = round(r["calls_per_sec"] * 3600)
+        cps = r.get("calls_per_sec")
+        calls = "n/a" if cps is None else round(cps * 3600)
         st.markdown(f"**{_per_call(r['avg_ms_per_call'])}** per call · {calls} calls · {_safe_line(_first_line(r['text']))}",
                     unsafe_allow_html=True)
     pages = st.session_state.get("pages")

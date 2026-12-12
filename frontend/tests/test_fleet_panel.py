@@ -359,3 +359,10 @@ def test_statement_text_is_escaped(panel, monkeypatch):
     at = _open(panel, "prod-orders-db", monkeypatch)
     line = next(m.value for m in at.markdown if "calls" in m.value)
     assert "&lt;b&gt;" in line and r"\*\*x\*\*" in line and "<b>" not in line
+
+
+def test_expansion_tolerates_null_call_rate(panel, monkeypatch):
+    _slow(monkeypatch, [_stmt("select 1", avg=None, cps=None)])
+    at = _open(panel, "prod-orders-db", monkeypatch)
+    assert not at.exception
+    assert any("n/a calls" in m.value and "select 1" in m.value for m in at.markdown)
