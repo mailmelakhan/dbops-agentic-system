@@ -4,11 +4,11 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src/dbops_frontend"
 
 
-def test_only_approvals_view_uses_executor():
+def test_only_approvals_and_users_views_use_executor():
     users = {p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")
              if re.search(r"executor_client|ExecutorApi", p.read_text())}
-    assert users <= {"clients.py", "api/__init__.py", "api/executor.py", "views/approvals.py"}
-    assert "views/approvals.py" in users
+    assert users <= {"clients.py", "api/__init__.py", "api/executor.py", "views/approvals.py", "views/users.py"}
+    assert {"views/approvals.py", "views/users.py"} <= users
 
 
 def test_chat_view_has_no_execute_control():

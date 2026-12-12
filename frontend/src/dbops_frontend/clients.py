@@ -27,6 +27,6 @@ def health_client(timeout: float = 5.0) -> HealthApi:
 
 
 def executor_client() -> ExecutorApi:
-    """Only the Approvals view may call this."""
+    """Only the Approvals and Users views may call this."""
     s = load_settings()
     return ExecutorApi(s.executor_url, _username(), s.service_token, bearer=bearer_token())

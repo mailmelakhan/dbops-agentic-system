@@ -2,9 +2,10 @@ import streamlit as st
 
 from dbops_frontend.api.agent import AgentApi
 from dbops_frontend.api.base import ApiError, ServiceUnavailable
+from dbops_frontend.auth import Role
 from dbops_frontend.config import load_settings
 from dbops_frontend.session import bearer_token
-from dbops_frontend.views import approvals, audit_reports, chat, slow_queries
+from dbops_frontend.views import approvals, audit_reports, chat, slow_queries, users
 
 
 def approvals_title(pending: int) -> str:
@@ -31,5 +32,8 @@ def build_navigation(pending: int):
         "slow_queries": st.Page(slow_queries.render, title="Slow queries", icon="🐢", url_path="slow-queries"),
         "audit": st.Page(audit_reports.render, title="Audit & reports", icon="📜", url_path="audit"),
     }
+    user = st.session_state.get("user")
+    if user is not None and user.role is Role.PRIVILEGED:
+        pages["users"] = st.Page(users.render, title="Users", icon="👥", url_path="users")
     st.session_state["pages"] = pages
     return st.navigation(list(pages.values()))
