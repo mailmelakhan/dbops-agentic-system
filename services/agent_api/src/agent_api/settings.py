@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dbops_core.auth import AuthConfig
+from dbops_core.db import database_url_from_env
 
 DEFAULT_MCP_TOOL_ALLOWLIST = (
     "call_aws,aws___call_aws,search_documentation,aws___search_documentation,"
@@ -40,7 +41,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if auth.mode == "cognito" and not auth.internal_token:
         raise RuntimeError("AUTH_MODE=cognito requires DBOPS_INTERNAL_TOKEN")
     return Settings(
-        database_url=env.get("DATABASE_URL", ""),
+        database_url=database_url_from_env(env, required=False),
         # A LiteLLM model string: <provider>/<model>. The provider's key comes from its usual variable
         # (DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, ...) unless LLM_API_KEY overrides it.
         llm_model=env.get("LLM_MODEL", "deepseek/deepseek-chat").strip(),

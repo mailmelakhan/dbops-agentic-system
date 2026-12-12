@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dbops_core.auth import AuthConfig
+from dbops_core.db import database_url_from_env
 
 
 def _csv(value: str) -> tuple[str, ...]:
@@ -26,7 +27,7 @@ class ExecutorSettings:
 
 def load_settings(env: Mapping[str, str]) -> ExecutorSettings:
     return ExecutorSettings(
-        database_url=env.get("DATABASE_URL", ""),
+        database_url=database_url_from_env(env, required=False),
         users_file=Path(env.get("DBOPS_USERS_FILE", "/config/users.yaml")),
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
         scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),

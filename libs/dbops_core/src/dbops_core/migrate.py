@@ -1,4 +1,4 @@
-"""Run Alembic migrations. `dbops-migrate` reads DATABASE_URL, upgrades to head and exits non-zero on failure."""
+"""Run Alembic migrations. `dbops-migrate` reads DATABASE_URL or DB_*, upgrades to head and exits non-zero on failure."""
 
 import os
 import sys
@@ -6,7 +6,7 @@ import sys
 from alembic import command
 from alembic.config import Config
 
-from dbops_core.db import make_engine
+from dbops_core.db import database_url_from_env, make_engine
 
 
 def _config() -> Config:
@@ -27,9 +27,10 @@ def upgrade(url: str) -> None:
 
 
 def main() -> None:
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        print("dbops-migrate: DATABASE_URL is not set", file=sys.stderr)
+    try:
+        url = database_url_from_env(os.environ)
+    except RuntimeError as exc:
+        print(f"dbops-migrate: {exc}", file=sys.stderr)
         sys.exit(2)
     try:
         upgrade(url)
