@@ -340,7 +340,8 @@ def test_get_database_health_uses_production_health_wiring(world, settings, stor
     run_id = w.run()
     finished = next(e for e in w.events(run_id) if e["type"] == "tool_call_finished")
     assert finished["status"] == "ok" and finished["result"]["database"]["health_score"] == 40
-    assert [r.url.path for r in seen] == ["/fleet", "/fleet/prod-a/recommendations"]
+    assert [r.url.path for r in seen] == ["/fleet", "/fleet/prod-a/recommendations",
+                                              "/fleet/prod-a/slow-queries"]
     for r in seen:
         assert r.url.host == "health.internal" and r.url.port == 9000
         assert r.headers["x-dbops-service-token"] == "prod-token" and r.headers["x-dbops-user"] == "lakhan"
