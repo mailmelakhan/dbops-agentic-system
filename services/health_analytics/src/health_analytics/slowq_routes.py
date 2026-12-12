@@ -4,16 +4,20 @@ set keeps its samples until they are pruned, but never appears)."""
 
 from __future__ import annotations
 
+import logging
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
+from dbops_core import reports as core_reports
 from dbops_core.db import iso
 from dbops_core.errors import ApiProblem
 from dbops_core.identity import CallerDep
 from dbops_core.schema import health_current, slow_query_statements, slow_query_windows
 from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel
 
 from health_analytics import rows, slowq_store
 from health_analytics.config import HealthConfig
@@ -21,6 +25,7 @@ from health_analytics.model import SlowStat
 from health_analytics.routes import _engine, _fresh_as_of, _now
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168}
 SORTS = ("avg_ms_per_call", "load_share", "calls_per_sec")
@@ -208,3 +213,54 @@ def fleet_slow_queries(identifier: str, request: Request, _: CallerDep, region: 
     with _engine(request).connect() as conn:
         key = rows.resolve(conn, identifier, region=region, kind=kind)
         return _respond(request, conn, window, sort, {"row": key}, min_calls)
+
+
+class SlowReportBody(BaseModel):
+    identifier: str | None = None
+    region: str | None = None
+    kind: str | None = None
+    env: str | None = None
+    window: str = DEFAULT_WINDOW
+
+
+@router.post("/reports/slow-queries", status_code=202)
+def start_slow_report(request: Request, caller: CallerDep, body: SlowReportBody):
+    from health_analytics import slowq_report  # slowq_report imports this module
+
+    slowq_report.check_window(body.window)
+    if not body.identifier and not body.env:
+        raise ApiProblem(400, "bad_request", "Give an identifier or an env")
+    engine = _engine(request)
+    cfg: HealthConfig = request.app.state.cfg
+    now = _now(request)
+    with engine.connect() as conn:  # 404 / 409 before a report row exists
+        name = rows.resolve(conn, body.identifier, region=body.region, kind=body.kind).identifier \
+            if body.identifier else None
+    with engine.begin() as conn:
+        report_id = core_reports.create_report(conn, kind="slow_queries",
+                                               title=slowq_report.title(name or None, body.env, body.window),
+                                               created_by=caller.username, now=now)
+    params = {"identifier": body.identifier, "region": body.region, "kind": body.kind, "env": body.env,
+              "window": body.window, "now": now, "min_calls": default_min_calls(cfg, body.window)}
+    thread = threading.Thread(target=_build_slow_report, args=(engine, report_id, params),
+                              name=f"report-{report_id}", daemon=True)
+    request.app.state.report_threads = [t for t in request.app.state.report_threads if t.is_alive()] + [thread]
+    thread.start()
+    return {"report_id": report_id}
+
+
+def _build_slow_report(engine: sa.Engine, report_id: str, params: dict) -> None:
+    from health_analytics import slowq_report
+
+    try:
+        with engine.connect() as conn:
+            files = slowq_report.build_slow_report(conn, **params)
+        with engine.begin() as conn:
+            core_reports.finish_report(conn, report_id, files)
+    except Exception as exc:
+        log.exception("slow-query report %s failed", report_id)
+        try:
+            with engine.begin() as conn:
+                core_reports.fail_report(conn, report_id, f"internal error: {type(exc).__name__}")
+        except Exception:
+            log.exception("could not mark slow-query report %s failed", report_id)
