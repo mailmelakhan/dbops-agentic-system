@@ -60,8 +60,10 @@ class StatementSample:
 
 @dataclass(frozen=True)
 class SessionReading:
-    """PI session counters over one window. Series are per minute, oldest first; None when PI doesn't report the
-    counter, with the reason in `unavailable` (field name -> reason). A missing counter never reads as zero."""
+    """PI session counters over the last 5 minutes (the reader cuts them to that span whatever the sample window).
+    Series are per minute, oldest first, and deadlocks/row_lock_waits are sums over the same 5 minutes; None when PI
+    doesn't report the counter, with the reason in `unavailable` (field name -> reason). A missing counter never reads
+    as zero."""
 
     blocked: list[float] | None = None
     blocked_source: Literal["counter", "lock_wait_load"] | None = None

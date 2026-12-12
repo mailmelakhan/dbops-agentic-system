@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from health_analytics.baseline import BaselineResult
-from health_analytics.checks import _NO_SESSIONS, _pi_reason, idle_sessions, idle_share
+from health_analytics.checks import _NO_SESSIONS, LAST_MINUTES, _pi_reason, idle_sessions, idle_share
 from health_analytics.config import HealthConfig
 from health_analytics.forecast import ForecastResult
 from health_analytics.model import CheckResult, DbReading, SlowStat
@@ -222,7 +222,8 @@ def _blocking(r: DbReading, checks: list[CheckResult]) -> dict | None:
     if top:
         evidence.append("Top lock waits: " + ", ".join(top))
     if r.sessions is not None and r.sessions.deadlocks:
-        evidence.append(f"Deadlocks in the last hour: {r.sessions.deadlocks:.0f}")
+        # the reader cuts the session counters to the last LAST_MINUTES minutes: label the sum with that span
+        evidence.append(f"Deadlocks in the last {LAST_MINUTES} min: {r.sessions.deadlocks:.0f}")
     return _rec(BLOCKING, c.level, evidence)
 
 

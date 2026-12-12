@@ -208,7 +208,7 @@ def test_blocking_rec_lists_lock_waiting_statements(cfg):
     assert "SELECT 2" in ev[1] and "user batch" in ev[1] and "SELECT 1" in ev[2]
     assert not any("SELECT 3" in e for e in ev)
     assert "Top lock waits: Lock:tuple, Lock:transactionid" in ev
-    assert ev[-1] == "Deadlocks in the last hour: 2"
+    assert ev[-1] == "Deadlocks in the last 5 min: 2"  # the counters cover the last 5 minutes, not the hour
     assert "sys.innodb_lock_waits" in rec["suggested_action"]
 
 
