@@ -33,7 +33,7 @@ class HealthClient:
             raise HealthUnavailable("health-analytics unavailable: unreadable response") from exc
 
     def database_health(self, username: str, db: ScopedDb, *, cluster_managed: bool) -> dict:
-        """The fleet row and recommendations for a database. An Aurora member answers with its cluster's when the
+        """The fleet row (with its sessions), recommendations and top 5 slow statements for a database. An Aurora member answers with its cluster's when the
         cluster is itself managed (`cluster_managed`); a member tagged on its own has its own row."""
         kind, identifier = ("cluster", db.cluster) if db.cluster and cluster_managed else (db.kind, db.identifier)
         fleet = self._get(username, "/fleet")
@@ -42,4 +42,10 @@ class HealthClient:
         if row is None:
             raise HealthUnavailable(f"health-analytics has no data for {identifier} yet")
         recs = self._get(username, f"/fleet/{identifier}/recommendations", {"region": db.region, "kind": kind})
-        return {"database": row, "recommendations": recs}
+        try:
+            slow = self._get(username, f"/fleet/{identifier}/slow-queries",
+                             {"window": "1h", "region": db.region, "kind": kind})
+            slow_statements = list(slow["rows"])[:5]
+        except (HealthUnavailable, KeyError, TypeError):
+            slow_statements = []  # health still answers without them
+        return {"database": row, "recommendations": recs, "slow_statements": slow_statements}

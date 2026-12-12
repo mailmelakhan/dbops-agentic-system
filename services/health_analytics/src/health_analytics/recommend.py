@@ -3,31 +3,48 @@
 from __future__ import annotations
 
 from health_analytics.baseline import BaselineResult
+from health_analytics.checks import _NO_SESSIONS, LAST_MINUTES, _pi_reason, idle_sessions, idle_share
 from health_analytics.config import HealthConfig
 from health_analytics.forecast import ForecastResult
-from health_analytics.model import CheckResult, DbReading
+from health_analytics.model import CheckResult, DbReading, SlowStat
+from health_analytics.pi_stats import LOCK_WAIT_PREFIXES
 
 STORAGE = "Increase storage or enable storage autoscaling"
 UPGRADE = "Upgrade instance size"
 HIGH_CPU = "Investigate high CPU"
 POOLER = "Add a connection pooler (RDS Proxy or PgBouncer)"
 BACKUPS = "Enable automated backups"
+SLOW = "Review slow statement with the owning team"
+BLOCKING = "Find the blocking session"
+OPEN_TXN = "Review transactions left open"
 PI_OFF = "Performance Insights is off; top statements unavailable"
 PI_UNAVAILABLE = "Performance Insights unavailable (read failed)"
 _SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2}
 _MAX_SHARE = 0.5
 _TOP_STATEMENTS = 5
+_SLOW_STATEMENTS = 3
+_LOCK_STATEMENTS = 3
+_LOCK_EVENTS = 3
 _SUGGESTED = {
     STORAGE: "Raise the allocated storage or enable storage autoscaling before the volume fills.",
     UPGRADE: "Move to a larger instance class, since CPU is saturated and no single statement explains it.",
     HIGH_CPU: "Review the heaviest statements and recent changes driving CPU.",
     POOLER: "Put RDS Proxy or PgBouncer in front of the database to cap and reuse connections.",
+    SLOW: "Share the slow-query report with the team that owns user <user>.",
+    BLOCKING: ("DB Ops can't see which session holds the lock. On the database, run `pg_blocking_pids()` / "
+               "`pg_locks` (Postgres) or `sys.innodb_lock_waits` (MySQL), then contact the team that owns the "
+               "blocking user."),
+    OPEN_TXN: ("An application opened a transaction and stopped without committing. It holds locks and stops "
+               "cleanup of old rows. Find it in `pg_stat_activity` (state `idle in transaction`) and tell the "
+               "owning team. Setting `idle_in_transaction_session_timeout` limits the damage; that's a parameter "
+               "change, not a DB Ops change type today."),
     BACKUPS: "Set a backup retention period of at least 1 day so the database can be restored.",
 }
 
 
-def _rec(title: str, severity: str, evidence: list[str]) -> dict:
-    return {"title": title, "severity": severity, "evidence": evidence, "suggested_action": _SUGGESTED[title]}
+def _rec(title: str, severity: str, evidence: list[str], action: str | None = None) -> dict:
+    return {"title": title, "severity": severity, "evidence": evidence,
+            "suggested_action": action or _SUGGESTED[title]}
 
 
 def _check(checks: list[CheckResult], name: str) -> CheckResult | None:
@@ -106,12 +123,115 @@ def _high_cpu(r: DbReading, checks: list[CheckResult], baselines: dict[str, Base
     return _rec(HIGH_CPU, "critical" if p is not None and p >= t.critical else "warning", evidence)
 
 
-def _pooler(checks: list[CheckResult], cfg: HealthConfig) -> dict | None:
+def _idle_line(r: DbReading) -> tuple[str, float | None]:
+    """The idle-sessions evidence line and the idle share (None when unknown)."""
+    s = r.sessions
+    share = idle_share(s, r.engine) if s is not None else None
+    if s is not None and share is not None:
+        idle, total = idle_sessions(s, r.engine)
+        assert idle is not None and total is not None
+        return (f"Idle sessions: {idle:.0f} of {total:.0f} ({share * 100:.0f}%, last 5 min, Performance Insights)",
+                share)
+    why = _pi_reason(r)
+    if why is None:
+        why = _NO_SESSIONS if s is None else (s.unavailable.get("idle") or s.unavailable.get("total")
+                                              or "Performance Insights reported no idle or total session counts")
+    return f"Idle sessions: unknown ({why})", None
+
+
+def _pooler(r: DbReading, checks: list[CheckResult], cfg: HealthConfig) -> dict | None:
     c = _check(checks, "connections")
     if c is None or c.value is None or c.value < cfg.thresholds["connections_pct"].warning:
         return None
+    line, share = _idle_line(r)
+    if share is not None and share < cfg.idle_share_min:
+        return None
     return _rec(POOLER, "warning", [f"Connections peaked at {c.value:.0f}% of max_connections over 1 h (CloudWatch)",
-                                    "Idle-session count not checked until part 5"])
+                                    line])
+
+
+def _fmt_ms(ms: float) -> str:
+    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
+
+
+def _top(items: list[dict]) -> dict | None:
+    return max(items, key=lambda x: x.get("share") or 0.0) if items else None
+
+
+def _slow_lines(s: SlowStat) -> str:
+    parts = []
+    if s.avg_ms_per_call is not None:
+        parts.append(f"{_fmt_ms(s.avg_ms_per_call)} per call")
+    if s.calls_per_hour is not None:
+        parts.append(f"{s.calls_per_hour:.0f} calls in the last hour")
+    if s.rows_per_call is not None:
+        parts.append(f"{s.rows_per_call:.0f} rows per call")
+    users = [f"{u['user']} {u['share'] * 100:.0f}%" for u in s.users[:3] if u.get("user")]
+    if users:
+        parts.append("users " + ", ".join(users))
+    w = _top(s.waits)
+    if w is not None and w.get("wait_event"):
+        parts.append(f"top wait {w['wait_event']} {(w.get('share') or 0) * 100:.0f}%")
+    if s.no_index_used:
+        parts.append("ran without an index")
+    text = " ".join(s.text.split())
+    text = text if len(text) <= 120 else text[:119] + "…"
+    return f"{', '.join(parts)}: {text}"
+
+
+def _slow(r: DbReading, checks: list[CheckResult], cfg: HealthConfig) -> dict | None:
+    c = _check(checks, "slow_queries")
+    if c is None or c.level not in ("warning", "critical"):
+        return None
+    t = cfg.thresholds["slow_query_ms"].warning
+    slow = sorted((s for s in r.slow_hour if s.avg_ms_per_call is not None and s.avg_ms_per_call >= t
+                   and s.calls_per_hour is not None and s.calls_per_hour >= cfg.min_calls_per_hour),
+                  key=lambda s: s.avg_ms_per_call or 0.0, reverse=True)[:_SLOW_STATEMENTS]
+    if not slow:
+        return None
+    user = next((u["user"] for u in slow[0].users if u.get("user")), None)
+    action = _SUGGESTED[SLOW].replace("user <user>", f"user {user}") if user else \
+        "Share the slow-query report with the team that owns this database."
+    return _rec(SLOW, c.level, [_slow_lines(s) for s in slow], action)
+
+
+def _is_lock(wait: str) -> bool:
+    return wait.startswith(("Lock:", *LOCK_WAIT_PREFIXES))
+
+
+def _blocking(r: DbReading, checks: list[CheckResult]) -> dict | None:
+    c = _check(checks, "blocked_sessions")
+    if c is None or c.level not in ("warning", "critical"):
+        return None
+    evidence = [c.evidence] if c.evidence else []
+    ranked = []
+    events: dict[str, float] = {}
+    for s in r.slow_hour:
+        lock = [w for w in s.waits if w.get("wait_event") and _is_lock(str(w["wait_event"]))]
+        aas = sum((w.get("share") or 0.0) for w in lock) * (s.load_share or 0.0)
+        for w in lock:
+            events[w["wait_event"]] = events.get(w["wait_event"], 0.0) + (w.get("share") or 0.0) * (s.load_share or 0.0)
+        if lock and aas > 0:
+            ranked.append((aas, s))
+    for _, s in sorted(ranked, key=lambda x: -x[0])[:_LOCK_STATEMENTS]:
+        user = next((u["user"] for u in s.users if u.get("user")), None)
+        who = f" (user {user})" if user else ""
+        text = " ".join(s.text.split())
+        evidence.append(f"Waiting on locks{who}: {text if len(text) <= 120 else text[:119] + '…'}")
+    top = sorted(events, key=lambda e: -events[e])[:_LOCK_EVENTS]
+    if top:
+        evidence.append("Top lock waits: " + ", ".join(top))
+    if r.sessions is not None and r.sessions.deadlocks:
+        # the reader cuts the session counters to the last LAST_MINUTES minutes: label the sum with that span
+        evidence.append(f"Deadlocks in the last {LAST_MINUTES} min: {r.sessions.deadlocks:.0f}")
+    return _rec(BLOCKING, c.level, evidence)
+
+
+def _open_txn(checks: list[CheckResult]) -> dict | None:
+    c = _check(checks, "open_transactions")
+    if c is None or c.level not in ("warning", "critical"):
+        return None
+    return _rec(OPEN_TXN, c.level, [c.evidence] if c.evidence else [])
 
 
 def _backups(r: DbReading) -> dict | None:
@@ -127,7 +247,8 @@ def _sort(recs: list[dict]) -> list[dict]:
 def recommendations(reading: DbReading, checks: list[CheckResult], baselines: dict[str, BaselineResult],
                     fc: ForecastResult, cfg: HealthConfig) -> list[dict]:
     found = [_storage(fc, cfg), _upgrade(reading, cfg), _high_cpu(reading, checks, baselines, cfg),
-             _pooler(checks, cfg), _backups(reading)]
+             _slow(reading, checks, cfg), _blocking(reading, checks), _open_txn(checks),
+             _pooler(reading, checks, cfg), _backups(reading)]
     return _sort([x for x in found if x])
 
 

@@ -5,10 +5,16 @@ health:
     connections_pct:       {warning: 75, critical: 90}
     freeable_mem_pct:      {warning: 20, critical: 10, direction: below}
     latency_ms:            {warning: 20, critical: 50}
-    longest_txn_seconds:   {warning: 300, critical: 900}   # part 5 (needs a database login)
-    blocked_sessions:      {warning: 5, critical: 20}      # part 5
+    longest_txn_seconds:   {warning: 300, critical: 900}
+    blocked_sessions:      {warning: 5, critical: 20}
+    slow_query_ms:         {warning: 1000, critical: 5000}
   baseline: {window_days: 7, min_hours: 24, sigma: 3}
   storage_forecast: {fit_days: 14, alert_days_to_full: 14}
+  slow_queries:
+    min_calls_per_hour: 5      # ignore statements that ran fewer times than this in the last hour
+    list_limit: 100            # rows the fleet list returns at most
+  pooler:
+    idle_share_min: 0.5        # the pooler rule needs at least this share of sessions idle
 alarms:
   period_seconds: 60
   datapoints_to_alarm: 3

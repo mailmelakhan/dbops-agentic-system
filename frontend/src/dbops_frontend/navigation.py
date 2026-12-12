@@ -3,7 +3,7 @@ import streamlit as st
 from dbops_frontend.api.agent import AgentApi
 from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.config import load_settings
-from dbops_frontend.views import approvals, audit_reports, chat
+from dbops_frontend.views import approvals, audit_reports, chat, slow_queries
 
 
 def approvals_title(pending: int) -> str:
@@ -27,6 +27,7 @@ def build_navigation(pending: int):
     pages = {
         "chat": st.Page(chat.render, title="Chat", icon="💬", url_path="chat", default=True),
         "approvals": st.Page(approvals.render, title=approvals_title(pending), icon="✅", url_path="approvals"),
+        "slow_queries": st.Page(slow_queries.render, title="Slow queries", icon="🐢", url_path="slow-queries"),
         "audit": st.Page(audit_reports.render, title="Audit & reports", icon="📜", url_path="audit"),
     }
     st.session_state["pages"] = pages

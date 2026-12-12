@@ -48,7 +48,10 @@ class ContractChecker:
 
     def check(self, service: str, method: str, path: str, status: int, body) -> None:
         doc = self.docs[service]
-        schema = doc["paths"][path][method]["responses"][str(status)]["content"]["application/json"]["schema"]
+        response = doc["paths"][path][method]["responses"][str(status)]
+        if "$ref" in response:  # a shared response under components/responses
+            response = doc["components"]["responses"][response["$ref"].rsplit("/", 1)[-1]]
+        schema = response["content"]["application/json"]["schema"]
         Draft202012Validator({**schema, "components": doc["components"]}).validate(body)
 
 

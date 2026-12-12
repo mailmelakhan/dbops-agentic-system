@@ -21,7 +21,7 @@
     {
       "Sid": "ReadPerformanceInsights",
       "Effect": "Allow",
-      "Action": ["pi:GetResourceMetrics", "pi:DescribeDimensionKeys"],
+      "Action": ["pi:GetResourceMetrics", "pi:DescribeDimensionKeys", "pi:ListAvailableResourceMetrics"],
       "Resource": "arn:aws:pi:*:*:metrics/rds/*"
     },
     {

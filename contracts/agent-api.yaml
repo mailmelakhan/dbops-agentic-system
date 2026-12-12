@@ -593,7 +593,7 @@ components:
       required: [id, kind, title, status, error, created_at, created_by, formats]
       properties:
         id: { type: string }
-        kind: { type: string, enum: [restore_test, fleet_health, change_history] }
+        kind: { type: string, enum: [restore_test, fleet_health, change_history, slow_queries] }
         title: { type: string }
         status: { type: string, enum: [generating, ready, failed] }
         error: { type: [string, "null"] }

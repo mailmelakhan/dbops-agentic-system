@@ -108,3 +108,27 @@ def test_settings_read_env_each_call(monkeypatch, tmp_path):
     assert load_settings().agent_api_url == "http://a"
     monkeypatch.setenv("AGENT_API_URL", "http://b")
     assert load_settings().agent_api_url == "http://b"
+
+
+def test_slow_query_calls(api):
+    h = api(HealthApi, "amit")
+    body = h.slow_queries(window="1h", sort="calls_per_sec", env="prod")
+    assert {"as_of", "window_start", "window_end", "rows", "unavailable"} <= body.keys()
+    assert body["rows"][0]["calls_per_sec"] == 140.0 and all(r["env"] == "prod" for r in body["rows"])
+    assert {r["identifier"] for r in h.slow_queries(identifier="prod-orders-db")["rows"]} == {
+        "prod-orders-db-1", "prod-orders-db-2"}
+    assert {r["cluster"] for r in h.fleet_slow_queries("prod-orders-db")["rows"]} == {"prod-orders-db"}
+    assert h.start_slow_query_report(identifier="prod-orders-db").startswith("rep-")
+    assert h.start_slow_query_report(env="prod", window="7d").startswith("rep-")
+
+
+def test_slow_queries_drops_none_filters():
+    seen = {}
+
+    def handler(req):
+        seen["url"] = str(req.url)
+        return httpx.Response(200, json={"rows": []})
+
+    HealthApi("http://h", "amit", "s", client=httpx.Client(transport=httpx.MockTransport(handler))).slow_queries(
+        env="prod", engine=None)
+    assert seen["url"] == "http://h/slow-queries?window=24h&sort=avg_ms_per_call&env=prod"

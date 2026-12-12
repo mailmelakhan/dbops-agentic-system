@@ -50,9 +50,9 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
 
     @tool
     def get_database_health(identifier: str) -> Any:
-        """Health of one managed database from health-analytics: score, alarms, storage forecast, backups and
-        ranked recommendations. Use it for "why is X red" or "what should I do about X". An Aurora instance
-        answers with its cluster's health when the cluster is managed.
+        """Health of one managed database from health-analytics: score, alarms, storage forecast, backups,
+        slow statements and session counts, and ranked recommendations. Use it for "why is X red" or "what should I do about X". An Aurora
+        instance answers with its cluster's health when the cluster is managed.
 
         Args:
             identifier: The database (instance or cluster) identifier.

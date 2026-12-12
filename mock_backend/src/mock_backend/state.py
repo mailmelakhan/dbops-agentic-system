@@ -13,6 +13,8 @@ class MockState:
     as_of: datetime
     last_refresh: datetime | None = None
     recommendations: dict[str, list[dict]] = field(default_factory=dict)
+    slow_queries: list[dict] = field(default_factory=list)  # SlowStatement dicts plus "_hours_ago" (last seen)
+    slow_unavailable: list[dict] = field(default_factory=list)  # {identifier, region, reason}
     change_requests: dict[str, dict] = field(default_factory=dict)
     next_cr_number: int = 145
     conversations: dict[str, dict] = field(default_factory=dict)

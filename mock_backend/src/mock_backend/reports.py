@@ -98,6 +98,21 @@ def fleet_health_builder(state: MockState, env: str | None) -> Callable[[], dict
     return build
 
 
+def slow_queries_builder(state: MockState, identifier: str | None, env: str | None,
+                         title: str) -> Callable[[], dict[str, str]]:
+    columns = ["identifier", "cluster", "statement_id", "avg_ms_per_call", "calls_per_sec", "load_share", "text"]
+
+    def build() -> dict[str, str]:
+        rows = [s for s in state.slow_queries
+                if (identifier is None or identifier in (s["identifier"], s["cluster"]))
+                and (env is None or s["env"] == env)]
+        rows.sort(key=lambda s: -(s["avg_ms_per_call"] or 0.0))
+        rows = [{k: v for k, v in s.items() if not k.startswith("_")} for s in rows[:25]]
+        return {"csv": _csv(rows, columns), "md": _md_table(title, rows, columns, intro=f"As of {iso(state.as_of)}")}
+
+    return build
+
+
 def restore_test_builder(cr: dict) -> Callable[[], dict[str, str]]:
     def build() -> dict[str, str]:
         rows = [{"step": p["step"], "state": p["state"], "at": p["at"]} for p in cr["progress"]]

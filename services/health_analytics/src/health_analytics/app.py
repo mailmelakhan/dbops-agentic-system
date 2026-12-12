@@ -17,7 +17,7 @@ from dbops_core.identity import load_roles
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from health_analytics import routes
+from health_analytics import routes, slowq_routes
 from health_analytics.config import HealthConfig
 from health_analytics.settings import HealthSettings
 
@@ -120,4 +120,5 @@ def create_app(settings: HealthSettings, engine: sa.Engine, cfg: HealthConfig, *
         return JSONResponse({"ok": ok, "db": db_ok, "threads": threads}, status_code=200 if ok else 503)
 
     app.include_router(routes.router)
+    app.include_router(slowq_routes.router)
     return app

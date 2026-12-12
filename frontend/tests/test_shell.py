@@ -36,7 +36,7 @@ def test_login_lands_on_chat_with_panel(shell):
     assert any("Lakhan" in m.value and "PRIVILEGED" in m.value for m in at.sidebar.markdown)
     assert at.header[0].value == "Chat"
     assert any("need attention" in m.value for m in at.markdown)
-    assert list(at.session_state["pages"]) == ["chat", "approvals", "audit"]
+    assert list(at.session_state["pages"]) == ["chat", "approvals", "slow_queries", "audit"]
 
 
 def test_logout(shell):

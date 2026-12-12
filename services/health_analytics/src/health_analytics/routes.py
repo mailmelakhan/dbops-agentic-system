@@ -1,4 +1,4 @@
-"""The health-analytics API (contracts/health-analytics.yaml 0.2.0), all reads from Postgres `health_current`."""
+"""The health-analytics API (contracts/health-analytics.yaml 0.3.0), all reads from Postgres `health_current`."""
 
 from __future__ import annotations
 

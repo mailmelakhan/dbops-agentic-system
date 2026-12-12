@@ -14,6 +14,7 @@ MEMBER = ScopedDb("us-east-1", "aur-1", "instance", "aurora-postgresql", "db.r6g
 ROW = {"region": "us-east-1", "kind": "instance", "identifier": "prod-a", "health_score": 40}
 CLUSTER_ROW = {"region": "us-east-1", "kind": "cluster", "identifier": "aur", "health_score": 90}
 RECS = [{"id": "r1", "title": "Add storage"}]
+SLOW = [{"statement_id": f"s{i}", "text": f"select {i}", "avg_ms_per_call": 100 - i} for i in range(7)]
 
 
 # a member tagged on its own, whose cluster isn't in the managed set: health-analytics gives it its own row
@@ -28,7 +29,8 @@ class Scope:
 
 
 class Health(httpx.BaseTransport):
-    def __init__(self, fleet=None, status=200, body=None, boom=False):
+    def __init__(self, fleet=None, status=200, body=None, boom=False, slow_mode=None):
+        self.slow_mode = slow_mode
         self.requests: list[httpx.Request] = []
         self.fleet, self.status, self.body, self.boom = fleet or [ROW, CLUSTER_ROW], status, body, boom
 
@@ -40,6 +42,15 @@ class Health(httpx.BaseTransport):
             return httpx.Response(self.status, json=self.body)
         if request.url.path == "/fleet":
             return httpx.Response(200, json={"as_of": "2026-12-08T00:00:00.000Z", "databases": self.fleet})
+        if request.url.path.endswith("/slow-queries"):
+            if self.slow_mode == "boom":
+                raise httpx.ConnectError("refused", request=request)
+            if self.slow_mode in ("500", "404"):
+                return httpx.Response(int(self.slow_mode), json={"error": {"message": "nope"}})
+            if self.slow_mode == "junk":
+                return httpx.Response(200, content=b"junk")
+            return httpx.Response(200, json={"as_of": "x", "window_start": "a", "window_end": "b",
+                                             "rows": SLOW, "unavailable": []})
         return httpx.Response(200, json=RECS)
 
 
@@ -60,8 +71,9 @@ def test_offered_to_every_role():
 def test_returns_row_and_recommendations_with_identity_headers():
     h = Health()
     out = tools(h, user="geeta")["get_database_health"](identifier="prod-a")
-    assert out == {"database": ROW, "recommendations": RECS}
-    assert [r.url.path for r in h.requests] == ["/fleet", "/fleet/prod-a/recommendations"]
+    assert out == {"database": ROW, "recommendations": RECS, "slow_statements": SLOW[:5]}
+    assert [r.url.path for r in h.requests] == ["/fleet", "/fleet/prod-a/recommendations",
+                                                "/fleet/prod-a/slow-queries"]
     assert dict(h.requests[1].url.params) == {"region": "us-east-1", "kind": "instance"}
     for r in h.requests:
         assert r.headers["x-dbops-user"] == "geeta" and r.headers["x-dbops-service-token"] == "tok"
@@ -103,3 +115,26 @@ def test_unreachable():
 def test_missing_row():
     out = tools(Health(fleet=[CLUSTER_ROW]))["get_database_health"](identifier="prod-a")
     assert out["status"] == "error" and "no data for prod-a" in text(out)
+
+
+def test_database_health_includes_top5_slow_statements():
+    h = Health()
+    out = tools(h, user="geeta")["get_database_health"](identifier="prod-a")
+    assert out["slow_statements"] == SLOW[:5]
+    req = h.requests[2]
+    assert req.url.path == "/fleet/prod-a/slow-queries"
+    assert dict(req.url.params) == {"window": "1h", "region": "us-east-1", "kind": "instance"}
+    assert req.headers["x-dbops-user"] == "geeta"
+
+
+def test_slow_statements_failure_degrades_to_empty():
+    for mode in ("500", "404", "junk", "boom"):
+        out = tools(Health(slow_mode=mode))["get_database_health"](identifier="prod-a")
+        assert out == {"database": ROW, "recommendations": RECS, "slow_statements": []}, mode
+
+
+def test_prompt_mentions_slow_questions():
+    from agent_api.prompt import system_prompt
+    for role in Role:
+        p = system_prompt(role, Scope().current())
+        assert "what's slow on" in p and "quote the statement" in p

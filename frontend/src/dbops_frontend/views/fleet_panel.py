@@ -2,6 +2,7 @@
 
 import html
 import time
+from urllib.parse import quote
 
 import streamlit as st
 
@@ -69,6 +70,70 @@ def render_alarms(identifier: str, region: str | None = None, kind: str | None =
         st.caption(md_inline(a["description"]))
 
 
+SLOW_TOP = 3
+TEXT_MAX = 80
+
+
+def _per_call(ms) -> str:
+    if ms is None:
+        return "n/a"
+    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{round(ms)} ms"
+
+
+def _first_line(text) -> str:
+    lines = [ln for ln in str(text).splitlines() if ln.strip()]
+    line = " ".join(lines[0].split()) if lines else ""
+    return line[:TEXT_MAX] + ("…" if len(line) > TEXT_MAX else "")
+
+
+def render_slow_statements(identifier: str, region: str | None = None, kind: str | None = None) -> None:
+    st.caption("Slow statements (last hour)")
+    try:
+        rows = health_client(TIMEOUT_S).fleet_slow_queries(identifier, region=region, kind=kind)["rows"]
+    except ServiceUnavailable:
+        st.caption("Slow statements unavailable: health-analytics didn't respond.")
+        return
+    except ApiError as err:
+        st.caption(f"Slow statements unavailable: {md_inline(plain_error(err))}")
+        return
+    if not rows:
+        st.caption("No slow statements.")
+    for r in rows[:SLOW_TOP]:
+        cps = r.get("calls_per_sec")
+        calls = "n/a" if cps is None else round(cps * 3600)
+        st.markdown(f"**{_per_call(r['avg_ms_per_call'])}** per call · {calls} calls · {_safe_line(_first_line(r['text']))}",
+                    unsafe_allow_html=True)
+    pages = st.session_state.get("pages")
+    if pages and "slow_queries" in pages:
+        st.page_link(pages["slow_queries"], label="All slow queries", query_params={"database": identifier})
+    else:
+        st.markdown(f"[All slow queries](slow-queries?database={quote(identifier, safe='')})")
+
+
+def _num(value, fmt="{:.0f}") -> str:
+    return "n/a" if value is None else fmt.format(value)
+
+
+def render_sessions(db: dict) -> None:
+    sessions = db.get("sessions")
+    if not sessions:
+        return
+    prefixed = len(sessions) > 1 or db.get("kind") == "cluster"
+    for s in sessions:
+        if s.get("idle_in_txn_count") is None:
+            txn = "idle in transaction n/a"
+        else:
+            txn = f"idle in transaction {_num(s['idle_in_txn_count'])} (longest {_num(s.get('idle_in_txn_max_seconds'))} s)"
+        share = s.get("idle_share")
+        pct = "n/a" if share is None else f"{round(share * 100)}%"
+        line = f"Blocked {_num(s.get('blocked'))} · {txn} · idle {pct}"
+        if prefixed:
+            line = f"{_safe_line(s['instance'])} · {line}"
+        reasons = s.get("unavailable_reasons") or {}
+        help_text = "; ".join(f"{k}: {v}" for k, v in reasons.items()) or None
+        st.caption(line, help=help_text)
+
+
 def _row_id(db: dict) -> tuple[str, str, str]:
     """A fleet row's identity: identifiers repeat across regions, and an instance and a cluster may share one."""
     return (db.get("region") or "", db.get("kind") or "", db["identifier"])
@@ -114,3 +179,5 @@ def render() -> None:
                 st.caption(storage_line(db["storage"]))
                 render_alarms(ident, region=db.get("region"), kind=db.get("kind"))
                 render_recommendations(ident, db)
+                render_slow_statements(ident, region=db.get("region"), kind=db.get("kind"))
+                render_sessions(db)
