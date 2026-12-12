@@ -129,7 +129,9 @@ def aggregate(conn: sa.Connection, *, start: datetime, end: datetime,
             rows_per_call=nrows / calls if has_calls and nrows is not None else None,
             load_share=load / denom[rid] if denom[rid] > 0 else None,
             users=_top(users, load, "user"), waits=_top(waits, load, "wait_event"),
-            no_index_used=total(rows, "no_index_used")))
+            no_index_used=total(rows, "no_index_used"),
+            load_num=load, load_den=denom[rid] if denom[rid] > 0 else None,
+            user_num=dict(users), wait_num=dict(waits)))
     return dict(out)
 
 
@@ -138,20 +140,21 @@ def _summed(vals: list[float | None]) -> float | None:
     return sum(present) if present else None
 
 
-def _combine(ss: list[SlowStat], weights: list[float], attr: str, key: str) -> list[dict]:
+def _sumdicts(ds: list[dict[str, float]]) -> dict[str, float]:
     acc: dict[str, float] = defaultdict(float)
-    for s, wt in zip(ss, weights):
-        for e in getattr(s, attr):
-            acc[e[key]] += e["share"] * wt
-    wsum = sum(weights)
-    ranked = sorted(acc.items(), key=lambda kv: -kv[1])[:TOP]
-    return [{key: k, "share": v / wsum} for k, v in ranked]
+    for d in ds:
+        for k, v in d.items():
+            acc[k] += v
+    return dict(acc)
+
+
+def _combine(nums: list[dict[str, float]], load: float, key: str) -> list[dict]:
+    return _top(_sumdicts(nums), load, key)
 
 
 def merge_by_text(stats: dict[str, list[SlowStat]], names: dict[str, str]) -> list[tuple[SlowStat, list[str]]]:
     """Merge statements across members by tokenized text. Sums calls, total time, rows and call rate, recomputes the
-    averages, and averages load_share (members share the window, so equal denominators). Users and waits are
-    re-weighted by each member's load_share."""
+    averages, and recomputes load_share as sum(numerators) / sum(denominators), and users/waits from the summed aas x seconds."""
     groups: dict[str, list[tuple[str, SlowStat]]] = {}
     for rid in sorted(stats):
         for s in stats[rid]:
@@ -165,10 +168,8 @@ def merge_by_text(stats: dict[str, list[SlowStat]], names: dict[str, str]) -> li
                            if s.avg_ms_per_call is not None and s.calls is not None])
         nrows = _summed([s.rows_per_call * s.calls for s in ss
                         if s.rows_per_call is not None and s.calls is not None])
-        shares = [s.load_share for s in ss if s.load_share is not None]
-        weights = [s.load_share or 0.0 for s in ss]
-        if sum(weights) <= 0:
-            weights = [1.0] * len(ss)
+        load_num = sum(s.load_num or 0.0 for s in ss)
+        load_den = sum(s.load_den or 0.0 for s in ss)
 
         first = ss[0]
         merged.append((SlowStat(
@@ -176,8 +177,11 @@ def merge_by_text(stats: dict[str, list[SlowStat]], names: dict[str, str]) -> li
             avg_ms_per_call=total_ms / calls if calls and total_ms is not None else None, calls=calls,
             calls_per_sec=_summed([s.calls_per_sec for s in ss]),
             rows_per_call=nrows / calls if calls and nrows is not None else None,
-            load_share=sum(shares) / len(shares) if shares else None,
-            users=_combine(ss, weights, "users", "user"), waits=_combine(ss, weights, "waits", "wait_event"),
+            load_share=load_num / load_den if load_den > 0 else None,
+            users=_combine([s.user_num for s in ss], load_num, "user"),
+            waits=_combine([s.wait_num for s in ss], load_num, "wait_event"),
+            load_num=load_num, load_den=load_den or None,
+            user_num=_sumdicts([s.user_num for s in ss]), wait_num=_sumdicts([s.wait_num for s in ss]),
             no_index_used=_summed([s.no_index_used for s in ss])),
             sorted({names.get(rid, rid) for rid, _ in members})))
     return merged

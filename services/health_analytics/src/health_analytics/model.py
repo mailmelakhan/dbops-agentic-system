@@ -89,6 +89,11 @@ class SlowStat:
     users: list[dict] = field(default_factory=list)
     waits: list[dict] = field(default_factory=list)
     no_index_used: float | None = None
+    # numerators/denominator behind load_share, users and waits (sums of aas x seconds), for merging members
+    load_num: float | None = None
+    load_den: float | None = None
+    user_num: dict[str, float] = field(default_factory=dict)
+    wait_num: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

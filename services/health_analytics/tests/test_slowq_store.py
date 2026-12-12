@@ -94,9 +94,13 @@ def test_write_window_none_is_noop(engine):
 
 
 def test_merge_by_text_sums_members(engine):
-    _put(engine, _reading("db-A", T0, samples=[_s(sid="x1", calls=100, ms=10_000, rows=100, load=0.5)]))
-    _put(engine, _reading("db-B", T0, samples=[_s(sid="y9", calls=300, ms=90_000, rows=300, load=1.0),
-                                               _s(sid="z", text="SELECT 2")]))
+    # writer: total load 10, statement load 1.0; reader: total load 0.1, statement load 0 -> true share 1.0/10.1
+    _put(engine, _reading("db-A", T0, total=10.0, samples=[
+        _s(sid="x1", calls=100, ms=10_000, rows=100, load=1.0, users=[{"user": "app", "aas": 1.0}],
+           waits=[{"wait_event": "CPU", "aas": 0.6}])]))
+    _put(engine, _reading("db-B", T0, total=0.1, samples=[
+        _s(sid="y9", calls=300, ms=90_000, rows=300, load=0.0, users=[{"user": "ro", "aas": 0.0}]),
+        _s(sid="z", text="SELECT 2")]))
     with engine.connect() as c:
         stats = aggregate(c, start=T0, end=T0 + S300)
     merged = merge_by_text(stats, {"db-A": "inst-a", "db-B": "inst-b"})
@@ -105,6 +109,9 @@ def test_merge_by_text_sums_members(engine):
     assert names == ["inst-a", "inst-b"]
     assert s.calls == 400 and s.avg_ms_per_call == pytest.approx(100_000 / 400)
     assert s.calls_per_sec == pytest.approx(400 / 300) and s.rows_per_call == pytest.approx(1.0)
+    assert s.load_share == pytest.approx(1.0 / 10.1)
+    assert s.users[0] == {"user": "app", "share": pytest.approx(1.0)}
+    assert s.waits == [{"wait_event": "CPU", "share": pytest.approx(0.6)}]
     assert by_text["SELECT 2"][1] == ["inst-b"]
 
 
