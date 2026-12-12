@@ -80,6 +80,78 @@ def test_pi_shapes_and_errors():
         assert e.value.response["Error"]["Code"] == "NotAuthorizedException"
 
 
+
+_PI_STMTS = [
+    {"id": "S1", "text": "UPDATE t SET a = ?", "load": 1.0,
+     "stats": {"calls_per_sec": 2.0, "db.sql_tokenized.stats.rows_per_call.avg": 1.0},
+     "users": {"app": 0.75, "batch": 0.25}, "waits": {"CPU": 0.4, "Lock:tuple": 0.6}},
+    {"id": "S2", "text": "SELECT ?", "load": 0.5, "stats": None, "users": {"batch": 0.5}, "waits": {"CPU": 0.5}},
+]
+_KW = {"ServiceType": "RDS", "Identifier": "db-X", "StartTime": T0, "EndTime": T0 + timedelta(minutes=3)}
+
+
+def test_pi_statements_honour_partition_by_and_additional_metrics():
+    pi = FakePI()
+    pi.set_statements("db-X", _PI_STMTS)
+    extra = ["db.sql_tokenized.stats.calls_per_sec.avg", "db.sql_tokenized.stats.rows_per_call.avg"]
+    res = pi.describe_dimension_keys(**_KW, Metric="db.load.avg", GroupBy={"Group": "db.sql_tokenized", "Limit": 25},
+                                     PartitionBy={"Group": "db.user"}, AdditionalMetrics=extra)
+    names = [pk["Dimensions"]["db.user.name"] for pk in res["PartitionKeys"]]
+    assert sorted(names) == ["app", "batch"]
+    s1, s2 = res["Keys"]
+    assert s1["Dimensions"] == {"db.sql_tokenized.id": "S1", "db.sql_tokenized.statement": "UPDATE t SET a = ?"}
+    assert s1["Total"] == 1.0 and dict(zip(names, s1["Partitions"])) == {"app": 0.75, "batch": 0.25}
+    assert s1["AdditionalMetrics"] == dict(zip(extra, [2.0, 1.0]))  # short or full stat names
+    assert "AdditionalMetrics" not in s2 and dict(zip(names, s2["Partitions"])) == {"app": 0.0, "batch": 0.5}
+    waits = pi.describe_dimension_keys(**_KW, Metric="db.load.avg", GroupBy={"Group": "db.sql_tokenized", "Limit": 1},
+                                       PartitionBy={"Group": "db.wait_event"})
+    assert [k["Dimensions"]["db.sql_tokenized.id"] for k in waits["Keys"]] == ["S1"]
+    assert {pk["Dimensions"]["db.wait_event.name"] for pk in waits["PartitionKeys"]} == {"CPU", "Lock:tuple"}
+    assert "AdditionalMetrics" not in waits["Keys"][0]
+    assert [op for op, _ in pi.calls] == ["describe_dimension_keys"] * 2
+
+
+def test_pi_counters_available_metrics_and_grouped_load():
+    pi = FakePI()
+    pi.set_statements("db-X", _PI_STMTS)
+    pi.set_counters("db-X", {"db.User.numbackends": [3.0, 4.0, 5.0], "db.Concurrency.deadlocks": [0.0, 1.0, 0.0]})
+    avail = pi.list_available_resource_metrics(ServiceType="RDS", Identifier="db-X", MetricTypes=["db"])
+    assert {m["Metric"] for m in avail["Metrics"]} == {"db.User.numbackends", "db.Concurrency.deadlocks"}
+    res = pi.get_resource_metrics(**_KW, PeriodInSeconds=60, MetricQueries=[
+        {"Metric": "db.load.avg"}, {"Metric": "db.load.avg", "GroupBy": {"Group": "db.wait_event", "Limit": 10}},
+        {"Metric": "db.User.numbackends.avg"}, {"Metric": "db.Concurrency.deadlocks.sum"}])
+    by_key = {(e["Key"]["Metric"], tuple((e["Key"].get("Dimensions") or {}).values())):
+              [p["Value"] for p in e["DataPoints"]] for e in res["MetricList"]}
+    assert by_key[("db.load.avg", ())] == [1.5] * 3  # the statements' load when no set_load
+    assert by_key[("db.load.avg", ("CPU",))] == [0.9] * 3
+    assert by_key[("db.load.avg", ("Lock:tuple",))] == [0.6] * 3
+    assert by_key[("db.User.numbackends.avg", ())] == [3.0, 4.0, 5.0]
+    assert by_key[("db.Concurrency.deadlocks.sum", ())] == [0.0, 1.0, 0.0]
+    stamps = [p["Timestamp"] for e in res["MetricList"] if e["Key"]["Metric"] == "db.User.numbackends.avg"
+              for p in e["DataPoints"]]
+    assert stamps == [T0, T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)]
+    with pytest.raises(ClientError) as e:  # a counter PI doesn't report for this instance
+        pi.get_resource_metrics(**_KW, PeriodInSeconds=60, MetricQueries=[{"Metric": "db.state.idle_count.avg"}])
+    assert e.value.response["Error"]["Code"] == "InvalidArgumentException"
+    pi.disable("db-X")
+    with pytest.raises(ClientError) as e:
+        pi.list_available_resource_metrics(ServiceType="RDS", Identifier="db-X", MetricTypes=["db"])
+    assert e.value.response["Error"]["Code"] == "NotAuthorizedException"
+    assert [op for op, _ in pi.calls] == ["list_available_resource_metrics", "get_resource_metrics",
+                                          "get_resource_metrics", "list_available_resource_metrics"]
+
+
+def test_pi_set_load_overrides_total_and_keeps_part4_shape():
+    pi = FakePI()
+    pi.set_load("db-X", 2.0, [("select 1", 1.5)])
+    res = pi.get_resource_metrics(**_KW, PeriodInSeconds=60, MetricQueries=[{"Metric": "db.load.avg"}])
+    assert len(res["MetricList"]) == 1 and [p["Value"] for p in res["MetricList"][0]["DataPoints"]] == [2.0] * 3
+    keys = pi.describe_dimension_keys(**_KW, Metric="db.load.avg", GroupBy={"Group": "db.sql_tokenized", "Limit": 25},
+                                      PartitionBy={"Group": "db.user"})
+    assert keys["Keys"][0]["Dimensions"]["db.sql_tokenized.statement"] == "select 1"
+    assert pi.list_available_resource_metrics(ServiceType="RDS", Identifier="db-X", MetricTypes=["db"])["Metrics"] == []
+
+
 def test_sqs_redelivers_undeleted_message_after_make_visible():
     sqs = FakeSQS()
     mid = sqs.send("q", "hello")

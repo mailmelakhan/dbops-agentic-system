@@ -39,6 +39,7 @@ CODE_CALLS = {
     "cloudwatch:DeleteAlarms": "delete_alarms",
     "pi:GetResourceMetrics": "get_resource_metrics",
     "pi:DescribeDimensionKeys": "describe_dimension_keys",
+    "pi:ListAvailableResourceMetrics": "list_available_resource_metrics",  # counter availability, once a day
     "sqs:ReceiveMessage": "receive_message",
     "sqs:DeleteMessage": "delete_message",
     "sns:Publish": "publish",
@@ -115,10 +116,16 @@ def test_queue_statement_never_reaches_the_dead_letter_queue():
 
 def test_reads_with_resource_scoping_are_scoped():
     by_action = {a: _list(s["Resource"]) for s in statements() for a in _list(s["Action"])}
-    assert by_action["pi:GetResourceMetrics"] == by_action["pi:DescribeDimensionKeys"] == [
-        "arn:aws:pi:*:*:metrics/rds/*"]
+    assert by_action["pi:GetResourceMetrics"] == by_action["pi:DescribeDimensionKeys"] == by_action[
+        "pi:ListAvailableResourceMetrics"] == ["arn:aws:pi:*:*:metrics/rds/*"]
     assert by_action["cloudwatch:ListTagsForResource"] == [ALARMS]
     assert by_action["sqs:ReceiveMessage"] == [QUEUE]
+
+
+def test_pi_actions_are_exactly_three():
+    """Global constraint: no pi:GetDimensionKeyDetails (it returns untokenized db.sql), nothing else."""
+    assert {a for a in actions() if a.startswith("pi:")} == {
+        "pi:GetResourceMetrics", "pi:DescribeDimensionKeys", "pi:ListAvailableResourceMetrics"}
 
 
 def _operations() -> dict[str, set[str]]:

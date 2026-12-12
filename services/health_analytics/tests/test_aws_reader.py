@@ -221,8 +221,9 @@ def test_one_db_error_marks_only_it(aws):
     assert len(bad) == 1 and len(good) == 1
     assert any("ThrottlingException" in e for e in bad[0].errors)
     assert bad[0].pi == PiReading(enabled=True, unavailable=True)  # not "PI is off"
-    assert good[0].pi is not None and good[0].pi.enabled and good[0].pi.statements == [("select 1", 0.5)]
-    assert good[0].pi.unavailable is False
+    assert good[0].pi is not None and good[0].pi.enabled and good[0].pi.unavailable is False
+    assert [s.text for s in good[0].pi_samples] == ["select 1"] and good[0].pi_window is not None
+    assert bad[0].pi_samples == [] and bad[0].pi_window is None
 
 
 def test_pi_not_authorized_is_unavailable_not_incomplete(aws):
@@ -234,16 +235,17 @@ def test_pi_not_authorized_is_unavailable_not_incomplete(aws):
     assert r.pi == PiReading(enabled=True, unavailable=True)
 
 
-def test_pi_share_and_truncation(aws):
+def test_pi_samples_keep_text_as_pi_returns_it(aws):
+    """The reader no longer builds PiReading.statements (the poller does, from stored samples): it keeps PI's
+    tokenized text as returned and the loads, for the poller to store."""
     rds, _, pi = aws
     a = rds.add_instance("orders", pi_enabled=True)
-    long_sql = "select " + "x" * 900
-    pi.set_load(a["DbiResourceId"], 2.0, [("select 1", 1.0), (long_sql, 0.5)])
+    pi.set_load(a["DbiResourceId"], 2.0, [("select 1", 1.0), ("select ?...", 0.5)])
     r = _read(aws, [_inst(a)])[(REGION, "instance", "orders")]
-    assert r.pi.enabled is True
-    assert r.pi.statements[0] == ("select 1", pytest.approx(0.5))
-    text, share = r.pi.statements[1]
-    assert len(text) == 500 and share == pytest.approx(0.25)
+    assert r.pi.enabled is True and r.pi.statements == []
+    assert [(s.text, s.load_aas, s.shortened) for s in r.pi_samples] == [("select 1", 1.0, False),
+                                                                         ("select ?...", 0.5, True)]
+    assert r.pi_total_load == pytest.approx(2.0)
     ids = {kw["Identifier"] for _, kw in pi.calls}
     assert ids == {"db-ORDERS"}
 
@@ -254,6 +256,7 @@ def test_pi_zero_load_gives_no_shares(aws):
     pi.set_load(a["DbiResourceId"], 0.0, [("select 1", 0.0)])
     r = _read(aws, [_inst(a)])[(REGION, "instance", "orders")]
     assert r.pi.enabled is True and r.pi.statements == [] and r.errors == []
+    assert r.pi_total_load == 0.0 and r.pi_window is not None
 
 
 def test_pi_off_makes_no_pi_calls(aws):
@@ -402,3 +405,201 @@ def test_is_credential_error():
     assert not is_credential_error(ClientError({"Error": {"Code": "Throttling"}}, "DescribeDBInstances"))
     assert not is_credential_error(ClientError({"Error": {"Code": "AccessDenied"}}, "DescribeDBInstances"))
     assert not is_credential_error(ClientError({"Error": {"Code": "NotAuthorizedException"}}, "GetResourceMetrics"))
+
+
+# Performance Insights windows, statements and session counters (part 5, spec §6) ------------------------------
+
+PG_STATS = "db.sql_tokenized.stats."
+STMTS = [
+    {"id": "AKID1", "text": "UPDATE orders SET status = ? WHERE id = ?", "load": 1.0,
+     "stats": {"calls_per_sec": 2.0, "avg_latency_per_call": 150.0, "rows_per_call": 1.0},
+     "users": {"orders_svc": 0.8, "reporting": 0.2}, "waits": {"Lock:transactionid": 0.6, "CPU": 0.4}},
+    {"id": "AKID2", "text": "SELECT * FROM t WHERE a = ?", "load": 0.5,
+     "stats": {"calls_per_sec": 10.0, "avg_latency_per_call": 5.0, "rows_per_call": 3.0},
+     "users": {"reporting": 0.5}, "waits": {"CPU": 0.5}},
+]
+PG_COUNTERS = {"db.Locks.num_blocked_sessions": [1.0, 2.0, 3.0], "db.state.idle_in_transaction_max_time": [10.0] * 3,
+               "db.state.idle_in_transaction_count": [1.0] * 3, "db.state.idle_count": [4.0] * 3,
+               "db.User.numbackends": [10.0] * 3}
+KEY = (REGION, "instance", "abc")
+
+
+@pytest.fixture
+def pi_db(aws):
+    """A PI-enabled Postgres instance `abc` (DbiResourceId db-ABC) with two statements and session counters."""
+    rds, _, pi = aws
+    item = rds.add_instance("abc", pi_enabled=True)
+    pi.set_statements("db-ABC", STMTS)
+    pi.set_counters("db-ABC", PG_COUNTERS)
+    return _inst(item)
+
+
+def _pi_ops(pi, op):
+    return [kw for o, kw in pi.calls if o == op]
+
+
+def test_pi_window_starts_at_last_stored_end(aws, pi_db):
+    out = _reader(aws).read_region(REGION, [pi_db], NOW, pi_since={"db-ABC": NOW - timedelta(minutes=5)})
+    r = out[KEY]
+    assert r.pi_window == (NOW - timedelta(minutes=5), NOW)
+    assert r.resource_id == "db-ABC"
+    pi = aws[2]
+    for op in ("describe_dimension_keys", "get_resource_metrics"):
+        assert {(kw["StartTime"], kw["EndTime"]) for kw in _pi_ops(pi, op)} == {(NOW - timedelta(minutes=5), NOW)}
+
+
+def test_pi_window_capped_at_one_hour(aws, pi_db):
+    out = _reader(aws).read_region(REGION, [pi_db], NOW, pi_since={"db-ABC": NOW - timedelta(hours=3)})
+    assert out[KEY].pi_window == (NOW - timedelta(hours=1), NOW)
+
+
+def test_pi_window_first_poll_is_last_hour(aws, pi_db):
+    out = _reader(aws).read_region(REGION, [pi_db], NOW)
+    assert out[KEY].pi_window == (NOW - timedelta(hours=1), NOW)
+    out = _reader(aws).read_region(REGION, [pi_db], NOW, pi_since={"db-OTHER": NOW})
+    assert out[KEY].pi_window == (NOW - timedelta(hours=1), NOW)
+
+
+def test_zero_length_window_reads_nothing(aws, pi_db):
+    out = _reader(aws).read_region(REGION, [pi_db], NOW, pi_since={"db-ABC": NOW})
+    r = out[KEY]
+    assert r.pi_window is None and r.pi_samples == [] and r.sessions is None and r.pi_total_load is None
+    assert r.pi == PiReading(enabled=True) and r.resource_id == "db-ABC" and r.errors == []
+    assert aws[2].calls == []
+
+
+def test_statement_calls_use_tokenized_group_limit_25_and_partitions(aws, pi_db):
+    _read(aws, [pi_db])
+    pi = aws[2]
+    calls = _pi_ops(pi, "describe_dimension_keys")
+    assert len(calls) == 2
+    assert all(kw["GroupBy"] == {"Group": "db.sql_tokenized", "Limit": 25} for kw in calls)
+    assert all(kw["Metric"] == "db.load.avg" and kw["ServiceType"] == "RDS" for kw in calls)
+    by_partition = {kw["PartitionBy"]["Group"]: kw for kw in calls}
+    assert set(by_partition) == {"db.user", "db.wait_event"}
+    assert sorted(by_partition["db.user"]["AdditionalMetrics"]) == sorted(
+        PG_STATS + s for s in ("calls_per_sec.avg", "avg_latency_per_call.avg", "rows_per_call.avg"))
+    assert "AdditionalMetrics" not in by_partition["db.wait_event"]
+    [grm] = _pi_ops(pi, "get_resource_metrics")
+    assert grm["PeriodInSeconds"] == 60
+
+
+def test_statement_samples_stats_and_total_load(aws, pi_db):
+    r = _read(aws, [pi_db])[KEY]
+    assert r.stats_available is True
+    assert [s.statement_id for s in r.pi_samples] == ["AKID1", "AKID2"]
+    first = r.pi_samples[0]
+    assert first.text == STMTS[0]["text"] and first.load_aas == 1.0
+    assert first.calls == pytest.approx(2.0 * 3600)  # calls/sec x the one-hour window
+    assert first.total_ms == pytest.approx(2.0 * 3600 * 150.0)
+    assert first.users[0] == {"user": "orders_svc", "aas": 0.8}
+    assert first.waits[0] == {"wait_event": "Lock:transactionid", "aas": 0.6}
+    assert r.pi_total_load == pytest.approx(1.5)  # set_statements alone: the statements' load
+    assert r.pi.enabled is True and r.pi.unavailable is False and r.pi.statements == []
+    assert r.sessions is not None and r.sessions.blocked == [1.0, 2.0, 3.0]
+    assert r.sessions.blocked_source == "counter" and r.sessions.idle == [4.0] * 3
+
+
+def test_pi_total_load_is_mean_of_ungrouped_load(aws):
+    rds, _, pi = aws
+    a = rds.add_instance("abc", pi_enabled=True)
+    pi.set_load("db-ABC", 2.5, [("select 1", 1.0)])
+    r = _read(aws, [_inst(a)])[KEY]
+    assert r.pi_total_load == pytest.approx(2.5)
+    assert [s.text for s in r.pi_samples] == ["select 1"]
+
+
+def test_engine_without_stats_stores_statements_without_stats(aws):
+    rds, _, pi = aws
+    a = rds.add_instance("abc", engine="sqlserver-ee", pi_enabled=True)
+    pi.set_statements("db-ABC", [dict(STMTS[0], stats=None)])
+    r = _read(aws, [_inst(a)])[KEY]
+    assert r.stats_available is False and r.pi_samples[0].calls is None
+    [users] = [kw for kw in _pi_ops(pi, "describe_dimension_keys") if kw["PartitionBy"]["Group"] == "db.user"]
+    assert "AdditionalMetrics" not in users
+    assert _pi_ops(pi, "list_available_resource_metrics") == []
+    [grm] = _pi_ops(pi, "get_resource_metrics")
+    assert grm["MetricQueries"] == [{"Metric": "db.load.avg"}]
+
+
+def test_never_requests_untokenized_sql(aws, pi_db):
+    _read(aws, [pi_db])
+    pi = aws[2]
+    assert pi.calls
+    assert not any("db.sql" == kw.get("GroupBy", {}).get("Group") for _, kw in pi.calls)
+    assert not any(op == "get_dimension_key_details" for op, _ in pi.calls)
+    for _, kw in pi.calls:
+        for name in kw.get("AdditionalMetrics", []):
+            assert name.startswith("db.sql_tokenized.")
+        for q in kw.get("MetricQueries", []):
+            assert not q["Metric"].startswith("db.sql")
+
+
+def test_available_metrics_cached_for_a_day(aws, pi_db):
+    reader = _reader(aws)
+    pi = aws[2]
+    reader.read_region(REGION, [pi_db], NOW)
+    reader.read_region(REGION, [pi_db], NOW + timedelta(hours=1))
+    assert len(_pi_ops(pi, "list_available_resource_metrics")) == 1
+    reader.read_region(REGION, [pi_db], NOW + timedelta(hours=25))
+    lists = _pi_ops(pi, "list_available_resource_metrics")
+    assert len(lists) == 2
+    assert all(kw["MetricTypes"] == ["db"] and kw["Identifier"] == "db-ABC" for kw in lists)
+
+
+def test_only_available_counters_requested(aws):
+    rds, _, pi = aws
+    a = rds.add_instance("abc", pi_enabled=True)
+    pi.set_statements("db-ABC", STMTS)
+    # RDS for PostgreSQL: no db.Locks.num_blocked_sessions or db.state.idle_count
+    pi.set_counters("db-ABC", {"db.Transactions.blocked_transactions": [2.0], "db.User.numbackends": [5.0]})
+    r = _read(aws, [_inst(a)])[KEY]
+    [grm] = _pi_ops(pi, "get_resource_metrics")
+    assert grm["MetricQueries"] == [{"Metric": "db.load.avg"}, {"Metric": "db.Transactions.blocked_transactions.avg"},
+                                    {"Metric": "db.User.numbackends.avg"}]
+    assert r.sessions.blocked == [2.0] and r.sessions.idle is None and "idle" in r.sessions.unavailable
+    assert r.errors == []
+
+
+def test_mysql_requests_lock_wait_load_and_no_index_stat_never(aws):
+    rds, _, pi = aws
+    a = rds.add_instance("abc", engine="mysql", pi_enabled=True)
+    pi.set_statements("db-ABC", [{"id": "M1", "text": "SELECT ?", "load": 0.5,
+                                  "stats": {"count_star_per_sec": 1.0, "sum_timer_wait_per_call": 20.0,
+                                            "sum_rows_examined_per_call": 100.0},
+                                  "users": {"app": 0.5}, "waits": {"synch/cond/innodb/row_lock_wait": 0.3,
+                                                                   "CPU": 0.2}}])
+    pi.set_counters("db-ABC", {"db.Users.Threads_connected": [10.0], "db.Users.Threads_running": [4.0]})
+    r = _read(aws, [_inst(a)])[KEY]
+    names = [n for kw in _pi_ops(pi, "describe_dimension_keys") for n in kw.get("AdditionalMetrics", [])]
+    assert names and not any("no_index" in n for n in names)
+    assert r.stats_available and r.pi_samples[0].total_ms == pytest.approx(3600 * 20.0)
+    assert r.sessions.blocked_source == "lock_wait_load" and r.sessions.blocked == [pytest.approx(0.3)] * 60
+    assert r.sessions.idle == [6.0]
+    assert r.pi_total_load == pytest.approx(0.5)
+
+
+def test_pi_not_authorized_still_unavailable_not_incomplete(aws):
+    rds = aws[0]
+    a = rds.add_instance("abc", pi_enabled=True)  # FakePI knows nothing of it: NotAuthorizedException
+    r = _read(aws, [_inst(a)])[KEY]
+    assert r.errors == [] and r.pi == PiReading(enabled=True, unavailable=True)
+    assert r.pi_window is None and r.sessions is None and r.pi_samples == []
+
+
+@pytest.mark.parametrize("op", ["list_available_resource_metrics", "describe_dimension_keys", "get_resource_metrics"])
+def test_pi_error_marks_data_incomplete(aws, pi_db, op):
+    aws[2].fail_next(op, "ThrottlingException")
+    r = _read(aws, [pi_db])[KEY]
+    assert any("ThrottlingException" in e for e in r.errors)
+    assert r.pi == PiReading(enabled=True, unavailable=True)
+    assert r.pi_window is None and r.pi_samples == [] and r.sessions is None and r.pi_total_load is None
+
+
+def test_failed_available_metrics_read_is_not_cached(aws, pi_db):
+    reader = _reader(aws)
+    pi = aws[2]
+    pi.fail_next("list_available_resource_metrics", "ThrottlingException")
+    reader.read_region(REGION, [pi_db], NOW)
+    r = reader.read_region(REGION, [pi_db], NOW + timedelta(minutes=5))[KEY]
+    assert len(_pi_ops(pi, "list_available_resource_metrics")) == 2 and r.errors == []
