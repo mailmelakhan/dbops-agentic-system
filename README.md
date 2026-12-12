@@ -3,19 +3,20 @@
 An agentic assistant for operating AWS RDS and Aurora databases. DBAs ask questions in chat, see fleet health at a
 glance, and make a small set of AWS-level changes through an explicit approval step.
 
-This repository holds **parts 1-4** (design specs: [part 1](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md),
+This repository holds **parts 1-5** (design specs: [part 1](docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md),
 [part 2](docs/superpowers/specs/2026-11-19-agent-api-design.md), [part 3](docs/superpowers/specs/2026-12-03-executor-design.md),
-[part 4](docs/superpowers/specs/2026-12-05-health-analytics-design.md)):
+[part 4](docs/superpowers/specs/2026-12-05-health-analytics-design.md),
+[part 5](docs/superpowers/specs/2026-12-12-slow-queries-design.md)):
 
 | Path | What it is |
 |---|---|
 | `contracts/` | OpenAPI 3.1 contracts for `agent-api`, `executor` and `health-analytics` |
 | `config/users.yaml` | The hardcoded test users (bcrypt hashes) |
 | `mock_backend/` | A FastAPI mock that implements all three contracts in memory: the frontend's test double only |
-| `frontend/` | The Streamlit app: Chat, Approvals, Audit & reports, with a fleet health panel on every page |
+| `frontend/` | The Streamlit app: Chat, Approvals, Slow queries, Audit & reports, with a fleet health panel on every page |
 | `services/agent_api/` | Part 2: the chat agent (read-only AWS), change-request reads, audit and reports |
 | `services/executor/` | Part 3: approves, rejects and runs change requests against AWS (the only RDS write principal) |
-| `services/health_analytics/` | Part 4: fleet health from RDS, CloudWatch and Performance Insights; `dbops-*` alarms; alerts |
+| `services/health_analytics/` | Part 4: fleet health from RDS, CloudWatch and Performance Insights; `dbops-*` alarms; alerts. Part 5 adds slow statements and session health |
 | `infra/health-alerts.yaml` | Part 4: the CloudFormation template for alarm events (EventBridge -> SQS) and the SNS topic |
 | `libs/dbops_core/` | Shared schema and migrations, identity, scope, validation and audit code |
 
@@ -335,8 +336,8 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
    **What the policy allows** (exactly the calls the code makes; `test_iam_policy.py` enforces it):
    - reads: `rds:DescribeDBInstances`, `rds:DescribeDBClusters`, `rds:DescribeDBParameters` (`max_connections`),
      `rds:DescribePendingMaintenanceActions`, `cloudwatch:GetMetricData`, `cloudwatch:DescribeAlarms` (on `*`: none
-     of them is scoped to the alarms it needs), and `pi:GetResourceMetrics`, `pi:DescribeDimensionKeys` on
-     `arn:aws:pi:*:*:metrics/rds/*`;
+     of them is scoped to the alarms it needs), and `pi:GetResourceMetrics`, `pi:DescribeDimensionKeys`,
+     `pi:ListAvailableResourceMetrics` on `arn:aws:pi:*:*:metrics/rds/*`;
    - alarms: `cloudwatch:PutMetricAlarm`, `cloudwatch:TagResource` (also needed by `PutMetricAlarm` with tags),
      `cloudwatch:DeleteAlarms` and `cloudwatch:ListTagsForResource`, only on `arn:aws:cloudwatch:*:*:alarm:dbops-*`;
    - `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the `dbops-health-alerts` queue of any region (not the DLQ);
@@ -419,6 +420,66 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
   `DBOPS_USERS_FILE` / `DBOPS_HEALTH_CONFIG`, and a service discovery name for the frontend's and agent-api's
   `HEALTH_URL`. Several replicas are safe: the poller and reconciler take a Postgres advisory lock per cycle, and
   SQS hands each message to one reader.
+
+## Part 5: slow queries and session health
+
+Part 5 ([spec](docs/superpowers/specs/2026-12-12-slow-queries-design.md)) adds to health-analytics, agent-api and the
+frontend. It reads Performance Insights only, with no database login, and adds no new AWS principal.
+
+**What it shows**
+- **Slow statements.** Each poll stores the top 25 statements by load per instance (PI "top SQL"). The **Slow
+  queries** page lists them fleet-wide or per database (window 1 h / 24 h / 7 d; sort by average time per call,
+  load share or calls per second; filters for env, engine, region and database): tokenized text, time per call,
+  calls/s, rows/call, load share, the users running it and its waits. Per-call latency comes from PI's
+  `db.sql_tokenized.stats.avg_latency_per_call` (Postgres) and `sum_timer_wait_per_call` (MySQL). Instances that gave
+  no data are listed under the table with the reason. The panel's row expansion shows the top 3 statements of the
+  last hour and a one-line sessions summary.
+- **Checks.** A statement crossing `slow_query_ms` marks its database; blocked sessions, transactions held open
+  (Postgres) and an idle-share check for the connection-pooler recommendation are new checks. Their results show in
+  `reason`, `status`, `health_score` and the recommendations. The `sessions` numbers (blocked, idle in
+  transaction, idle share) are on each `/fleet` row, not on `/recommendations`.
+- **Report.** `POST /reports/slow-queries` (the page's "Generate report") writes a `slow_queries` report (md and
+  csv) for one database, cluster or env, written to forward to the app team that owns the statements. It appears on
+  Audit & reports. Aurora clusters merge each statement across their members.
+- **Chat.** `get_database_health` also returns slow statements and sessions.
+- **API.** `GET /slow-queries` and `GET /fleet/{identifier}/slow-queries` (additive in
+  `contracts/health-analytics.yaml`); the new data is stored by migration `0004`.
+
+**Prerequisites per engine.** Performance Insights must be enabled on the instance (a PI-supported engine version and
+class). For per-statement stats:
+- **RDS and Aurora PostgreSQL:** `pg_stat_statements` (loaded by default on RDS; the extension must exist in the
+  database).
+- **RDS and Aurora MySQL, MariaDB:** `performance_schema` on.
+
+Without them the instance still appears, listed as unavailable with the reason.
+
+**Config** (`config/health.yaml`, no new environment variables): `health.thresholds.slow_query_ms` (warning 1000,
+critical 5000 ms per call), `health.thresholds.blocked_sessions`, `health.thresholds.longest_txn_seconds`,
+`health.slow_queries.min_calls_per_hour` and `list_limit`, and `health.pooler.idle_share_min`.
+
+**IAM.** The one added action is `pi:ListAvailableResourceMetrics`. The policy's PI actions are exactly
+`pi:GetResourceMetrics`, `pi:DescribeDimensionKeys` and `pi:ListAvailableResourceMetrics`, on
+`arn:aws:pi:*:*:metrics/rds/*`. Re-apply `services/health_analytics/iam-policy.json` to the health principal.
+
+**Known limits**
+- **Shortened text.** Long statements show as much tokenized text as PI returns; the rest is not available without
+  reading raw SQL.
+- **Session signals are counts, not culprits.** The panel can say 12 sessions are blocked, but not which session
+  blocks them. The recommendation gives the DBA the query to run.
+- **Session signals reach the panel at the next poll** (up to 5 min), not within seconds like CloudWatch alarms.
+- **Averages, not single runs.** A statement that is usually fast but sometimes takes 40 s shows its average.
+- **Top 25 by load per window.** On a busy database a slow but rare statement can rank below the top 25 and be
+  missed. Slow-query logs would catch it; they are out of scope.
+- **Engine support.** Per-statement stats need `pg_stat_statements` or `performance_schema` and a PI-supported
+  engine version and class.
+- **"Ran without an index" is not shown for MySQL.** AWS doesn't document a PI statistic for it, so it isn't
+  requested.
+- **Counter gaps on plain RDS (non-Aurora).** RDS PostgreSQL has no `db.state.idle_count`, so the idle share is
+  unknown, and no `num_blocked_sessions`, so blocked sessions fall back to `blocked_transactions`. RDS MySQL and
+  MariaDB have no `Threads_connected`, so the idle share is unknown. Aurora has these counters. Unknown values show
+  as "n/a" with the reason.
+- **Performance Insights has moved into CloudWatch Database Insights.** The PI console reached end of life in 2026
+  and PI users moved to Database Insights Standard; the PI API this part uses is still served.
 
 ## Test users
 
