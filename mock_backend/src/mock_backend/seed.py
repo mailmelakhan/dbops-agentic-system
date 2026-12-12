@@ -35,6 +35,47 @@ _REASONS = {
 }
 _BASELINE_HOURS = {"dev-sandbox-db": 12}  # baseline still building
 
+# Performance Insights session counters (FleetDatabase.sessions): one entry per instance, one per member for a cluster
+_SESSIONS = {
+    "prod-orders-db": [
+        ("prod-orders-db-1", 7.0, "counter", 1260.0, 3.0, 0.62, {}),
+        ("prod-orders-db-2", 0.0, "counter", None, None, 0.35, {"idle_in_txn_max_seconds": "not reported on readers",
+                                                                "idle_in_txn_count": "not reported on readers"}),
+    ],
+    "prod-analytics-db": [("prod-analytics-db", 1.0, "counter", 45.0, 1.0, 0.18, {})],
+}
+
+# Slow statements: instance, cluster, engine, env, statement_id, text, avg_ms_per_call, calls_per_sec,
+# rows_per_call, load_share, top user, top wait, no_index_used, first seen (hours ago), last seen (hours ago).
+# Text is tokenized (literals replaced by ?), as Performance Insights gives it.
+_ORDERS_SQL = ("SELECT o.*, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = ? "
+               "ORDER BY o.created_at DESC LIMIT ?")
+_SLOW = [
+    ("prod-orders-db-1", "prod-orders-db", "aurora-postgresql", "prod", "4A1F0C2B9D7E6F01",
+     _ORDERS_SQL, 6240.0, 0.9, 50.0, 0.38, "orders_app", "IO:DataFileRead", None, 140, 0),
+    ("prod-orders-db-2", "prod-orders-db", "aurora-postgresql", "prod", "4A1F0C2B9D7E6F01",
+     _ORDERS_SQL, 3880.0, 0.4, 50.0, 0.22, "orders_app", "IO:DataFileRead", None, 140, 0),
+    ("prod-orders-db-1", "prod-orders-db", "aurora-postgresql", "prod", "77C2E1A0B3D4F5A6",
+     "UPDATE order_items SET quantity = quantity - ? WHERE order_id = ? AND sku = ?", 1450.0, 2.5, 1.0, 0.12,
+     "orders_app", "Lock:transactionid", None, 160, 0),
+    ("prod-analytics-db", None, "postgres", "prod", "9B8A7C6D5E4F3A2B",
+     "SELECT date_trunc(?, created_at), count(*) FROM events WHERE created_at > now() - interval ? GROUP BY ?",
+     2310.0, 0.05, 720.0, 0.31, "analytics_ro", "CPU", None, 150, 2),
+    ("prod-analytics-db", None, "postgres", "prod", "0F1E2D3C4B5A6978",
+     "INSERT INTO events (id, kind, payload, created_at) VALUES (?, ?, ?, ?)", 3.2, 140.0, 1.0, 0.08,
+     "ingest", "IO:WALWrite", None, 160, 0),
+    ("legacy-reports-db", None, "mysql", "staging", "D41D8CD98F00B204",
+     "SELECT * FROM report_rows WHERE report_id = ? AND region LIKE ?", 980.0, 0.3, 12000.0, 0.44, "reports",
+     "wait/io/table/sql/handler", 1.0, 90, 5),
+    ("prod-search-db", None, "postgres", "prod", "1122334455667788",
+     "SELECT id FROM products WHERE to_tsvector(?, title) @@ plainto_tsquery(?, ?) LIMIT ?", 410.0, 6.0, 20.0, 0.27,
+     "search_app", "CPU", None, 100, 30),
+]
+_SLOW_UNAVAILABLE = [
+    ("dev-mysql-db", "Performance Insights is off"),
+    ("staging-legacy-db", "Performance Insights unavailable (read failed)"),
+]
+
 
 def panel_status(score: int, days_to_full: int | None, open_alarms: int) -> str:
     """The panel's rule, as health-analytics computes it (scoring.panel_status)."""
@@ -54,7 +95,7 @@ def _days_to_90_pct(free: float | None, trend: float | None, used: float | None)
     return int((free - 0.1 * allocated) / trend)
 
 
-def _fleet() -> list[dict]:
+def _fleet(now: datetime) -> list[dict]:
     dbs = []
     for ident, kind, engine, cls, env, score, free, trend, days, used, alarms in _FLEET:
         status = panel_status(score, days, alarms)
@@ -66,8 +107,31 @@ def _fleet() -> list[dict]:
             "open_alarms": alarms, "status": status,
             "reason": None if status == "OK" else _REASONS.get(ident, f"Score {score}"),
             "data_incomplete": False, "baseline_hours": _BASELINE_HOURS.get(ident),
+            "sessions": _sessions(ident, now),
         })
     return dbs
+
+
+def _sessions(ident: str, now: datetime) -> list[dict] | None:
+    if ident not in _SESSIONS:
+        return None
+    return [{"instance": inst, "blocked": blocked, "blocked_source": source, "idle_in_txn_max_seconds": txn_max,
+             "idle_in_txn_count": txn_count, "idle_share": idle, "as_of": iso(now - timedelta(minutes=1)),
+             "unavailable_reasons": reasons}
+            for inst, blocked, source, txn_max, txn_count, idle, reasons in _SESSIONS[ident]]
+
+
+def _slow_queries(now: datetime) -> list[dict]:
+    out = []
+    for (inst, cluster, engine, env, sid, text, avg_ms, rate, rows, share, user, wait, no_index, first,
+         last) in _SLOW:
+        out.append({"identifier": inst, "cluster": cluster, "region": REGION, "engine": engine, "env": env,
+                    "statement_id": sid, "text": text, "avg_ms_per_call": avg_ms, "calls_per_sec": rate,
+                    "rows_per_call": rows, "load_share": share, "users": [{"user": user, "share": 0.9}],
+                    "waits": [{"wait_event": wait, "share": 0.7}], "no_index_used": no_index,
+                    "first_seen": iso(now - timedelta(hours=first)), "last_seen": iso(now - timedelta(hours=last)),
+                    "_hours_ago": last})
+    return out
 
 
 def _recommendations() -> dict[str, list[dict]]:
@@ -118,7 +182,9 @@ def _alarms(now: datetime) -> dict[str, list[dict]]:
 
 
 def seed_state(now: datetime) -> MockState:
-    state = MockState(fleet=_fleet(), alarms=_alarms(now), as_of=now, recommendations=_recommendations())
+    state = MockState(fleet=_fleet(now), alarms=_alarms(now), as_of=now, recommendations=_recommendations(),
+                      slow_queries=_slow_queries(now),
+                      slow_unavailable=[{"identifier": i, "region": REGION, "reason": r} for i, r in _SLOW_UNAVAILABLE])
     _seed_change_requests(state, now)
     _seed_audit(state, now)
     _seed_reports(state, now)

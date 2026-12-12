@@ -65,3 +65,43 @@ def test_recommendations_match_contract(client, contract):
     assert c.get("/fleet/dev-mysql-db/recommendations").json() == []
     r = c.get("/fleet/nope/recommendations")
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+def test_mock_slow_queries_conform(client, contract):
+    c = client("amit")
+    body = c.get("/slow-queries").json()
+    contract.check("health-analytics", "get", "/slow-queries", 200, body)
+    assert body["rows"] and body["unavailable"]
+    avgs = [r["avg_ms_per_call"] for r in body["rows"]]
+    assert avgs == sorted(avgs, reverse=True)
+    by_load = c.get("/slow-queries", params={"sort": "load_share", "window": "1h", "env": "prod"}).json()
+    contract.check("health-analytics", "get", "/slow-queries", 200, by_load)
+    assert by_load["rows"] and all(r["env"] == "prod" for r in by_load["rows"])
+    shares = [r["load_share"] for r in by_load["rows"]]
+    assert shares == sorted(shares, reverse=True)
+    r = c.get("/slow-queries", params={"window": "2h"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request"
+
+    cluster = c.get("/fleet/prod-orders-db/slow-queries").json()
+    contract.check("health-analytics", "get", "/fleet/{identifier}/slow-queries", 200, cluster)
+    assert len({r["identifier"] for r in cluster["rows"]}) > 1  # one row per member
+    assert all(r["cluster"] == "prod-orders-db" for r in cluster["rows"])
+    r = c.get("/fleet/nope/slow-queries")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+    started = c.post("/reports/slow-queries", json={"identifier": "prod-orders-db", "window": "24h"})
+    assert started.status_code == 202
+    contract.check("health-analytics", "post", "/reports/slow-queries", 202, started.json())
+    report = c.get(f"/reports/{started.json()['report_id']}").json()
+    assert report["kind"] == "slow_queries"
+    r = c.post("/reports/slow-queries", json={"window": "24h"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request"
+
+
+def test_mock_fleet_sessions_conform(client, contract):
+    body = client("amit").get("/fleet").json()
+    contract.check("health-analytics", "get", "/fleet", 200, body)
+    with_sessions = {d["identifier"]: d["sessions"] for d in body["databases"] if d.get("sessions")}
+    assert len(with_sessions) == 2
+    cluster = next(d for d in body["databases"] if d.get("sessions") and d["kind"] == "cluster")
+    assert len(cluster["sessions"]) > 1  # one entry per member

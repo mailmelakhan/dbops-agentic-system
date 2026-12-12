@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DB Ops health-analytics
-  version: 0.2.0
+  version: 0.3.0
   description: >
     Fleet health from scheduled polling. Score bands for colouring are >=80 green, 50-79 amber, <50 red.
     Days to full: <=14 red, 15-30 amber, otherwise neutral.
@@ -10,6 +10,9 @@ info:
     FleetDatabase gains status, reason and data_incomplete; Storage gains days_to_90_pct and used_pct; Storage.free_gb,
     Storage.trend_gb_per_day and Alarm.threshold become nullable (breaking). /fleet and /fleet/summary return
     503 stale when the newest successful poll is older than three poll intervals, or when there is none yet.
+    0.3.0 (docs/superpowers/specs/2026-12-12-slow-queries-design.md §9): GET /slow-queries,
+    GET /fleet/{identifier}/slow-queries and POST /reports/slow-queries; FleetDatabase gains optional `sessions`
+    (Performance Insights session counters, one entry per instance; null without PI).
 security:
   - dbopsUser: []
     serviceToken: []
@@ -79,6 +82,55 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Ambiguous" }
+  /slow-queries:
+    get:
+      summary: Slowest statements across the managed fleet, from Performance Insights (tokenized text only)
+      operationId: getSlowQueries
+      parameters:
+        - $ref: "#/components/parameters/Window"
+        - $ref: "#/components/parameters/Sort"
+        - { name: env, in: query, required: false, schema: { type: string } }
+        - { name: engine, in: query, required: false, schema: { type: string } }
+        - { name: region, in: query, required: false, schema: { type: string } }
+        - name: identifier
+          in: query
+          required: false
+          description: An instance or Aurora cluster identifier (a cluster selects its members)
+          schema: { type: string }
+        - $ref: "#/components/parameters/MinCalls"
+      responses:
+        "200":
+          description: Slow statements
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlowQueries" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/Stale" }
+  /fleet/{identifier}/slow-queries:
+    get:
+      summary: >
+        One fleet row's slowest statements; an Aurora cluster gives one row per member instance (a member's identifier
+        resolves to its cluster)
+      operationId: getDatabaseSlowQueries
+      parameters:
+        - $ref: "#/components/parameters/Identifier"
+        - $ref: "#/components/parameters/Region"
+        - $ref: "#/components/parameters/Kind"
+        - $ref: "#/components/parameters/Window"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/MinCalls"
+      responses:
+        "200":
+          description: Slow statements
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlowQueries" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Ambiguous" }
+        "503": { $ref: "#/components/responses/Stale" }
   /refresh:
     post:
       summary: Ask for a re-poll now (rate-limited to once a minute)
@@ -118,6 +170,40 @@ paths:
                 properties:
                   report_id: { type: string }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+  /reports/slow-queries:
+    post:
+      summary: >
+        Start generating a slow-query report (md, csv) for a database or an env; status is read through agent-api
+        GET /reports/{id}
+      operationId: startSlowQueriesReport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [window]
+              description: One of identifier or env is required
+              properties:
+                identifier: { type: [string, "null"] }
+                region: { type: [string, "null"] }
+                kind: { type: [string, "null"], enum: [instance, cluster, null] }
+                env: { type: [string, "null"] }
+                window: { type: string, enum: ["24h", "7d"] }
+      responses:
+        "202":
+          description: Generating
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report_id]
+                properties:
+                  report_id: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Ambiguous" }
 components:
   securitySchemes:
     dbopsUser:
@@ -142,7 +228,30 @@ components:
       required: false
       description: Choose between an instance and a cluster with the same identifier
       schema: { type: string, enum: [instance, cluster] }
+    Window:
+      name: window
+      in: query
+      required: false
+      description: The period the statement statistics cover, ending now
+      schema: { type: string, enum: ["1h", "24h", "7d"], default: "24h" }
+    Sort:
+      name: sort
+      in: query
+      required: false
+      description: Rows are sorted by this field, largest first
+      schema: { type: string, enum: [avg_ms_per_call, load_share, calls_per_sec], default: avg_ms_per_call }
+    MinCalls:
+      name: min_calls
+      in: query
+      required: false
+      description: Leave out statements with fewer calls in the window; default min_calls_per_hour x window hours
+      schema: { type: integer, minimum: 0 }
   responses:
+    BadRequest:
+      description: "bad_request"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Unauthenticated:
       description: "unauthenticated"
       content:
@@ -210,6 +319,87 @@ components:
         baseline_hours:
           type: [integer, "null"]
           description: Hours of CPU baseline while it is still building (under the minimum); null once built
+        sessions:
+          type: [array, "null"]
+          description: >
+            Performance Insights session counters over the last 5 minutes: one entry for an instance row, one per
+            member for a cluster row; null without PI
+          items: { $ref: "#/components/schemas/SessionsEntry" }
+    SessionsEntry:
+      type: object
+      description: A field is null when its counter is unavailable; unavailable_reasons gives the reason per field
+      required: [instance, blocked, blocked_source, idle_in_txn_max_seconds, idle_in_txn_count, idle_share, as_of,
+                 unavailable_reasons]
+      properties:
+        instance: { type: string }
+        blocked:
+          type: [number, "null"]
+          description: Median over the last 5 minutes (on MySQL, average active sessions on lock waits)
+        blocked_source: { type: [string, "null"], enum: [counter, lock_wait_load, null] }
+        idle_in_txn_max_seconds: { type: [number, "null"] }
+        idle_in_txn_count: { type: [number, "null"] }
+        idle_share: { type: [number, "null"] }
+        as_of: { type: string, format: date-time }
+        unavailable_reasons:
+          type: object
+          additionalProperties: { type: string }
+    SlowStatement:
+      type: object
+      description: One statement on one instance over the window. Stats are null when the engine gives none.
+      required: [identifier, cluster, region, engine, env, statement_id, text, avg_ms_per_call, calls_per_sec,
+                 rows_per_call, load_share, users, waits, no_index_used, first_seen, last_seen]
+      properties:
+        identifier: { type: string, description: The instance }
+        cluster: { type: [string, "null"], description: The Aurora cluster the instance belongs to }
+        region: { type: string }
+        engine: { type: string }
+        env: { type: string }
+        statement_id: { type: string }
+        text: { type: string, description: "Tokenized statement text (literals replaced by ?)" }
+        avg_ms_per_call: { type: [number, "null"] }
+        calls_per_sec: { type: [number, "null"] }
+        rows_per_call: { type: [number, "null"] }
+        load_share: { type: [number, "null"], description: Share of the instance's DB load (0-1) }
+        users:
+          type: array
+          items:
+            type: object
+            required: [user, share]
+            properties:
+              user: { type: string }
+              share: { type: number }
+        waits:
+          type: array
+          items:
+            type: object
+            required: [wait_event, share]
+            properties:
+              wait_event: { type: string }
+              share: { type: number }
+        no_index_used: { type: [number, "null"] }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+    SlowQueries:
+      type: object
+      required: [as_of, window_start, window_end, rows, unavailable]
+      properties:
+        as_of: { type: string, format: date-time }
+        window_start: { type: string, format: date-time }
+        window_end: { type: string, format: date-time }
+        rows:
+          type: array
+          description: At most list_limit rows
+          items: { $ref: "#/components/schemas/SlowStatement" }
+        unavailable:
+          type: array
+          description: Managed instances that contributed no statement data in the window, and why
+          items:
+            type: object
+            required: [identifier, region, reason]
+            properties:
+              identifier: { type: string }
+              region: { type: string }
+              reason: { type: string }
     Fleet:
       type: object
       required: [as_of, databases]

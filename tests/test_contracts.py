@@ -22,6 +22,7 @@ EXPECTED = {
     "health-analytics": {
         ("get", "/fleet"), ("get", "/fleet/summary"), ("get", "/fleet/{identifier}/alarms"),
         ("get", "/fleet/{identifier}/recommendations"), ("post", "/refresh"), ("post", "/reports/fleet-health"),
+        ("get", "/slow-queries"), ("get", "/fleet/{identifier}/slow-queries"), ("post", "/reports/slow-queries"),
     },
 }
 
