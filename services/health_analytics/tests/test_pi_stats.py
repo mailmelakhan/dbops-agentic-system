@@ -86,8 +86,7 @@ USERS_RESP_MYSQL = {
         {"Dimensions": {"db.sql_tokenized.id": "MY1", "db.sql_tokenized.statement": "SELECT * FROM carts WHERE u = ?"},
          "Total": 0.6, "Partitions": [0.6],
          "AdditionalMetrics": {MY + "count_star_per_sec.avg": 0.5, MY + "sum_timer_wait_per_call.avg": 2000.0,
-                               MY + "sum_rows_examined_per_call.avg": 50000.0,
-                               MY + "sum_no_index_used_per_call.avg": 1.0}},
+                               MY + "sum_rows_examined_per_call.avg": 50000.0}},
     ],
 }
 WAITS_RESP_MYSQL = {
@@ -146,7 +145,7 @@ def test_engine_family():
 
 def test_vocabulary_shape():
     assert set(STAT_METRICS["postgres"]) == {"calls_per_sec", "ms_per_call", "rows_per_call"}
-    assert set(STAT_METRICS["mysql"]) == {"calls_per_sec", "ms_per_call", "rows_per_call", "no_index_used_per_call"}
+    assert set(STAT_METRICS["mysql"]) == {"calls_per_sec", "ms_per_call", "rows_per_call"}
     assert all(n.startswith("db.sql_tokenized.stats.") and n.endswith(".avg")
                for fam in STAT_METRICS.values() for n in fam.values())
     assert COUNTERS["postgres"]["blocked"] == ["db.Locks.num_blocked_sessions", "db.Transactions.blocked_transactions"]
@@ -191,14 +190,19 @@ def test_shortened_detected():
     assert by_id["S1"].waits == []
 
 
-def test_mysql_no_index_used():
+def test_mysql_no_index_used_not_requested():
+    assert not [n for n in STAT_METRICS["mysql"].values() if "no_index" in n]   # undocumented: never requested
+    samples, _ = parse_statements(USERS_RESP_MYSQL, WAITS_RESP_MYSQL, "mysql", 300)
+    assert samples[0].no_index_used is None
+
+
+def test_mysql_stats():
     samples, stats = parse_statements(USERS_RESP_MYSQL, WAITS_RESP_MYSQL, "mysql", 300)
     s = samples[0]
     assert stats is True
     assert s.calls == pytest.approx(150)
     assert s.total_ms == pytest.approx(150 * 2000.0)
     assert s.rows == pytest.approx(150 * 50000.0)
-    assert s.no_index_used == pytest.approx(s.calls)
     assert s.waits == [{"wait_event": "io/table/sql/handler", "aas": pytest.approx(0.6)}]
     assert s.text == "SELECT * FROM carts WHERE u = ?"
 
@@ -252,6 +256,29 @@ def test_mysql_lock_wait_load_is_zero_when_load_has_no_lock_waits():
     assert r.idle is None and "idle" in r.unavailable
     assert "db.Users.Threads_connected" in r.unavailable["idle"]
     assert "idle_in_txn_max" in r.unavailable and "mysql" in r.unavailable["idle_in_txn_max"]
+
+
+def test_mysql_idle_subtracts_only_aligned_minutes():
+    metrics = [_series("db.Users.Threads_connected.avg", [100, 110, 120]),
+               _series("db.Users.Threads_running.avg", [10, None, 30])]       # gap at minute 1 in one series only
+    r = parse_counters(metrics, "mysql", AVAILABLE_MYSQL)
+    assert r.idle == [90, 90]                                                   # minutes 0 and 2, not 110-30
+    assert r.total == [100, 110, 120]
+
+
+def test_mysql_blocked_unavailable_without_grouped_wait_data():
+    metrics = [_series("db.load.avg", [1.0, 2.0, 3.0]), _series("db.Users.Threads_connected.avg", [5, 5, 5])]
+    r = parse_counters(metrics, "mysql", AVAILABLE_MYSQL)
+    assert r.blocked is None and r.blocked_source is None
+    assert "wait event" in r.unavailable["blocked"]
+
+
+def test_mysql_lock_wait_zero_only_where_grouped_data_exists():
+    metrics = [_series("db.load.avg", [1.0, 2.0, 3.0]),
+               _series("db.load.avg", [1.0, None, 3.0], {"db.wait_event.name": "CPU"}),
+               _series("db.load.avg", [None, None, 0.5], {"db.wait_event.name": "wait/lock/table/sql/handler"})]
+    r = parse_counters(metrics, "mysql", set())
+    assert r.blocked == [0.0, pytest.approx(0.5)]                               # minute 1 has no grouped data
 
 
 def test_missing_counter_is_unavailable_not_zero():

@@ -32,8 +32,7 @@ TOP_N = 5
 # MySQL family (RDS for MySQL and MariaDB, Aurora MySQL), same names on both:
 #   https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.UsingDashboard.AnalyzeDBLoad.AdditionalMetrics.MySQL.html
 #   https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_PerfInsights.UsingDashboard.AnalyzeDBLoad.AdditionalMetrics.MySQL.html
-#   (sum_timer_wait_per_call is "average latency per call (in ms)". sum_no_index_used_per_call is NOT on either
-#   page; it is kept from spec §6.4 and its absence from a response reads as None, never zero.)
+#   (sum_timer_wait_per_call is "average latency per call (in ms)". sum_no_index_used_per_call is omitted: undocumented.)
 STAT_METRICS: dict[Family, dict[str, str]] = {
     "postgres": {
         "calls_per_sec": "db.sql_tokenized.stats.calls_per_sec.avg",
@@ -44,7 +43,6 @@ STAT_METRICS: dict[Family, dict[str, str]] = {
         "calls_per_sec": "db.sql_tokenized.stats.count_star_per_sec.avg",
         "ms_per_call": "db.sql_tokenized.stats.sum_timer_wait_per_call.avg",
         "rows_per_call": "db.sql_tokenized.stats.sum_rows_examined_per_call.avg",
-        "no_index_used_per_call": "db.sql_tokenized.stats.sum_no_index_used_per_call.avg",
     },
 }
 
@@ -173,8 +171,7 @@ def parse_statements(users_resp: dict, waits_resp: dict, family: str | None,
             total_ms=_times(calls, extra.get(names["ms_per_call"])) if names else None,
             rows=_times(calls, extra.get(names["rows_per_call"])) if names else None,
             load_aas=float(key.get("Total") or 0.0), users=users.get(sid, []), waits=waits.get(sid, []),
-            no_index_used=_times(calls, extra.get(names["no_index_used_per_call"]))
-            if "no_index_used_per_call" in names else None,
+            no_index_used=None,
         ))
     samples.sort(key=lambda s: s.load_aas, reverse=True)
     return samples, any_stats
@@ -197,17 +194,23 @@ def _ungrouped(metric_list: list[dict]) -> dict[str, list[tuple[datetime, float]
     return out
 
 
-def _lock_wait_load(metric_list: list[dict], load: list[tuple[datetime, float]]) -> list[float]:
-    """Per minute, the db.load.avg on row-lock and table-lock wait events. Minutes with load but no lock-wait group
-    count as 0 (the load is known and none of it was lock waits)."""
+def _lock_wait_load(metric_list: list[dict]) -> list[float] | None:
+    """Per minute, the db.load.avg on row-lock and table-lock wait events, over the minutes where the grouped
+    (by db.wait_event) load has data. A minute with grouped data but no lock-wait group counts as 0; with no grouped
+    data at all the result is None, never zeros."""
+    minutes: set[datetime] = set()
     per_minute: dict[datetime, float] = defaultdict(float)
     for entry in metric_list:
         key = entry.get("Key") or {}
-        event = (key.get("Dimensions") or {}).get("db.wait_event.name", "")
-        if key.get("Metric") == "db.load.avg" and event.startswith(LOCK_WAIT_PREFIXES):
-            for ts, v in _points(entry):
+        dims = key.get("Dimensions") or {}
+        if key.get("Metric") != "db.load.avg" or "db.wait_event.name" not in dims:
+            continue
+        lock = str(dims["db.wait_event.name"]).startswith(LOCK_WAIT_PREFIXES)
+        for ts, v in _points(entry):
+            minutes.add(ts)
+            if lock:
                 per_minute[ts] += v
-    return [per_minute.get(ts, 0.0) for ts, _ in load]
+    return [per_minute.get(ts, 0.0) for ts in sorted(minutes)] if minutes else None
 
 
 def parse_counters(metric_list: list[dict], family: str | None, available: set[str]) -> SessionReading:
@@ -219,14 +222,15 @@ def parse_counters(metric_list: list[dict], family: str | None, available: set[s
         return SessionReading(unavailable={f: reason for f in _SERIES_FIELDS + _TOTAL_FIELDS})
 
     series = _ungrouped(metric_list)
-    values: dict[str, list[float] | None] = {}
+    points: dict[str, list[tuple[datetime, float]] | None] = {}
     for signal, names in COUNTERS[fam].items():
-        values[signal] = None
+        points[signal] = None
         for name in names:
             pts = series.get(_metric(name))
             if _is_available(name, available) and pts:
-                values[signal] = [v for _, v in pts]
+                points[signal] = pts
                 break
+    values = {sig: [v for _, v in pts] if pts else None for sig, pts in points.items()}
 
     def missing(signal: str) -> str:
         return "Performance Insights doesn't report " + " or ".join(COUNTERS[fam].get(signal, [signal]))
@@ -237,11 +241,12 @@ def parse_counters(metric_list: list[dict], family: str | None, available: set[s
         if blocked is not None:
             blocked_source = "counter"
     else:
-        total, running = values.get("total"), values.get("running")
-        idle = [max(c - r, 0.0) for c, r in zip(total, running)] if total and running else None
-        load = series.get("db.load.avg")
-        if load:
-            blocked, blocked_source = _lock_wait_load(metric_list, load), "lock_wait_load"
+        idle = None
+        if points.get("total") and points.get("running"):
+            running = dict(points["running"])  # subtract only where both counters have a point for that minute
+            idle = [max(c - running[ts], 0.0) for ts, c in points["total"] if ts in running] or None
+        blocked = _lock_wait_load(metric_list)
+        blocked_source = "lock_wait_load" if blocked is not None else None
 
     def total_of(signal: str) -> float | None:
         v = values.get(signal)
@@ -259,7 +264,7 @@ def parse_counters(metric_list: list[dict], family: str | None, available: set[s
         if f not in COUNTERS[fam] and not (fam == "mysql" and f in ("blocked", "idle")):
             unavailable[f] = f"Performance Insights has no {f} counter for {fam}"
         elif fam == "mysql" and f == "blocked":
-            unavailable[f] = "Performance Insights reported no db.load.avg for this window"
+            unavailable[f] = "Performance Insights reported no db.load.avg by wait event for this window"
         elif fam == "mysql" and f == "idle":
             absent = [COUNTERS[fam][s][0] for s in ("total", "running") if not values.get(s)]
             unavailable[f] = "Performance Insights doesn't report " + " or ".join(absent)
