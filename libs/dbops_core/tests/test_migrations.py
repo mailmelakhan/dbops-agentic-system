@@ -176,3 +176,20 @@ def test_migration_0003_tables(url):
     engine.dispose()
     assert not (_tables(url) & PART4)
     assert _tables(url) >= PART3
+
+
+def test_part5_tables_exist(url):
+    upgrade(url)
+    engine = make_engine(url)
+    insp = sa.inspect(engine)
+    assert _tables(url) >= {"slow_query_windows", "slow_query_statements", "slow_query_samples"}
+    assert insp.get_pk_constraint("slow_query_windows")["constrained_columns"] == ["resource_id", "window_end"]
+    assert insp.get_pk_constraint("slow_query_statements")["constrained_columns"] == [
+        "region", "resource_id", "statement_id"]
+    assert insp.get_pk_constraint("slow_query_samples")["constrained_columns"] == [
+        "resource_id", "window_end", "statement_id"]
+    fks = insp.get_foreign_keys("slow_query_samples")
+    assert [(f["constrained_columns"], f["referred_table"]) for f in fks] == [
+        (["resource_id", "window_end"], "slow_query_windows")]
+    assert fks[0]["options"].get("ondelete", "").upper() == "CASCADE"
+    engine.dispose()

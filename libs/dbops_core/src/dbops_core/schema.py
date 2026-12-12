@@ -181,3 +181,47 @@ refresh_requests = sa.Table(
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),  # always 1
     sa.Column("last_at", TS, nullable=False),
 )
+
+# part 5: slow queries (Performance Insights samples)
+slow_query_windows = sa.Table(
+    "slow_query_windows", metadata,
+    sa.Column("resource_id", sa.String, primary_key=True),
+    sa.Column("window_end", TS, primary_key=True),
+    sa.Column("region", sa.String, nullable=False),
+    sa.Column("identifier", sa.String, nullable=False),
+    sa.Column("cluster", sa.String, nullable=True),
+    sa.Column("engine", sa.String, nullable=False),
+    sa.Column("window_start", TS, nullable=False),
+    sa.Column("total_load_aas", sa.Float, nullable=True),
+    sa.Column("stats_available", sa.Boolean, nullable=False),
+    sa.Column("poll_id", sa.Integer, nullable=False),
+    sa.Index("ix_slow_query_windows_region_identifier_window_end", "region", "identifier", "window_end"),
+)
+slow_query_statements = sa.Table(
+    "slow_query_statements", metadata,
+    sa.Column("region", sa.String, primary_key=True),
+    sa.Column("resource_id", sa.String, primary_key=True),
+    sa.Column("statement_id", sa.String, primary_key=True),
+    sa.Column("text", sa.Text, nullable=False),
+    sa.Column("shortened", sa.Boolean, nullable=False),
+    sa.Column("engine", sa.String, nullable=False),
+    sa.Column("first_seen", TS, nullable=False),
+    sa.Column("last_seen", TS, nullable=False),
+)
+slow_query_samples = sa.Table(
+    "slow_query_samples", metadata,
+    sa.Column("resource_id", sa.String, primary_key=True),
+    sa.Column("window_end", TS, primary_key=True),
+    sa.Column("statement_id", sa.String, primary_key=True),
+    sa.Column("calls", sa.Float, nullable=True),
+    sa.Column("total_ms", sa.Float, nullable=True),
+    sa.Column("rows", sa.Float, nullable=True),
+    sa.Column("load_aas", sa.Float, nullable=False),
+    sa.Column("users", JSONType, nullable=False),
+    sa.Column("waits", JSONType, nullable=False),
+    sa.Column("no_index_used", sa.Float, nullable=True),
+    sa.ForeignKeyConstraint(["resource_id", "window_end"],
+                            ["slow_query_windows.resource_id", "slow_query_windows.window_end"],
+                            ondelete="CASCADE"),
+    sa.Index("ix_slow_query_samples_resource_id_window_end", "resource_id", "window_end"),
+)
