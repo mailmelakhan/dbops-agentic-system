@@ -3,6 +3,7 @@
 import dataclasses
 import sys
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -647,6 +648,9 @@ def test_app_lifespan_runs_workers_and_healthz_counts_them(settings, engine, fak
     app = create_app(dataclasses.replace(settings, workers=2), engine, rds_view=RdsView(lambda r: fake),
                      scope=None, clock=None, factory=lambda r: fake)
     with TestClient(app) as client:
+        deadline = time.monotonic() + 5  # the singleton lock thread starts the workers (sqlite always gets it)
+        while client.get("/healthz").status_code != 200 and time.monotonic() < deadline:
+            time.sleep(0.02)
         assert client.get("/healthz").json() == {"ok": True, "workers": 2, "db": True}
         threads = list(app.state.worker_threads)
     assert len(threads) == 2 and not any(t.is_alive() for t in threads)
