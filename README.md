@@ -481,6 +481,30 @@ critical 5000 ms per call), `health.thresholds.blocked_sessions`, `health.thresh
 - **Performance Insights has moved into CloudWatch Database Insights.** The PI console reached end of life in 2026
   and PI users moved to Database Insights Standard; the PI API this part uses is still served.
 
+## Login (AWS)
+
+`AUTH_MODE` picks how people sign in. `local` (the default) uses `config/users.yaml` and the test users below.
+`cognito` signs people in with an Amazon Cognito user pool (hosted login) and takes roles from the user's Cognito groups.
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `AUTH_MODE` | all services | `local` or `cognito`. Anything else, or `cognito` with a missing value below, stops the service at startup (the frontend checks in `dbops_frontend.preflight` before Streamlit starts, so the container exits) |
+| `COGNITO_USER_POOL_ID`, `COGNITO_APP_CLIENT_ID`, `COGNITO_REGION` | all services in cognito mode | The user pool, its app client and its region |
+| `DBOPS_INTERNAL_TOKEN` | agent-api, health-analytics | Required in cognito mode: the secret the frontend and executor send when they call these services on a user's behalf |
+
+- **Roles are Cognito groups.** `READ`, `SAFE-WRITE` and `PRIVILEGED` are groups in the pool; a user's role is the group they are in.
+- **MFA is required** (TOTP). New users set a password and enroll an authenticator app at first sign-in.
+- **Users page** (PRIVILEGED only): list users, add a user (an invitation is emailed), change role, disable, enable, reset password,
+  reset MFA, resend invite. Guards: you can't change your own role or disable yourself (`self_change`), and the last enabled
+  PRIVILEGED user can't be disabled or demoted (`last_admin`). In local mode the page is read-only.
+- **Revocation.** A session lasts 12 hours. Disabling a user, changing their role or resetting their password or MFA from the Users
+  page records a revocation, and the user's session is rejected on their next action. Their screen then offers "Sign in again",
+  which goes through `/logout` so Cognito's own session ends too.
+- **Console-disable caveat.** Disabling a user directly in the AWS console does not record a revocation, so an open session keeps
+  working until it expires. Run `DATABASE_URL=postgresql://... scripts/revoke-user.sh <username>` after disabling in the console.
+- **First admin.** Once, after the pool exists: `COGNITO_USER_POOL_ID=<pool id> scripts/bootstrap-admin.sh <username> <email>`
+  creates the user (invitation emailed) and adds them to `PRIVILEGED`. Usernames are 3-32 characters of `a-z`, `0-9`, `.`, `_`, `-`.
+
 ## Test users
 
 The password for every test user is `dbops-local`. Change the hashes in `config/users.yaml` with
