@@ -109,7 +109,8 @@ class Runner:
         self._audit = audit
         self._aws_tools_provider = aws_tools_provider
         self._model_factory = model_factory
-        self._health = HealthClient(settings.health_url, settings.service_token, health_transport)
+        self._health = HealthClient(settings.health_url, auth=settings.auth, service_token=settings.service_token,
+                                    transport=health_transport)
         self._threads: dict[str, threading.Thread] = {}
         self._thread_cls = threading.Thread
 

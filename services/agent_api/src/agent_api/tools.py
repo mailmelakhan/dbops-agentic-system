@@ -66,7 +66,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             return _error(f"{identifier} is not in scope")
         cluster_managed = db.cluster is not None and managed.contains(db.cluster, db.region, "cluster")
         try:
-            return health.database_health(caller.username, db, cluster_managed=cluster_managed)
+            return health.database_health(caller, db, cluster_managed=cluster_managed)
         except HealthUnavailable as exc:
             return _error(str(exc))
 
