@@ -4,11 +4,12 @@ Per region: one paginated DescribeDBInstances / DescribeDBClusters, one Describe
 DescribePendingMaintenanceActions; DescribeDBParameters once per distinct parameter group; GetMetricData in chunks of
 at most 500 queries per time window. Per PI-enabled instance and window (spec §6): two DescribeDimensionKeys
 (tokenized statements partitioned by user, with per-statement stats, and by wait event), one GetResourceMetrics (total
-load and session counters), and ListAvailableResourceMetrics at most once a day. Untokenized `db.sql` is never read.
+load and session counters, over at least the last 5 minutes), and ListAvailableResourceMetrics at most once a day. Untokenized `db.sql` is never read.
 An AWS error affects only the readings it concerns (appended to their `errors`); a credential error anywhere raises
 `CredentialFailure`.
 """
 
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -35,7 +36,7 @@ from dbops_core.db import iso
 from dbops_core.scope import ScopedDb
 
 from health_analytics import denominators
-from health_analytics.checks import alarm_level
+from health_analytics.checks import LAST_MINUTES, alarm_level
 from health_analytics.model import DbReading, PiReading
 from health_analytics.pi_stats import STAT_METRICS, counter_queries, engine_family, parse_counters, parse_statements
 
@@ -54,9 +55,9 @@ AwsError = (ClientError, BotoCoreError)
 
 MAX_QUERIES = 500  # GetMetricData's limit per call
 PI_TOP = 5  # PiReading.statements (top 5 by load share), built by the poller from stored samples
-PI_TEXT_MAX = 500
 PI_WINDOW = timedelta(hours=1)  # the longest window one poll reads (spec §6.2)
-PI_GROUP_LIMIT = 25  # DescribeDimensionKeys' maximum GroupBy.Limit
+PI_GROUP_LIMIT = 25  # DescribeDimensionKeys' maximum GroupBy.Limit, also sent as PartitionBy.Limit (default 10)
+SESSION_SPAN = timedelta(minutes=LAST_MINUTES)  # session counters are always read over at least the last 5 min
 PI_AVAILABLE_TTL = timedelta(hours=24)  # ListAvailableResourceMetrics cache (spec §6.6)
 ANOMALY_DESCRIPTION = "outside the 3σ anomaly band"
 _GIB = denominators.GIB
@@ -69,6 +70,7 @@ _AURORA = (("commit_latency_ms", "CommitLatency", 1.0),)  # already milliseconds
 _STANDALONE = (("free_storage_bytes", "FreeStorageSpace", 1.0),)
 
 Key = tuple[str, str, str]
+log = logging.getLogger(__name__)
 
 
 class CredentialFailure(Exception):
@@ -334,6 +336,12 @@ class AwsReader:
                 r.pi = PiReading(enabled=True, unavailable=True)  # PI is on: never reported as off
                 if _code(exc) != "NotAuthorizedException":  # R23: not authorised = unavailable, not incomplete
                     self._fail(exc, "pi", [r])
+            except PiParseError as exc:  # one instance's odd response never fails the poll
+                log.error("%s/%s: reading the Performance Insights response failed", region, r.db.identifier,
+                          exc_info=exc.__cause__)
+                r.pi = PiReading(enabled=True, unavailable=True)
+                r.errors.append(f"pi: reading the Performance Insights response failed "
+                                f"({type(exc.__cause__).__name__})")
 
     def _available_metrics(self, pi: Any, region: str, resource_id: str, now: datetime) -> set[str]:
         cached = self._available.get((region, resource_id))
@@ -347,29 +355,54 @@ class AwsReader:
 
     def _pi_window_reading(self, pi: Any, region: str, r: DbReading, resource_id: str, engine: str,
                            start: datetime, end: datetime) -> None:
-        """Read one window and fill the reading. Nothing is set on the reading until every call has succeeded."""
+        """Read one window and fill the reading. Everything is read and parsed into locals first and set on the
+        reading only at the end, so a failed call (AwsError) or parse (PiParseError) leaves it untouched.
+
+        The session counters are read over [min(start, end - 5 min), end] and cut to the last 5 minutes, so the
+        session checks see 5 minutes even after a short window (a /refresh); total load is the sample window's mean."""
         family = engine_family(engine)
         available = self._available_metrics(pi, region, resource_id, end) if family else set()
         common = {"ServiceType": "RDS", "Identifier": resource_id, "StartTime": start, "EndTime": end,
                   "Metric": "db.load.avg", "GroupBy": {"Group": "db.sql_tokenized", "Limit": PI_GROUP_LIMIT},
                   "MaxResults": PI_GROUP_LIMIT}
         stats = {"AdditionalMetrics": list(STAT_METRICS[family].values())} if family else {}
-        users = pi.describe_dimension_keys(**common, PartitionBy={"Group": "db.user"}, **stats)
-        waits = pi.describe_dimension_keys(**common, PartitionBy={"Group": "db.wait_event"})
-        metric_list = [m for page in _pages(pi.get_resource_metrics, "NextToken", ServiceType="RDS",
-                                             Identifier=resource_id, StartTime=start, EndTime=end, PeriodInSeconds=60,
-                                             MetricQueries=counter_queries(engine, available))
-                       for m in page.get("MetricList", [])]
-        samples, stats_present = parse_statements(users, waits, engine, (end - start).total_seconds())
-        load = next((m for m in metric_list if (m.get("Key") or {}).get("Metric") == "db.load.avg"
-                     and not (m.get("Key") or {}).get("Dimensions")), None)
-        points = [p["Value"] for p in (load or {}).get("DataPoints", []) if p.get("Value") is not None]
+        users = pi.describe_dimension_keys(**common, PartitionBy={"Group": "db.user", "Limit": PI_GROUP_LIMIT},
+                                           **stats)
+        waits = pi.describe_dimension_keys(**common, PartitionBy={"Group": "db.wait_event", "Limit": PI_GROUP_LIMIT})
+        recent = end - SESSION_SPAN
+        try:
+            metric_list = [m for page in _pages(pi.get_resource_metrics, "NextToken", ServiceType="RDS",
+                                                 Identifier=resource_id, StartTime=min(start, recent), EndTime=end,
+                                                 PeriodInSeconds=60, MetricQueries=counter_queries(engine, available))
+                           for m in page.get("MetricList", [])]
+        except AwsError:  # e.g. InvalidArgumentException for a counter no longer there: list them again next poll
+            self._available.pop((region, resource_id), None)
+            raise
+        try:
+            samples, stats_present = parse_statements(users, waits, engine, (end - start).total_seconds())
+            load = next((m for m in metric_list if (m.get("Key") or {}).get("Metric") == "db.load.avg"
+                         and not (m.get("Key") or {}).get("Dimensions")), None)
+            points = [p["Value"] for p in (load or {}).get("DataPoints", [])
+                      if p.get("Value") is not None and _utc(p["Timestamp"]) >= start]
+            sessions = parse_counters(_since(metric_list, recent), engine, available)
+        except Exception as exc:
+            raise PiParseError(resource_id) from exc
         r.pi = PiReading(enabled=True)
         r.pi_window = (start, end)
         r.pi_samples = samples
         r.pi_total_load = sum(points) / len(points) if points else None
         r.stats_available = stats_present
-        r.sessions = parse_counters(metric_list, engine, available)
+        r.sessions = sessions
+
+
+class PiParseError(Exception):
+    """A Performance Insights response could not be parsed (the cause is chained)."""
+
+
+def _since(metric_list: list[dict], cutoff: datetime) -> list[dict]:
+    """The MetricList with only the data points at or after `cutoff` (the last 5 minutes)."""
+    return [{**m, "DataPoints": [p for p in m.get("DataPoints") or [] if _utc(p["Timestamp"]) >= cutoff]}
+            for m in metric_list]
 
 
 def _alarm_metric(a: dict) -> dict | None:

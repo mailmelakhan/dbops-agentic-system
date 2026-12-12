@@ -151,8 +151,11 @@ class FakePI(_Failing):
     statement dicts ``{id, text, load, stats, users, waits}``: ``stats`` maps a stat (its PI name, or the short name
     such as ``calls_per_sec``) to a value, or is None for an engine without per-statement stats; ``users`` and
     ``waits`` map a user or wait event to its share of that statement's load. ``set_counters`` gives per-minute
-    series by counter name without the statistic (``db.User.numbackends``); those names are what
+    series by counter name without the statistic (``db.User.numbackends``), oldest first and ending at the request's
+    EndTime (the last value is the latest minute; a longer series is cut from the front); those names are what
     ``list_available_resource_metrics`` reports, and requesting any other counter raises InvalidArgumentException.
+    ``describe_dimension_keys`` honours ``PartitionBy.Limit`` (PI's default 10): the most loaded partitions across
+    the returned statements are kept.
     """
 
     def __init__(self):
@@ -204,10 +207,12 @@ class FakePI(_Failing):
         top = sorted(self._statements(kw["Identifier"]), key=lambda s: -s["load"])[:limit]
         part = kw.get("PartitionBy", {}).get("Group")
         field = {"db.user": "users", "db.wait_event": "waits"}.get(part)
-        names: list[str] = []
+        loads: dict[str, float] = {}
         if field:
             for s in top:
-                names += [n for n in s.get(field, {}) if n not in names]
+                for n, v in s.get(field, {}).items():
+                    loads[n] = loads.get(n, 0.0) + v
+        names = sorted(loads, key=lambda n: -loads[n])[:kw.get("PartitionBy", {}).get("Limit") or 10]
         out: dict = {"AlignedStartTime": kw["StartTime"], "AlignedEndTime": kw["EndTime"], "Keys": []}
         if part:
             out["PartitionKeys"] = [{"Dimensions": {f"{part}.name": n}} for n in names]
@@ -242,7 +247,9 @@ class FakePI(_Failing):
 
         def entry(metric: str, values: list[float], dims: dict | None = None) -> dict:
             key = {"Metric": metric, **({"Dimensions": dims} if dims else {})}
-            return {"Key": key, "DataPoints": [{"Timestamp": t, "Value": v} for t, v in zip(stamps, values)]}
+            n = min(len(values), len(stamps))  # the series ends at EndTime
+            points = zip(stamps[len(stamps) - n:], values[len(values) - n:]) if n else []
+            return {"Key": key, "DataPoints": [{"Timestamp": t, "Value": v} for t, v in points]}
 
         metric_list = []
         for q in kw["MetricQueries"]:

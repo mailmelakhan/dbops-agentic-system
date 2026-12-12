@@ -574,7 +574,8 @@ def test_mysql_requests_lock_wait_load_and_no_index_stat_never(aws):
     names = [n for kw in _pi_ops(pi, "describe_dimension_keys") for n in kw.get("AdditionalMetrics", [])]
     assert names and not any("no_index" in n for n in names)
     assert r.stats_available and r.pi_samples[0].total_ms == pytest.approx(3600 * 20.0)
-    assert r.sessions.blocked_source == "lock_wait_load" and r.sessions.blocked == [pytest.approx(0.3)] * 60
+    # the lock-wait load is per minute, cut to the last 5 minutes like every session signal
+    assert r.sessions.blocked_source == "lock_wait_load" and r.sessions.blocked == [pytest.approx(0.3)] * 5
     assert r.sessions.idle == [6.0]
     assert r.pi_total_load == pytest.approx(0.5)
 
@@ -603,3 +604,110 @@ def test_failed_available_metrics_read_is_not_cached(aws, pi_db):
     reader.read_region(REGION, [pi_db], NOW)
     r = reader.read_region(REGION, [pi_db], NOW + timedelta(minutes=5))[KEY]
     assert len(_pi_ops(pi, "list_available_resource_metrics")) == 2 and r.errors == []
+
+
+# Final-review fixes ---------------------------------------------------------------------------------------------
+
+def test_parser_error_on_one_instance_marks_only_it(aws, monkeypatch):
+    """A parser that raises for one instance: the region read still returns, the other instance is filled, and the
+    failing one is PI-unavailable and data_incomplete with nothing half-filled."""
+    from health_analytics import aws as aws_mod
+
+    rds, _, pi = aws
+    good, bad = rds.add_instance("abc", pi_enabled=True), rds.add_instance("xyz", engine="mysql", pi_enabled=True)
+    pi.set_statements("db-ABC", STMTS)
+    pi.set_counters("db-ABC", PG_COUNTERS)
+    pi.set_statements("db-XYZ", STMTS)
+    real = aws_mod.parse_counters
+
+    def parse(metric_list, family, available):
+        if family == "mysql":
+            raise KeyError("Value")
+        return real(metric_list, family, available)
+
+    monkeypatch.setattr(aws_mod, "parse_counters", parse)
+    out = _read(aws, [_inst(good), _inst(bad)])
+    ok = out[KEY]
+    assert ok.errors == [] and ok.pi_window is not None and ok.sessions is not None and ok.pi_samples
+    r = out[(REGION, "instance", "xyz")]
+    assert r.pi == PiReading(enabled=True, unavailable=True)
+    assert r.errors == ["pi: reading the Performance Insights response failed (KeyError)"]
+    assert r.pi_window is None and r.pi_samples == [] and r.sessions is None and r.pi_total_load is None
+    assert r.stats_available is False
+
+
+def test_short_window_session_checks_use_the_last_five_minutes(aws, cfg):
+    """A 60 s sample window (after /refresh): the session counters are still read over the last 5 minutes, so one
+    spiking minute is a median of 0, not a blocked-sessions alarm. Total load stays the sample window's mean."""
+    from health_analytics.checks import blocked_sessions_check
+
+    rds, _, pi = aws
+    a = rds.add_instance("abc", pi_enabled=True)
+    pi.set_statements("db-ABC", STMTS)
+    pi.set_counters("db-ABC", {"db.Locks.num_blocked_sessions": [0.0, 0.0, 0.0, 0.0, 30.0]})
+    real = pi.get_resource_metrics
+
+    def grm(**kw):  # the minutes before the sample window carry a much higher load
+        out = real(**kw)
+        for m in out["MetricList"]:
+            if m["Key"] == {"Metric": "db.load.avg"}:
+                for p in m["DataPoints"]:
+                    p["Value"] = 1.0 if p["Timestamp"] >= NOW - timedelta(seconds=60) else 100.0
+        return out
+
+    pi.get_resource_metrics = grm
+    # the fake's series end at EndTime: the spike is the latest minute
+    r = _reader(aws).read_region(REGION, [_inst(a)], NOW, pi_since={"db-ABC": NOW - timedelta(seconds=60)})[KEY]
+    assert r.pi_window == (NOW - timedelta(seconds=60), NOW)
+    [kw] = _pi_ops(pi, "get_resource_metrics")
+    assert (kw["StartTime"], kw["EndTime"]) == (NOW - timedelta(minutes=5), NOW)
+    assert r.sessions.blocked == [0.0, 0.0, 0.0, 0.0, 30.0]
+    assert r.pi_total_load == pytest.approx(1.0)
+    c = blocked_sessions_check(r, cfg)
+    assert (c.level, c.value) == ("ok", 0)
+
+
+def test_long_window_session_series_hold_only_the_last_five_minutes(aws, pi_db):
+    pi = aws[2]
+    pi.set_counters("db-ABC", {**PG_COUNTERS, "db.Locks.num_blocked_sessions": [float(i) for i in range(60)],
+                               "db.Concurrency.deadlocks": [1.0] * 60})
+    r = _read(aws, [pi_db])[KEY]
+    assert r.sessions.blocked == [55.0, 56.0, 57.0, 58.0, 59.0]
+    assert r.sessions.deadlocks == 5.0  # the last 5 minutes, like the other session signals
+
+
+def test_counter_error_drops_the_available_metrics_cache(aws, pi_db):
+    reader = _reader(aws)
+    pi = aws[2]
+    pi.fail_next("get_resource_metrics", "InvalidArgumentException")
+    r = reader.read_region(REGION, [pi_db], NOW)[KEY]
+    assert any("InvalidArgumentException" in e for e in r.errors)
+    assert (REGION, "db-ABC") not in reader._available
+    r = reader.read_region(REGION, [pi_db], NOW + timedelta(minutes=5))[KEY]
+    assert len(_pi_ops(pi, "list_available_resource_metrics")) == 2 and r.errors == []
+
+
+def test_partition_by_sends_limit_25(aws, pi_db):
+    _read(aws, [pi_db])
+    calls = _pi_ops(aws[2], "describe_dimension_keys")
+    assert sorted(kw["PartitionBy"]["Group"] for kw in calls) == ["db.user", "db.wait_event"]
+    assert all(kw["PartitionBy"]["Limit"] == 25 for kw in calls)
+
+
+def test_fake_pi_honours_partition_limit():
+    pi = FakePI()
+    users = {f"u{i:02d}": 0.01 * (i + 1) for i in range(12)}
+    pi.set_statements("db-A", [{"id": "S", "text": "SELECT 1", "load": 1.0, "stats": None, "users": users,
+                                "waits": {}}])
+    kw = {"ServiceType": "RDS", "Identifier": "db-A", "StartTime": NOW - timedelta(minutes=5), "EndTime": NOW,
+          "Metric": "db.load.avg", "GroupBy": {"Group": "db.sql_tokenized", "Limit": 25}}
+    default = pi.describe_dimension_keys(**kw, PartitionBy={"Group": "db.user"})
+    assert len(default["PartitionKeys"]) == 10 and len(default["Keys"][0]["Partitions"]) == 10
+    assert default["PartitionKeys"][0] == {"Dimensions": {"db.user.name": "u11"}}  # the most loaded first
+    wide = pi.describe_dimension_keys(**kw, PartitionBy={"Group": "db.user", "Limit": 25})
+    assert len(wide["PartitionKeys"]) == 12
+
+
+def test_no_dead_pi_text_constant():
+    from health_analytics import aws as aws_mod
+    assert not hasattr(aws_mod, "PI_TEXT_MAX")
