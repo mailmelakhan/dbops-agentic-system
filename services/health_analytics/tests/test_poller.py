@@ -411,8 +411,8 @@ def _alert_mid_poll(w, monkeypatch, name: str, ident: str, at: datetime):
     worker = AlertWorker(w.engine, lambda r: FakeSQS(), FakeSNS(), {REGION: "q"}, "arn:aws:sns:x", 10, w.clock)
     real = w.poller.reader.read_region
 
-    def read_then_alert(region, dbs, now):
-        out = real(region, dbs, now)  # the poll has read the alarm as OK
+    def read_then_alert(region, dbs, now, **kw):
+        out = real(region, dbs, now, **kw)  # the poll has read the alarm as OK
         assert worker.handle(REGION, {"MessageId": "m1", "ReceiptHandle": "h", "Body": _alert_body(
             name, ident, "ALARM", at)})
         return out
@@ -511,3 +511,142 @@ def test_sessions_none_without_pi(w, cfg):
     w.instance("orders-db")
     w.poll()
     assert w.row("instance", "orders-db")["payload"]["sessions"] is None
+
+
+# --- slow-query samples: the PI window, storage, the last hour and retention (part 5) -----------------------------
+
+
+def _pi_db(w, ident: str = "orders-db", stmts: list[dict] | None = None) -> str:
+    rid = w.instance(ident, pi_enabled=True)["DbiResourceId"]
+    w.pi.set_statements(rid, stmts if stmts is not None else [_stmt("s-1", "SELECT 1", 1.0)])
+    return rid
+
+
+def _stmt(sid: str, text: str, load: float, stats: dict | None = None, users: dict | None = None) -> dict:
+    return {"id": sid, "text": text, "load": load, "stats": stats, "users": users or {}, "waits": {}}
+
+
+def _windows(w, rid: str) -> list[tuple[datetime, datetime]]:
+    from dbops_core.schema import slow_query_windows as sw
+    with w.engine.connect() as conn:
+        got = conn.execute(sa.select(sw.c.window_start, sw.c.window_end).where(sw.c.resource_id == rid)
+                           .order_by(sw.c.window_end)).all()
+    return [(a.replace(tzinfo=UTC), b.replace(tzinfo=UTC)) for a, b in got]
+
+
+def _dimension_starts(w) -> list[datetime]:
+    return [kw["StartTime"] for op, kw in w.pi.calls
+            if op == "describe_dimension_keys" and kw["PartitionBy"]["Group"] == "db.user"]
+
+
+def test_second_poll_window_starts_where_first_ended(w):
+    rid = _pi_db(w)
+    w.poll()
+    w.clock.t = NOW + timedelta(minutes=5)
+    w.poll()
+    assert _windows(w, rid) == [(NOW - timedelta(hours=1), NOW), (NOW, NOW + timedelta(minutes=5))]
+    assert _dimension_starts(w) == [NOW - timedelta(hours=1), NOW]
+    assert all(p.ok for p in w.polls())
+
+
+def test_window_capped_after_gap(w):
+    rid = _pi_db(w)
+    w.poll()
+    w.clock.t = NOW + timedelta(hours=3)  # the clock jumps: the window is the last hour, not three
+    w.poll()
+    assert _windows(w, rid)[-1] == (NOW + timedelta(hours=2), NOW + timedelta(hours=3))
+
+
+def test_zero_length_window_skipped(w):
+    rid = _pi_db(w)
+    w.poll()
+    w.poll()  # same instant: nothing new to read or store
+    assert _windows(w, rid) == [(NOW - timedelta(hours=1), NOW)]
+    assert [p.ok for p in w.polls()] == [True, True]
+    assert w.row("instance", "orders-db")["payload"]["data_incomplete"] is False
+
+
+def test_high_cpu_evidence_uses_last_hour_statements(w):
+    heavy = "SELECT * FROM orders WHERE id = ? " + "x" * 600  # longer than 500: cut
+    rid = _pi_db(w, stmts=[_stmt("s-old", heavy, 3.0)])
+    for i in range(11):  # 11 windows dominated by one statement
+        w.clock.t = NOW + timedelta(minutes=5 * i)
+        w.poll()
+    w.pi.set_statements(rid, [_stmt(f"s{n}", f"SELECT s{n}", load) for n, load in
+                              enumerate([0.6, 0.5, 0.4, 0.3, 0.2, 0.1], start=1)])
+    w.clock.t = NOW + timedelta(minutes=55)  # the 12th window carries only the new statements
+    w.cpu("orders-db", 91.0)
+    w.poll()
+    assert len(_windows(w, rid)) == 12
+    row = w.row("instance", "orders-db")
+    cpu = next(r for r in row["recommendations"] if r["title"] == "Investigate high CPU")
+    tops = [e for e in cpu["evidence"] if e.startswith("Top statement: ")]
+    assert [e.split(": ", 2)[2] for e in tops] == [heavy[:500], "SELECT s1", "SELECT s2", "SELECT s3", "SELECT s4"]
+    assert tops[0].startswith("Top statement: 97% of DB load")
+
+
+def test_slow_statement_flags_panel(w):
+    slow = _stmt("s-slow", "SELECT * FROM orders WHERE customer = ?", 1.0,
+                 stats={"calls_per_sec": 0.1, "avg_latency_per_call": 2000.0, "rows_per_call": 1.0},
+                 users={"orders_svc": 1.0})
+    rid = _pi_db(w, stmts=[slow])
+    w.poll()  # the slow statement is stored with this window
+    w.pi.set_statements(rid, [_stmt("s-fast", "SELECT 1", 1.0, stats={"calls_per_sec": 1.0,
+                                                                        "avg_latency_per_call": 1.0})])
+    w.clock.t = NOW + timedelta(minutes=5)
+    w.poll()  # this window is fast, but the hour still holds the slow statement
+    p = w.row("instance", "orders-db")["payload"]
+    assert p["status"] == "WARNING"
+    assert p["reason"].startswith("Slow statement: 2.0 s per call, 360 calls in the last hour, user orders_svc: "
+                                  "SELECT * FROM orders WHERE customer = ?")
+
+
+def test_prune_runs_after_poll(w, monkeypatch):
+    from dbops_core.schema import slow_query_samples, slow_query_statements
+    from health_analytics import slowq_store
+    rid = _pi_db(w)
+    w.poll()
+    w.clock.t = NOW + timedelta(days=7, minutes=5)  # the first window (ended at NOW) is now older than 7 days
+    order: list[str] = []
+    real_write, real_prune = w.poller._write, slowq_store.prune
+    monkeypatch.setattr(w.poller, "_write", lambda *a: (order.append("write"), real_write(*a))[1])
+    monkeypatch.setattr(slowq_store, "prune", lambda conn, now: (order.append("prune"), real_prune(conn, now))[1])
+    w.poll()
+    assert order == ["write", "prune"]
+    assert _windows(w, rid) == [(NOW + timedelta(days=7, minutes=5) - timedelta(hours=1),
+                                 NOW + timedelta(days=7, minutes=5))]
+    with w.engine.connect() as conn:
+        ends = {e.replace(tzinfo=UTC) for e in conn.execute(sa.select(slow_query_samples.c.window_end)).scalars()}
+        assert ends == {NOW + timedelta(days=7, minutes=5)}
+        assert conn.execute(sa.select(sa.func.count()).select_from(slow_query_statements)).scalar() == 1
+
+
+def test_prune_failure_does_not_fail_the_poll(w, monkeypatch):
+    from health_analytics import slowq_store
+    _pi_db(w)
+
+    def boom(conn, now):
+        raise RuntimeError("prune failed")
+
+    monkeypatch.setattr(slowq_store, "prune", boom)
+    w.poll()
+    assert [p.ok for p in w.polls()] == [True]
+
+
+def test_window_write_failure_marks_only_that_instance_incomplete(w, monkeypatch):
+    from health_analytics import slowq_store
+    orders = _pi_db(w, "orders-db")
+    billing = _pi_db(w, "billing-db")
+    real = slowq_store.write_window
+
+    def flaky(conn, reading, poll_id):
+        real(conn, reading, poll_id)  # rows written, then the failure: the savepoint undoes them
+        if reading.resource_id == orders:
+            raise sa.exc.IntegrityError("INSERT", {}, Exception("duplicate window"))
+
+    monkeypatch.setattr(slowq_store, "write_window", flaky)
+    w.poll()
+    assert [p.ok for p in w.polls()] == [True]
+    assert w.row("instance", "orders-db")["payload"]["data_incomplete"] is True
+    assert w.row("instance", "billing-db")["payload"]["data_incomplete"] is False
+    assert _windows(w, orders) == [] and _windows(w, billing) == [(NOW - timedelta(hours=1), NOW)]

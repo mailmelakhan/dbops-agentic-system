@@ -2,6 +2,7 @@
 
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from dbops_core.migrate import upgrade
 from health_analytics.poller import cycle_lock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_poller import World, _untag
+from test_poller import NOW, World, _pi_db, _untag, _windows
 
 PG_URL = os.environ.get("DBOPS_TEST_PG_URL")
 pytestmark = pytest.mark.skipif(not PG_URL, reason="DBOPS_TEST_PG_URL not set")
@@ -56,4 +57,32 @@ def test_poll_cycle_on_postgres(pg, settings, cfg):
     w.poll()
     assert w.row("instance", "orders-db")["missing_since_poll"] == second
     assert [p["identifier"] for p in w.fleet()] == ["billing-db"]
+    assert all(p.ok for p in w.polls())
+
+
+def test_poll_writes_samples_on_postgres(pg, settings, cfg, monkeypatch):
+    """One instance's failed window write (a savepoint) leaves the poll's other writes intact on Postgres."""
+    from health_analytics import slowq_store
+    w = World(pg, settings, cfg)
+    orders, billing = _pi_db(w, "orders-db"), _pi_db(w, "billing-db")
+    real = slowq_store.write_window
+
+    def flaky(conn, reading, poll_id):
+        if reading.resource_id == orders:
+            real(conn, reading, poll_id)
+            real(conn, reading, poll_id)  # the same window twice: IntegrityError aborts the savepoint only
+        else:
+            real(conn, reading, poll_id)
+
+    monkeypatch.setattr(slowq_store, "write_window", flaky)
+    w.poll()
+    assert w.row("instance", "orders-db")["payload"]["data_incomplete"] is True
+    assert w.row("instance", "billing-db")["payload"]["data_incomplete"] is False
+    assert _windows(w, orders) == [] and _windows(w, billing) == [(NOW - timedelta(hours=1), NOW)]
+    monkeypatch.setattr(slowq_store, "write_window", real)
+    w.clock.t = NOW + timedelta(minutes=5)
+    w.poll()
+    assert _windows(w, billing)[-1] == (NOW, NOW + timedelta(minutes=5))
+    assert _windows(w, orders) == [(NOW + timedelta(minutes=5) - timedelta(hours=1), NOW + timedelta(minutes=5))]
+    assert w.row("instance", "orders-db")["payload"]["data_incomplete"] is False
     assert all(p.ok for p in w.polls())

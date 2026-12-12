@@ -19,14 +19,14 @@ import sqlalchemy as sa
 from dbops_core.schema import health_current, health_polls, refresh_requests
 from dbops_core.scope import ScopeResolver, ScopeUnavailable
 
-from health_analytics import rows
-from health_analytics.aws import AwsReader, CredentialFailure, is_credential_error
+from health_analytics import rows, slowq_store
+from health_analytics.aws import PI_TOP, AwsReader, CredentialFailure, is_credential_error
 from health_analytics.baseline import BaselineResult, baseline
 from health_analytics.checks import alarms_check, cluster_alarms_check, cluster_checks, run_checks, sessions_entry
 from health_analytics.config import HealthConfig
 from health_analytics.denominators import GIB, storage_capacity_bytes
 from health_analytics.forecast import ForecastResult, forecast
-from health_analytics.model import CheckResult, DbReading
+from health_analytics.model import CheckResult, DbReading, SlowStat
 from health_analytics.recommend import merge_cluster, recommendations
 from health_analytics.scoring import panel_status, reason, rescore_row, score
 from health_analytics.settings import HealthSettings
@@ -37,6 +37,8 @@ LOCK_NAME = "health-poller"
 TICK_S = 5.0
 _RANK = {"unknown": 0, "ok": 1, "warning": 2, "critical": 3}
 _LATENCY = ("read_latency_ms", "write_latency_ms", "commit_latency_ms")
+SLOW_HOUR = timedelta(hours=1)  # the period part 4's top statements and the slow_queries check look at
+STATEMENT_TEXT_MAX = 500  # PiReading.statements text
 
 
 @dataclass
@@ -177,6 +179,12 @@ def evaluate_all(readings: dict[tuple[str, str, str], DbReading], cfg: HealthCon
     return out
 
 
+def top_statements(hour: list[SlowStat]) -> list[tuple[str, float]]:
+    """Part 4's `PiReading.statements`: the `PI_TOP` most loaded statements of the hour, text cut to 500."""
+    ranked = sorted(hour, key=lambda s: s.load_share or 0.0, reverse=True)[:PI_TOP]
+    return [(s.text[:STATEMENT_TEXT_MAX], s.load_share or 0.0) for s in ranked]
+
+
 # --- locking ---------------------------------------------------------------------------------------------------
 
 
@@ -265,7 +273,7 @@ class Poller:
         with self.engine.begin() as conn:
             poll_id = conn.execute(health_polls.insert().values(started_at=started)).inserted_primary_key[0]
         try:
-            placed = self._read_and_evaluate(started)
+            placed = self._read_and_evaluate(started, poll_id)
         except ScopeUnavailable as exc:
             if is_credential_error(exc):  # the resolver wraps the botocore error
                 log.error("poll %s: AWS credential failure reading the managed set: %s", poll_id, exc.__cause__)
@@ -288,20 +296,65 @@ class Poller:
             log.exception("poll %s: writing health_current failed", poll_id)
             self._fail(poll_id, f"internal error: {type(exc).__name__}")
             raise
+        self._prune(poll_id, started)
         log.info("poll %s: %d databases", poll_id, len(placed))
         return poll_id
 
-    def _read_and_evaluate(self, now: datetime) -> list[Placed]:
+    def _read_and_evaluate(self, now: datetime, poll_id: int) -> list[Placed]:
         by_region: dict[str, list] = {}
         for db in self.scope.current().all():
             by_region.setdefault(db.region, []).append(db)
+        with self.engine.connect() as conn:
+            since = slowq_store.last_window_ends(conn)
         readings: dict[tuple[str, str, str], DbReading] = {}
         for region, dbs in by_region.items():
-            readings.update(self.reader.read_region(region, dbs, now))
+            readings.update(self.reader.read_region(region, dbs, now, pi_since=since))
+        self._store_windows(readings, poll_id)
+        self._last_hour(readings, now)
         for (region, kind, ident), r in readings.items():
             for err in r.errors:
                 log.warning("%s/%s/%s: data incomplete: %s", region, kind, ident, err)
         return evaluate_all(readings, self.cfg, now)
+
+    def _store_windows(self, readings: dict[tuple[str, str, str], DbReading], poll_id: int) -> None:
+        """Store every window the reader produced this poll, in one transaction with a savepoint per instance: a
+        failed instance is marked data_incomplete and the others are still stored (spec 6.5)."""
+        with self.engine.begin() as conn:
+            for (region, kind, ident), r in readings.items():
+                if r.pi_window is None or r.resource_id is None:
+                    continue
+                try:
+                    with conn.begin_nested():
+                        slowq_store.write_window(conn, r, poll_id)
+                except Exception as exc:
+                    log.exception("%s/%s/%s: storing the PI window failed", region, kind, ident)
+                    r.errors.append(f"pi: storing statement samples failed ({type(exc).__name__})")
+
+    def _last_hour(self, readings: dict[tuple[str, str, str], DbReading], now: datetime) -> None:
+        """The last hour of stored samples per PI instance: `slow_hour`, and part 4's top statements (spec 6.3)."""
+        pi_dbs = [r for r in readings.values() if r.resource_id is not None]
+        if not pi_dbs:
+            return
+        with self.engine.connect() as conn:
+            hour = slowq_store.aggregate(conn, start=now - SLOW_HOUR, end=now,
+                                         resource_ids=sorted({r.resource_id for r in pi_dbs if r.resource_id}))
+        for r in pi_dbs:
+            assert r.resource_id is not None
+            r.slow_hour = hour.get(r.resource_id, [])
+            if r.pi is not None and r.pi.enabled and not r.pi.unavailable:
+                r.pi = replace(r.pi, statements=top_statements(r.slow_hour))
+
+    def _prune(self, poll_id: int, now: datetime) -> None:
+        """Retention (spec 7.3), after the poll is written and still under the lock. A failure is logged: the poll
+        itself succeeded, and the next poll prunes again."""
+        try:
+            with self.engine.begin() as conn:
+                n = slowq_store.prune(conn, now)
+        except Exception:
+            log.exception("poll %s: pruning slow-query samples failed", poll_id)
+            return
+        if n:
+            log.info("poll %s: pruned %d slow-query rows", poll_id, n)
 
     def _fail(self, poll_id: int, error: str) -> None:
         with self.engine.begin() as conn:
