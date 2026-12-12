@@ -5,10 +5,10 @@ from typing import Literal
 import yaml
 
 THRESHOLD_NAMES = ("cpu_pct", "storage_used_pct", "connections_pct", "freeable_mem_pct", "latency_ms",
-                   "longest_txn_seconds", "blocked_sessions")
+                   "longest_txn_seconds", "blocked_sessions", "slow_query_ms")
 
 
-REQUIRED_THRESHOLDS = THRESHOLD_NAMES[:5]  # the rest are part 5: accepted, optional
+REQUIRED_THRESHOLDS = THRESHOLD_NAMES
 
 
 class ConfigError(ValueError):
@@ -35,6 +35,9 @@ class HealthConfig:
     datapoints_to_alarm: int
     evaluation_periods: int
     cooldown_minutes: int
+    min_calls_per_hour: int
+    list_limit: int
+    idle_share_min: float
 
 
 def _section(parent: dict, key: str, path: str, allowed: tuple[str, ...]) -> dict:
@@ -86,7 +89,7 @@ def load_config(path: Path) -> HealthConfig:
     if not isinstance(doc, dict):
         raise ConfigError("config must be a mapping")
     _no_unknown(doc, "", ("health", "alarms", "alert_worker"))
-    health = _section(doc, "health", "health", ("thresholds", "baseline", "storage_forecast"))
+    health = _section(doc, "health", "health", ("thresholds", "baseline", "storage_forecast", "slow_queries", "pooler"))
     raw = _section(health, "thresholds", "health.thresholds", THRESHOLD_NAMES)
     for name in REQUIRED_THRESHOLDS:
         if name not in raw:
@@ -94,6 +97,11 @@ def load_config(path: Path) -> HealthConfig:
     thresholds = {name: _threshold(raw[name], f"health.thresholds.{name}") for name in raw}
     base = _section(health, "baseline", "health.baseline", ("window_days", "min_hours", "sigma"))
     fc = _section(health, "storage_forecast", "health.storage_forecast", ("fit_days", "alert_days_to_full"))
+    sq = _section(health, "slow_queries", "health.slow_queries", ("min_calls_per_hour", "list_limit"))
+    pooler = _section(health, "pooler", "health.pooler", ("idle_share_min",))
+    idle_share_min = _num(pooler, "idle_share_min", "health.pooler")
+    if not 0 < idle_share_min <= 1:
+        raise ConfigError(f"health.pooler.idle_share_min: must be > 0 and <= 1, got {idle_share_min!r}")
     alarms = _section(doc, "alarms", "alarms", ("period_seconds", "datapoints_to_alarm", "evaluation_periods"))
     worker = _section(doc, "alert_worker", "alert_worker", ("cooldown_minutes",))
     return HealthConfig(
@@ -107,4 +115,7 @@ def load_config(path: Path) -> HealthConfig:
         datapoints_to_alarm=_num(alarms, "datapoints_to_alarm", "alarms", integer=True),
         evaluation_periods=_num(alarms, "evaluation_periods", "alarms", integer=True),
         cooldown_minutes=_num(worker, "cooldown_minutes", "alert_worker", integer=True),
+        min_calls_per_hour=_num(sq, "min_calls_per_hour", "health.slow_queries", integer=True),
+        list_limit=_num(sq, "list_limit", "health.slow_queries", integer=True),
+        idle_share_min=idle_share_min,
     )

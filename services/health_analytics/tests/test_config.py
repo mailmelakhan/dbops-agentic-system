@@ -13,9 +13,11 @@ def test_shipped_config_loads(cfg):
     assert (cfg.period_seconds, cfg.evaluation_periods) == (60, 5)
 
 
-def test_part5_thresholds_accepted(cfg):
-    assert cfg.thresholds["longest_txn_seconds"] == Threshold(300, 900)
+def test_shipped_config_has_part5_values(cfg):
+    assert cfg.thresholds["slow_query_ms"] == Threshold(1000, 5000)
     assert cfg.thresholds["blocked_sessions"] == Threshold(5, 20)
+    assert cfg.thresholds["longest_txn_seconds"] == Threshold(300, 900)
+    assert (cfg.min_calls_per_hour, cfg.list_limit, cfg.idle_share_min) == (5, 100, 0.5)
 
 
 def _load(tmp_path, cpu):
@@ -66,9 +68,32 @@ def test_missing_section_key_rejected(tmp_path):
         load_config(_write(tmp_path, doc))
 
 
-def test_part5_thresholds_optional(tmp_path):
+@pytest.mark.parametrize("name", ["slow_query_ms", "blocked_sessions", "longest_txn_seconds"])
+def test_part5_thresholds_required(tmp_path, name):
     doc = _doc()
-    del doc["health"]["thresholds"]["longest_txn_seconds"]
-    del doc["health"]["thresholds"]["blocked_sessions"]
-    cfg = load_config(_write(tmp_path, doc))
-    assert "longest_txn_seconds" not in cfg.thresholds and "cpu_pct" in cfg.thresholds
+    del doc["health"]["thresholds"][name]
+    with pytest.raises(ConfigError, match=rf"health\.thresholds\.{name}: missing"):
+        load_config(_write(tmp_path, doc))
+
+
+@pytest.mark.parametrize("value", [1.5, 0, -0.1])
+def test_idle_share_min_must_be_between_0_and_1(tmp_path, value):
+    doc = _doc()
+    doc["health"]["pooler"]["idle_share_min"] = value
+    with pytest.raises(ConfigError, match=r"health\.pooler\.idle_share_min"):
+        load_config(_write(tmp_path, doc))
+
+
+def test_unknown_key_in_slow_queries_rejected(tmp_path):
+    doc = _doc()
+    doc["health"]["slow_queries"]["foo"] = 1
+    with pytest.raises(ConfigError, match=r"health\.slow_queries\.foo: unknown key"):
+        load_config(_write(tmp_path, doc))
+
+
+@pytest.mark.parametrize("section", ["slow_queries", "pooler"])
+def test_part5_sections_required(tmp_path, section):
+    doc = _doc()
+    del doc["health"][section]
+    with pytest.raises(ConfigError, match=rf"health\.{section}: missing"):
+        load_config(_write(tmp_path, doc))
