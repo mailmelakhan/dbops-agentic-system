@@ -18,7 +18,10 @@ EXPECTED = {
         ("post", "/reports/change-history"),
     },
     "executor": {("post", f"/change-requests/{{id}}/{a}")
-                 for a in ("approve", "reject", "withdraw", "cancel", "retry-cleanup")},
+                 for a in ("approve", "reject", "withdraw", "cancel", "retry-cleanup")}
+    | {("get", "/admin/users"), ("post", "/admin/users")}
+    | {("post", f"/admin/users/{{username}}/{a}")
+       for a in ("role", "disable", "enable", "reset-password", "reset-mfa", "resend-invite")},
     "health-analytics": {
         ("get", "/fleet"), ("get", "/fleet/summary"), ("get", "/fleet/{identifier}/alarms"),
         ("get", "/fleet/{identifier}/recommendations"), ("post", "/refresh"), ("post", "/reports/fleet-health"),

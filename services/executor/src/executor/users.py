@@ -281,6 +281,19 @@ class UserAdmin:
                 created_at=u["UserCreateDate"]))
         return sorted(out, key=lambda a: a.username)
 
+    def get(self, username: str) -> AdminUser:
+        """One user as the admin page shows them; 404 not_found when the user doesn't exist."""
+        _check_username(username)
+        detail = self._dir.get_user(username)
+        if detail is None:
+            raise _not_found(username)
+        mine = {g for g in self._dir.groups_for_user(username) if g in ROLE_GROUPS}
+        return AdminUser(
+            username=username, email=_attr(detail, "email"),
+            role=Role(next(iter(mine))) if len(mine) == 1 else None, status=_status(detail),
+            mfa_enabled="SOFTWARE_TOKEN_MFA" in (detail.get("UserMFASettingList") or []),
+            created_at=detail["UserCreateDate"])
+
     # writes -----------------------------------------------------------------------------------
     def create(self, actor: Caller, username: str, email: str, role: Role) -> None:
         _check_username(username)

@@ -83,7 +83,10 @@ class ContractChecker:
         self.doc = yaml.safe_load((CONTRACTS / "executor.yaml").read_text())
 
     def check(self, method: str, path: str, status: int, body) -> None:
-        schema = self.doc["paths"][path][method]["responses"][str(status)]["content"]["application/json"]["schema"]
+        response = self.doc["paths"][path][method]["responses"][str(status)]
+        if "$ref" in response:  # a shared response under components/responses
+            response = self.doc["components"]["responses"][response["$ref"].rsplit("/", 1)[-1]]
+        schema = response["content"]["application/json"]["schema"]
         Draft202012Validator({**schema, "components": self.doc["components"]}).validate(body)
 
 

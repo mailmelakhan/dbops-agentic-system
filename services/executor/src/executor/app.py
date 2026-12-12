@@ -11,18 +11,20 @@ from dbops_core.identity import install_auth
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from executor import routes
+from executor import admin_routes, routes
 from executor.engine import Worker, startup_consistency_check
 from executor.settings import ExecutorSettings
 from executor.steps import resize as _resize_steps  # noqa: F401  (registers the plans)
 from executor.steps import restore as _restore_steps  # noqa: F401
 from executor.steps import snapshot as _snapshot_steps  # noqa: F401
 from executor.steps import tags as _tag_steps  # noqa: F401
+from executor.users import Directory, UserAdmin
 
 log = logging.getLogger(__name__)
 
 
-def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope, clock, factory=None) -> FastAPI:
+def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope, clock, factory=None,
+               directory: Directory | None = None) -> FastAPI:
     """With an RDS client `factory`, the lifespan runs the startup check and `settings.workers` worker threads."""
 
     @asynccontextmanager
@@ -81,5 +83,8 @@ def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope
         # 503 when not ok: compose's and ECS's health checks look at the status code, not the body
         return JSONResponse({"ok": ok, "workers": alive, "db": db_ok}, status_code=200 if ok else 503)
 
+    if directory is not None:
+        app.state.user_admin = UserAdmin(directory, engine, clock or db_now)
     app.include_router(routes.router)
+    app.include_router(admin_routes.router)
     return app
