@@ -1,3 +1,4 @@
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import ANY
@@ -296,3 +297,168 @@ def test_naive_revoked_at_treated_as_utc(engine):
     rc = RevocationCache(engine, load=lambda conn: {"lakhan": T0.replace(tzinfo=None)}, clock=Clock())
     assert rc.is_revoked("lakhan", T0) is True
     assert rc.is_revoked("lakhan", T0 + timedelta(seconds=1)) is False
+
+
+# --- no blocking behind a slow fetch or load (fix round 1) ------------------------------------
+
+FAST_S = 1.0  # a caller that doesn't wait on the hanging fetch returns well within this
+
+
+class Hang:
+    """A fetch/load that blocks until released, and records that it started."""
+
+    def __init__(self, result=None):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.result = result
+        self.calls = 0
+
+    def __call__(self, *args):
+        self.calls += 1
+        self.started.set()
+        assert self.release.wait(10), "test never released the hang"
+        return self.result() if callable(self.result) else self.result
+
+
+def run_in_thread(fn):
+    out = {}
+
+    def target():
+        try:
+            out["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - recorded for the test to inspect
+            out["error"] = exc
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    return t, out
+
+
+def timed(fn):
+    start = time.monotonic()
+    try:
+        return fn(), None, time.monotonic() - start
+    except Exception as exc:  # noqa: BLE001 - returned for the test to inspect
+        return None, exc, time.monotonic() - start
+
+
+def test_concurrent_requests_during_hanging_first_fetch_fail_fast(iss):
+    hang = Hang(iss.jwks)
+    v = TokenVerifier(cfg_for(iss), fetch_jwks=hang)
+    tok = iss.token("lakhan", ["READ"])
+    t, out = run_in_thread(lambda: v.verify(tok))
+    assert hang.started.wait(5)
+    results = [timed(lambda: v.verify(tok)) for _ in range(5)]
+    for _, exc, elapsed in results:
+        assert isinstance(exc, AuthUnavailable)
+        assert elapsed < FAST_S
+    assert hang.calls == 1
+    hang.release.set()
+    t.join(5)
+    assert out["value"].username == "lakhan"
+    assert v.verify(tok).username == "lakhan"  # keys now cached
+
+
+def test_known_kid_verifies_during_hanging_refetch(iss):
+    responses = iter([iss.jwks()])
+    hang = Hang(iss.jwks)
+
+    def fetch():
+        return next(responses, None) or hang()
+
+    v = TokenVerifier(cfg_for(iss), fetch_jwks=fetch)
+    known = iss.token("lakhan", ["READ"])
+    v.verify(known)
+    t, out = run_in_thread(lambda: v.verify(iss.token("x", ["READ"], kid="rotated-kid")))
+    assert hang.started.wait(5)
+    value, exc, elapsed = timed(lambda: v.verify(known))
+    assert exc is None and value.username == "lakhan"
+    assert elapsed < FAST_S
+    hang.release.set()
+    t.join(5)
+    assert isinstance(out["error"], ApiProblem) and out["error"].status == 401
+
+
+def test_failed_fetch_is_negative_cached(iss):
+    clock = Clock()
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        raise OSError("down")
+
+    v = TokenVerifier(cfg_for(iss), fetch_jwks=fetch, clock=clock)
+    tok = iss.token("lakhan", ["READ"])
+    with pytest.raises(AuthUnavailable):
+        v.verify(tok)
+    clock.t += 4  # inside the 5 s backoff: no new fetch
+    with pytest.raises(AuthUnavailable):
+        v.verify(tok)
+    assert len(calls) == 1
+    clock.t += 2  # backoff over: fetch again
+    with pytest.raises(AuthUnavailable):
+        v.verify(tok)
+    assert len(calls) == 2
+
+
+def test_fetch_recovers_after_backoff(iss):
+    clock = Clock()
+    state = {"down": True}
+
+    def fetch():
+        if state["down"]:
+            raise OSError("down")
+        return iss.jwks()
+
+    # The verifier's clock only drives backoff and throttling; exp is far in the future for this real-time token.
+    v = TokenVerifier(cfg_for(iss), fetch_jwks=fetch, clock=lambda: time.time() + clock.t - 1000)
+    tok = iss.token("lakhan", ["READ"])
+    with pytest.raises(AuthUnavailable):
+        v.verify(tok)
+    state["down"] = False
+    with pytest.raises(AuthUnavailable):
+        v.verify(tok)  # still in backoff
+    clock.t += 6
+    assert v.verify(tok).username == "lakhan"
+
+
+def test_hanging_revocation_load_does_not_block_while_copy_is_fresh(engine):
+    clock = Clock()
+    T_REVOKED = T0 + timedelta(minutes=1)
+    hang = Hang({"lakhan": T_REVOKED})
+    first = {"done": False}
+
+    def load(conn):
+        if not first["done"]:
+            first["done"] = True
+            return {"lakhan": T_REVOKED}
+        return hang(conn)
+
+    rc = RevocationCache(engine, load=load, clock=clock)
+    assert rc.is_revoked("lakhan", T0) is True
+    clock.t += 11  # refresh due
+    t, out = run_in_thread(lambda: rc.is_revoked("lakhan", T0))
+    assert hang.started.wait(5)
+    for _ in range(5):
+        value, exc, elapsed = timed(lambda: rc.is_revoked("lakhan", T0))
+        assert exc is None and value is True
+        assert elapsed < FAST_S
+    clock.t += 55  # copy (loaded at t=1000) goes stale while the load hangs: fail closed, still fast
+    _, exc, elapsed = timed(lambda: rc.is_revoked("lakhan", T0))
+    assert isinstance(exc, AuthUnavailable) and elapsed < FAST_S
+    assert hang.calls == 1
+    hang.release.set()
+    t.join(5)
+    assert out["value"] is True
+
+
+def test_first_revocation_load_in_progress_is_unavailable_fast(engine):
+    hang = Hang({})
+    rc = RevocationCache(engine, load=hang, clock=Clock())
+    t, out = run_in_thread(lambda: rc.is_revoked("lakhan", T0))
+    assert hang.started.wait(5)
+    _, exc, elapsed = timed(lambda: rc.is_revoked("lakhan", T0))
+    assert isinstance(exc, AuthUnavailable) and elapsed < FAST_S
+    hang.release.set()
+    t.join(5)
+    assert out["value"] is False

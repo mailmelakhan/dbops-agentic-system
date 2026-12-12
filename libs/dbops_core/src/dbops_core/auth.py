@@ -25,6 +25,8 @@ LEEWAY_S = 30
 JWKS_TIMEOUT_S = 5
 # An unknown kid triggers at most one JWKS refetch per this many seconds, so random kids can't hammer Cognito.
 UNKNOWN_KID_REFETCH_MIN_S = 60
+# After a failed JWKS fetch, fail fast with AuthUnavailable for this long instead of fetching again.
+JWKS_FAILURE_BACKOFF_S = 5
 ROLE_MESSAGE = "Your account has no role, or more than one. Ask a DB Ops admin."
 UNAUTHENTICATED_MESSAGE = "Missing, invalid or expired sign-in token"
 
@@ -96,35 +98,52 @@ class TokenVerifier:
         self._issuer = cfg.issuer
         self._fetch = fetch_jwks or _http_fetch(cfg.jwks_url)
         self._clock = clock
-        self._lock = threading.Lock()
+        # The key set is replaced whole, never mutated, so readers need no lock. Only one thread fetches at a time;
+        # the others use the current keys or fail fast with AuthUnavailable.
         self._keys: dict[str, jwt.PyJWK] | None = None
+        self._fetch_lock = threading.Lock()
+        self._last_fetch_failure: float | None = None
         self._last_unknown_kid_refetch: float | None = None
 
     # --- JWKS ---------------------------------------------------------------------------------
 
-    def _load_keys(self) -> dict[str, jwt.PyJWK]:
+    def _refresh_keys(self, *, unknown_kid: bool) -> None:
+        """Fetch the JWKS once, without blocking other callers. Raises AuthUnavailable or _Reject."""
+        if not self._fetch_lock.acquire(blocking=False):
+            raise AuthUnavailable("JWKS fetch already in progress")
         try:
-            jwks = jwt.PyJWKSet.from_dict(self._fetch())
-        except Exception as exc:  # network, JSON, or no usable keys
-            log.warning("auth: JWKS fetch failed: %s", type(exc).__name__)
-            raise AuthUnavailable("JWKS unavailable") from exc
-        return {k.key_id: k for k in jwks.keys if k.key_id}
+            now = self._clock()
+            failed = self._last_fetch_failure
+            if failed is not None and now - failed < JWKS_FAILURE_BACKOFF_S:
+                raise AuthUnavailable("JWKS fetch failed recently")
+            if unknown_kid:
+                last = self._last_unknown_kid_refetch
+                if last is not None and now - last < UNKNOWN_KID_REFETCH_MIN_S:
+                    raise _Reject("unknown kid (refetch throttled)")
+                self._last_unknown_kid_refetch = now
+            try:
+                jwks = jwt.PyJWKSet.from_dict(self._fetch())
+            except Exception as exc:  # network, JSON, or no usable keys
+                self._last_fetch_failure = self._clock()
+                log.warning("auth: JWKS fetch failed: %s", type(exc).__name__)
+                raise AuthUnavailable("JWKS unavailable") from exc
+            self._last_fetch_failure = None
+            self._keys = {k.key_id: k for k in jwks.keys if k.key_id}
+        finally:
+            self._fetch_lock.release()
 
     def _key_for(self, kid: str) -> jwt.PyJWK:
-        with self._lock:
-            if self._keys is None:
-                self._keys = self._load_keys()
-            if kid in self._keys:
-                return self._keys[kid]
-            now = self._clock()
-            last = self._last_unknown_kid_refetch
-            if last is not None and now - last < UNKNOWN_KID_REFETCH_MIN_S:
-                raise _Reject("unknown kid (refetch throttled)")
-            self._last_unknown_kid_refetch = now
-            self._keys = self._load_keys()
-            if kid in self._keys:
-                return self._keys[kid]
-            raise _Reject("unknown kid")
+        keys = self._keys
+        if keys is None:
+            self._refresh_keys(unknown_kid=False)
+            keys = self._keys or {}
+        if kid in keys:
+            return keys[kid]
+        self._refresh_keys(unknown_kid=True)  # once per UNKNOWN_KID_REFETCH_MIN_S, for key rotation
+        keys = self._keys or {}
+        if kid in keys:
+            return keys[kid]
+        raise _Reject("unknown kid")
 
     # --- verification -------------------------------------------------------------------------
 
@@ -191,14 +210,17 @@ class RevocationCache:
         self._stale_after_s = stale_after_s
         self._clock = clock
         self._load = load
-        self._lock = threading.Lock()
-        self._revoked: dict[str, datetime] = {}
-        self._last_success: float | None = None
+        # Only one thread loads at a time, outside any lock readers wait on. The copy and its load time are
+        # swapped in together as one tuple, so readers never see a mix.
+        self._refresh_lock = threading.Lock()
+        self._snapshot: tuple[dict[str, datetime], float] | None = None
         self._last_attempt: float | None = None
 
     def _refresh_if_due(self) -> None:
-        now = self._clock()
-        with self._lock:
+        if not self._refresh_lock.acquire(blocking=False):
+            return  # another thread is loading; use the current copy
+        try:
+            now = self._clock()
             if self._last_attempt is not None and now - self._last_attempt < self._refresh_s:
                 return
             self._last_attempt = now
@@ -208,15 +230,16 @@ class RevocationCache:
             except Exception as exc:  # noqa: BLE001 - any failure keeps the last copy; staleness fails closed
                 log.warning("auth: revocation list refresh failed: %s: %s", type(exc).__name__, exc)
                 return
-            self._revoked = {u: _as_utc(t) for u, t in rows.items()}
-            self._last_success = now
+            self._snapshot = ({u: _as_utc(t) for u, t in rows.items()}, now)
+        finally:
+            self._refresh_lock.release()
 
     def is_revoked(self, username: str, issued_at: datetime) -> bool:
         self._refresh_if_due()
-        now = self._clock()
-        if self._last_success is None or now - self._last_success > self._stale_after_s:
+        snapshot = self._snapshot
+        if snapshot is None or self._clock() - snapshot[1] > self._stale_after_s:
             raise AuthUnavailable("revocation list is stale")
-        revoked_at = self._revoked.get(username)
+        revoked_at = snapshot[0].get(username)
         return revoked_at is not None and _as_utc(issued_at) <= revoked_at
 
 
