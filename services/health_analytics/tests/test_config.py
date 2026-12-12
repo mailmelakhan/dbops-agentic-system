@@ -97,3 +97,18 @@ def test_part5_sections_required(tmp_path, section):
     del doc["health"][section]
     with pytest.raises(ConfigError, match=rf"health\.{section}: missing"):
         load_config(_write(tmp_path, doc))
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("min_calls_per_hour", -1, "must be >= 0"), ("list_limit", 0, "must be >= 1"), ("list_limit", -5, "must be >= 1")])
+def test_slow_queries_values_in_range(tmp_path, key, value, message):
+    doc = _doc()
+    doc["health"]["slow_queries"][key] = value
+    with pytest.raises(ConfigError, match=rf"health\.slow_queries\.{key}: {message}"):
+        load_config(_write(tmp_path, doc))
+
+
+def test_slow_queries_min_calls_zero_allowed(tmp_path):
+    doc = _doc()
+    doc["health"]["slow_queries"]["min_calls_per_hour"] = 0
+    assert load_config(_write(tmp_path, doc)).min_calls_per_hour == 0

@@ -102,6 +102,12 @@ def load_config(path: Path) -> HealthConfig:
     idle_share_min = _num(pooler, "idle_share_min", "health.pooler")
     if not 0 < idle_share_min <= 1:
         raise ConfigError(f"health.pooler.idle_share_min: must be > 0 and <= 1, got {idle_share_min!r}")
+    min_calls_per_hour = _num(sq, "min_calls_per_hour", "health.slow_queries", integer=True)
+    if min_calls_per_hour < 0:
+        raise ConfigError(f"health.slow_queries.min_calls_per_hour: must be >= 0, got {min_calls_per_hour!r}")
+    list_limit = _num(sq, "list_limit", "health.slow_queries", integer=True)
+    if list_limit < 1:
+        raise ConfigError(f"health.slow_queries.list_limit: must be >= 1, got {list_limit!r}")
     alarms = _section(doc, "alarms", "alarms", ("period_seconds", "datapoints_to_alarm", "evaluation_periods"))
     worker = _section(doc, "alert_worker", "alert_worker", ("cooldown_minutes",))
     return HealthConfig(
@@ -115,7 +121,7 @@ def load_config(path: Path) -> HealthConfig:
         datapoints_to_alarm=_num(alarms, "datapoints_to_alarm", "alarms", integer=True),
         evaluation_periods=_num(alarms, "evaluation_periods", "alarms", integer=True),
         cooldown_minutes=_num(worker, "cooldown_minutes", "alert_worker", integer=True),
-        min_calls_per_hour=_num(sq, "min_calls_per_hour", "health.slow_queries", integer=True),
-        list_limit=_num(sq, "list_limit", "health.slow_queries", integer=True),
+        min_calls_per_hour=min_calls_per_hour,
+        list_limit=list_limit,
         idle_share_min=idle_share_min,
     )
