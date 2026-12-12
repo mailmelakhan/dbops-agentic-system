@@ -1,9 +1,10 @@
 """User directory (Cognito) and the admin rules behind /admin/users* (spec §5.5, §5.7, §5.8).
 
 `CognitoDirectory` wraps exactly the twelve Cognito actions the executor is granted. `UserAdmin` applies the rules:
-usernames match USERNAME_RE, `409 self_change | last_admin | exists`, the revocation row is written before any
-Cognito call for disable and role change (and again after the sign-out, controller ruling R1), and every action
-writes one audit row with tool "users" and an empty database. No password or code ever reaches an error or audit row.
+usernames match USERNAME_RE, `409 self_change | last_admin | exists`. For disable and role change every read and
+guard runs first, then the revocation row is written before the first Cognito mutation and again after the sign-out
+(controller ruling R1), all under one process-wide lock (R4). Every action writes one audit row with tool "users"
+and an empty database. No password or code ever reaches an error or audit row.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import builtins
 import logging
 import re
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -33,6 +35,10 @@ ROLE_GROUPS = tuple(r.value for r in Role)
 # Cognito's iat is whole seconds and its clock may differ from ours: the post-sign-out revocation is pushed this far
 # ahead so a token minted during the change is still caught (controller ruling R1).
 REVOCATION_MARGIN = timedelta(seconds=2)
+
+# R4: the executor runs as a single task, so one process-wide lock makes "check last admin, then demote/disable"
+# atomic across every UserAdmin instance (two admins demoting each other can't leave zero).
+_ADMIN_LOCK = threading.Lock()
 
 Status = Literal["enabled", "disabled", "must_change_password"]
 
@@ -198,6 +204,10 @@ def _role(role: Role | str) -> Role:
         raise ApiProblem(400, "bad_request", f"Role must be one of {', '.join(ROLE_GROUPS)}") from None
 
 
+def _not_found(username: str) -> ApiProblem:
+    return ApiProblem(404, "not_found", f"No user named {username}")
+
+
 def _check_username(username: str) -> None:
     if not isinstance(username, str) or not USERNAME_RE.fullmatch(username):
         raise ApiProblem(400, "bad_request",
@@ -236,6 +246,15 @@ class UserAdmin:
         enabled = {m["Username"] for m in members if m.get("Enabled", True)}
         if username in enabled and len(enabled) <= 1:
             raise ApiProblem(409, "last_admin", f"{username} is the last enabled PRIVILEGED user")
+
+    def _current_groups(self, username: str) -> builtins.list[str]:
+        """The user's role groups; 404 not_found when the user doesn't exist."""
+        try:
+            return [g for g in self._dir.groups_for_user(username) if g in ROLE_GROUPS]
+        except DirectoryError as exc:
+            if exc.aws_code == "UserNotFoundException":
+                raise _not_found(username) from None
+            raise
 
     @staticmethod
     def _guard_self(actor: Caller, username: str, what: str) -> None:
@@ -287,38 +306,43 @@ class UserAdmin:
         self._audited(actor, "user.created", f"user={username} role={role.value}", work)
 
     def change_role(self, actor: Caller, username: str, role: Role) -> None:
-        """Revoke, add the new group, remove the old one(s), sign out, revoke again (R1). A failure part-way leaves
-        two groups (fails closed with 403); calling again completes it."""
+        """Reads and guards first; then revoke, add the new group, remove the old one(s), sign out, revoke again
+        (R1). A failure part-way leaves two groups (fails closed with 403); calling again completes it. A refused
+        or failed read never revokes."""
         _check_username(username)
         role = _role(role)
         self._guard_self(actor, username, "change the role of")
-        self._revoke(username, "role_changed", self._clock())
         old: builtins.list[str] = []
 
         def work() -> str:
-            current = [g for g in self._dir.groups_for_user(username) if g in ROLE_GROUPS]
-            old[:] = [g for g in current if g != role.value]
-            if Role.PRIVILEGED.value in old:
-                self._guard_last_admin(username)
-            self._dir.add_to_group(username, role.value)
-            for group in old:
-                self._dir.remove_from_group(username, group)
-            self._dir.global_sign_out(username)
-            self._revoke(username, "role_changed", self._clock() + REVOCATION_MARGIN)
+            with _ADMIN_LOCK:  # R4: guard and mutation are one step, so two demotions can't both pass the guard
+                old[:] = [g for g in self._current_groups(username) if g != role.value]
+                if Role.PRIVILEGED.value in old:
+                    self._guard_last_admin(username)
+                self._revoke(username, "role_changed", self._clock())
+                self._dir.add_to_group(username, role.value)
+                for group in old:
+                    self._dir.remove_from_group(username, group)
+                self._dir.global_sign_out(username)
+                self._revoke(username, "role_changed", self._clock() + REVOCATION_MARGIN)
             return f"user={username} role: {','.join(old) or '-'} -> {role.value}"
 
         self._audited(actor, "user.role_changed", f"user={username} new role={role.value}", work)
 
     def disable(self, actor: Caller, username: str) -> None:
+        """Reads and guards first; then revoke, disable, sign out, revoke again (R1)."""
         _check_username(username)
         self._guard_self(actor, username, "disable")
-        self._revoke(username, "disabled", self._clock())
 
         def work() -> None:
-            self._guard_last_admin(username)
-            self._dir.disable(username)
-            self._dir.global_sign_out(username)
-            self._revoke(username, "disabled", self._clock() + REVOCATION_MARGIN)
+            with _ADMIN_LOCK:  # R4
+                if self._dir.get_user(username) is None:
+                    raise _not_found(username)
+                self._guard_last_admin(username)
+                self._revoke(username, "disabled", self._clock())
+                self._dir.disable(username)
+                self._dir.global_sign_out(username)
+                self._revoke(username, "disabled", self._clock() + REVOCATION_MARGIN)
 
         self._audited(actor, "user.disabled", f"user={username}", work)
 

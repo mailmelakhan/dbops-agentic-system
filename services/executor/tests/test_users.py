@@ -1,5 +1,6 @@
 """UserAdmin and CognitoDirectory against FakeCognito (spec §5.5, §5.7, §5.8; controller ruling R1)."""
 
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -196,6 +197,7 @@ def test_last_admin_409(admin, fake, engine):
     assert fake.users["ankit"].enabled and fake.users["ankit"].groups == {"PRIVILEGED"}
     assert not {"admin_disable_user", "admin_add_user_to_group", "admin_remove_user_from_group"} & set(fake.ops())
     assert audits(engine) == []
+    assert revoked(engine) == {}  # a refused action never logs the target out
     # with one other enabled admin it is allowed
     fake.users["zed"].enabled = True
     admin.disable(ADMIN, "ankit")
@@ -234,10 +236,10 @@ def test_role_change_partial_failure_fails_closed(admin, fake, engine):
 # disable / enable -----------------------------------------------------------------------------
 def test_disable(admin, fake, engine):
     admin.disable(ADMIN, "geeta")
-    assert fake.ops() == ["list_users_in_group", "admin_disable_user", "admin_user_global_sign_out"]
+    assert fake.ops() == ["admin_get_user", "list_users_in_group", "admin_disable_user", "admin_user_global_sign_out"]
     assert not fake.users["geeta"].enabled and fake.users["geeta"].sign_outs == 1
     assert "geeta" in only_audit(engine, "user.disabled")["detail"]
-    assert revoked(engine) == {"geeta": T0 + timedelta(seconds=3 + 2)}
+    assert revoked(engine) == {"geeta": T0 + timedelta(seconds=4 + 2)}
 
 
 def test_enable(admin, fake, engine):
@@ -250,14 +252,84 @@ def test_enable(admin, fake, engine):
     assert revoked(engine) == {}  # re-enabling never deletes a revocation row
 
 
+def run(admin, action: str, username: str = "geeta", actor: Caller = ADMIN) -> None:
+    if action == "disable":
+        admin.disable(actor, username)
+    else:
+        admin.change_role(actor, username, Role.READ)
+
+
+FIRST_MUTATION = {"disable": ("admin_disable_user", 2), "change_role": ("admin_add_user_to_group", 1)}
+
+
 @pytest.mark.parametrize("action", ["disable", "change_role"])
 def test_revocation_written_before_cognito(admin, fake, engine, action):
-    fake.fail_on_call(1, "InternalErrorException")
+    op, reads = FIRST_MUTATION[action]
+    fake.fail_next(op, "InternalErrorException")
     with pytest.raises(ApiProblem) as e:
-        admin.disable(ADMIN, "geeta") if action == "disable" else admin.change_role(ADMIN, "geeta", Role.READ)
+        run(admin, action)
     assert problem(e) == (502, "directory_error")
-    assert len(fake.calls) == 1
-    assert revoked(engine) == {"geeta": T0}  # the first write, made before any Cognito call
+    assert fake.ops()[-1] == op and len(fake.calls) == reads + 1
+    assert fake.users["geeta"].enabled and fake.users["geeta"].groups == {"SAFE-WRITE"}
+    # written after the reads (one second each), before the failed mutation
+    assert revoked(engine) == {"geeta": T0 + timedelta(seconds=reads)}
+
+
+@pytest.mark.parametrize("action", ["disable", "change_role"])
+def test_failed_read_does_not_revoke(admin, fake, engine, action):
+    fake.fail_on_call(1, "TooManyRequestsException")
+    with pytest.raises(ApiProblem) as e:
+        run(admin, action)
+    assert problem(e) == (502, "directory_error")
+    assert revoked(engine) == {}
+
+
+@pytest.mark.parametrize("action", ["disable", "change_role"])
+def test_nonexistent_user_404_does_not_revoke(admin, fake, engine, action):
+    with pytest.raises(ApiProblem) as e:
+        run(admin, action, username="nobody")
+    assert problem(e) == (404, "not_found")
+    assert revoked(engine) == {} and audits(engine) == []
+    assert not {"admin_disable_user", "admin_add_user_to_group", "admin_user_global_sign_out"} & set(fake.ops())
+
+
+@pytest.mark.parametrize("action", ["disable", "change_role"])
+def test_concurrent_demotions_keep_one_admin(engine, clock, action):
+    """R4: lakhan and ankit, the only two enabled admins, act on each other at the same moment. Without the lock
+    both would pass the last-admin check; with it exactly one succeeds and the other gets 409 last_admin."""
+    fake = FakeCognito()
+    fake.add_user("lakhan", groups=("PRIVILEGED",))
+    fake.add_user("ankit", groups=("PRIVILEGED",))
+    checking, other_checked = threading.Event(), threading.Event()
+
+    def hook(op: str) -> None:
+        if op != "list_users_in_group":
+            return
+        if not checking.is_set():  # the first check waits for the other thread to check too (it can't, if locked)
+            checking.set()
+            other_checked.wait(timeout=0.5)
+        else:
+            other_checked.set()
+
+    fake.on_call = hook
+    outcomes: dict[str, object] = {}
+
+    def act(actor: str, target: str) -> None:
+        admin = UserAdmin(CognitoDirectory(fake, POOL_ID), engine, clock)  # separate instances share the lock
+        try:
+            run(admin, action, username=target, actor=Caller(actor, Role.PRIVILEGED))
+            outcomes[actor] = "ok"
+        except ApiProblem as exc:
+            outcomes[actor] = exc.code
+
+    threads = [threading.Thread(target=act, args=pair) for pair in (("lakhan", "ankit"), ("ankit", "lakhan"))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert sorted(outcomes.values()) == ["last_admin", "ok"]
+    enabled_admins = [u for u in fake.users.values() if u.enabled and "PRIVILEGED" in u.groups]
+    assert len(enabled_admins) == 1
 
 
 @pytest.mark.parametrize("action", ["disable", "change_role"])
@@ -265,8 +337,11 @@ def test_revocation_rewritten_after_sign_out(admin, fake, engine, clock, action)
     """R1: a token minted between the first revocation write and the sign-out is revoked; a fresh sign-in after
     the change is not."""
     seen: dict[str, datetime] = {}
+    first_mutation = FIRST_MUTATION[action][0]
 
     def tick(op: str) -> None:
+        if op == first_mutation:
+            seen["first_write"] = revoked(engine)["geeta"]
         if op != "admin_user_global_sign_out":
             clock.tick()
         else:
@@ -277,12 +352,12 @@ def test_revocation_rewritten_after_sign_out(admin, fake, engine, clock, action)
     fake.on_call = tick
     admin.disable(ADMIN, "geeta") if action == "disable" else admin.change_role(ADMIN, "geeta", Role.READ)
     final = revoked(engine)["geeta"]
-    assert seen["before_sign_out"] == T0  # the first write
+    assert seen["before_sign_out"] == seen["first_write"] == T0 + timedelta(seconds=FIRST_MUTATION[action][1])
     assert final == seen["sign_out"] + timedelta(seconds=2)
 
     cache = RevocationCache(engine, load=revocations.load_all)
     minted_mid_change = seen["sign_out"] - timedelta(seconds=1)  # after the first write, before the sign-out
-    assert T0 < minted_mid_change
+    assert seen["first_write"] < minted_mid_change
     assert cache.is_revoked("geeta", minted_mid_change)
     assert cache.is_revoked("geeta", seen["sign_out"] + timedelta(seconds=1))  # Cognito's clock a little behind
     assert not cache.is_revoked("geeta", final + timedelta(seconds=1))  # a fresh sign-in after the change
@@ -293,7 +368,7 @@ def test_disable_failure_after_first_write_still_revoked(admin, fake, engine):
     with pytest.raises(ApiProblem) as e:
         admin.disable(ADMIN, "geeta")
     assert problem(e) == (502, "directory_error")
-    assert revoked(engine) == {"geeta": T0}
+    assert revoked(engine) == {"geeta": T0 + timedelta(seconds=2)}  # the first write, after the two reads
     assert only_audit(engine, "user.disabled", result="error")
 
 
