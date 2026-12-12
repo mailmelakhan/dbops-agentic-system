@@ -250,13 +250,18 @@ def _statement_text(text: str) -> str:
 
 def slow_queries_check(r: DbReading, cfg: HealthConfig) -> CheckResult:
     """The highest average time per call among the last hour's statements with at least `min_calls_per_hour` calls
-    (spec 8.2). Unknown, with the reason as evidence, when PI is off, failed, or has no per-statement stats. Stats
-    count as available when this poll's window had them or any stored statement in the hour has them."""
+    (spec 8.2). Unknown, with the reason as evidence, when PI is off or failed, the engine has no per-statement stats,
+    or the hour has statements but none carries stats (and this poll's window had none). An instance of a known
+    engine family that ran no statements in the hour is ok with no value."""
     if (why := _pi_reason(r)) is not None:
         return _unknown("slow_queries", why)
-    has_stats = r.stats_available or any(s.avg_ms_per_call is not None for s in r.slow_hour)
-    if engine_family(r.engine) is None or not has_stats:
-        return _unknown("slow_queries", f"Performance Insights reports no statement statistics for {r.engine}")
+    no_stats = _unknown("slow_queries", f"Performance Insights reports no statement statistics for {r.engine}")
+    if engine_family(r.engine) is None:
+        return no_stats
+    if not r.slow_hour:  # the instance ran no statements in the last hour: nothing is slow
+        return CheckResult("slow_queries", "ok")
+    if not r.stats_available and all(s.avg_ms_per_call is None for s in r.slow_hour):
+        return no_stats
     t = cfg.thresholds["slow_query_ms"]
     frequent = [s for s in r.slow_hour if s.avg_ms_per_call is not None and s.calls is not None
                 and s.calls >= cfg.min_calls_per_hour]

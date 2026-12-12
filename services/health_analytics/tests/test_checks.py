@@ -387,3 +387,9 @@ def test_sessions_entry_none_without_sessions(cfg):
     assert sessions_entry(_r(), NOW) is None
     assert sessions_entry(reading(sessions=None), NOW) is None
     assert sessions_entry(reading(pi=PiReading(enabled=True, unavailable=True)), NOW) is None
+
+
+def test_slow_check_ok_when_instance_ran_no_statements(cfg):
+    for engine in ("postgres", "aurora-mysql"):
+        c = slow_queries_check(reading(engine=engine, stats_available=False, slow_hour=[]), cfg)
+        assert (c.level, c.value, c.evidence) == ("ok", None, None)
