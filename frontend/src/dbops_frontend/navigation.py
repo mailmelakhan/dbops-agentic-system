@@ -3,6 +3,7 @@ import streamlit as st
 from dbops_frontend.api.agent import AgentApi
 from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.config import load_settings
+from dbops_frontend.session import bearer_token
 from dbops_frontend.views import approvals, audit_reports, chat, slow_queries
 
 
@@ -11,15 +12,15 @@ def approvals_title(pending: int) -> str:
 
 
 @st.cache_data(ttl=5, show_spinner=False)
-def _pending_count(username: str, agent_url: str, token: str) -> int:
-    return len(AgentApi(agent_url, username, token).list_change_requests(["pending"]))
+def _pending_count(username: str, agent_url: str, token: str, bearer: str | None = None) -> int:
+    return len(AgentApi(agent_url, username, token, bearer=bearer).list_change_requests(["pending"]))
 
 
 def pending_count() -> int:
     s = load_settings()
     try:
-        return _pending_count(st.session_state["user"].username, s.agent_api_url, s.service_token)
-    except (ServiceUnavailable, ApiError):
+        return _pending_count(st.session_state["user"].username, s.agent_api_url, s.service_token, bearer_token())
+    except (ServiceUnavailable, ApiError):  # SessionEnded is neither: it reaches the app's handler
         return 0
 
 

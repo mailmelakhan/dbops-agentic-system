@@ -8,6 +8,7 @@ import streamlit as st
 from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.clients import agent_client, health_client
 from dbops_frontend.format import escape_md, md_inline, plain_error
+from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, service_banner
 
 VIEWS = ["Audit log", "Reports"]
@@ -139,6 +140,7 @@ def render_reports_table(reports: list[dict]) -> None:
                                         mime="text/csv" if fmt == "csv" else "text/markdown", key=f"dl_{r['id']}_{fmt}")
 
 
+@ends_session_on_401
 def _reports_body(polling: bool) -> None:
     try:
         reports = agent_client().list_reports()

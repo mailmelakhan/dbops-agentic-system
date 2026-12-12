@@ -12,6 +12,7 @@ from dbops_frontend.permissions import (
     can_retry_cleanup,
     can_withdraw,
 )
+from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, risk_badge, service_banner
 
 VIEWS = {
@@ -222,6 +223,7 @@ def _list(view: str) -> list[dict] | None:
 
 
 @st.fragment(run_every=5)
+@ends_session_on_401
 def _in_progress() -> None:
     crs = _list("In progress")
     if crs is None:

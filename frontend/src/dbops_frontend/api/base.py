@@ -21,13 +21,23 @@ class ServiceUnavailable(Exception):
         self.service = service
 
 
+class SessionEnded(Exception):
+    """Cognito mode: a service answered 401 to the user's bearer token (expired or revoked). Not an ApiError, so a
+    view's `except ApiError` never swallows it; the page catches it centrally and shows the session-ended screen."""
+
+
 class ServiceClient:
     service = "service"
 
     def __init__(self, base_url: str, username: str, service_token: str, *, client: httpx.Client | None = None,
-                 timeout: float = 5.0):
+                 timeout: float = 5.0, bearer: str | None = None):
+        """`bearer` (cognito mode) replaces the identity headers: only `Authorization: Bearer` is sent."""
         self.base_url = base_url.rstrip("/")
-        self.headers = {"X-DBOps-User": username, "X-DBOps-Service-Token": service_token}
+        self.bearer = bearer
+        if bearer:
+            self.headers = {"Authorization": f"Bearer {bearer}"}
+        else:
+            self.headers = {"X-DBOps-User": username, "X-DBOps-Service-Token": service_token}
         self._client = client
         self._timeout = timeout
 
@@ -44,6 +54,8 @@ class ServiceClient:
             raise ServiceUnavailable(self.service) from exc
         if response.is_success:
             return response
+        if self.bearer and response.status_code == 401:
+            raise SessionEnded(self.service)
         try:
             error = response.json()["error"]
             raise ApiError(response.status_code, error["code"], error["message"])

@@ -2,6 +2,7 @@ import streamlit as st
 
 from dbops_frontend.api.base import ApiError
 from dbops_frontend.format import plain_error, risk_badge_html
+from dbops_frontend.session import is_cognito
 
 _STYLES = """<style>
 [data-testid="stMetricValue"], [data-testid="stTable"], [data-testid="stMarkdownContainer"] table {
@@ -30,7 +31,10 @@ def sidebar_user() -> None:
     user = st.session_state["user"]
     with st.sidebar:
         st.markdown(f"**{user.display_name}** · {user.role}")
-        if st.button("Log out", key="logout"):
+        if is_cognito():
+            # /logout ends both the load balancer's and Cognito's sessions; same tab, not Streamlit's default new tab.
+            st.markdown('<a href="/logout" target="_self">Log out</a>', unsafe_allow_html=True)
+        elif st.button("Log out", key="logout"):
             st.session_state.clear()
             st.rerun()
 
