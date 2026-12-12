@@ -18,6 +18,27 @@ COLUMNS = ["Level", "Database", "Users", "Avg time per call", "Calls/s", "Rows/c
 SHORTENED_MARKER = "(text shortened by Performance Insights)"
 ALL = "All"
 DASH = "—"
+# Spec §12: the same list as the README's part 5 "Known limits" (a test keeps the titles in step).
+KNOWN_LIMITS = [
+    ("Shortened text.", ("Long statements show as much tokenized text as PI returns; the rest is not available "
+                        "without reading raw SQL.")),
+    ("Session signals are counts, not culprits.", ("The panel can say 12 sessions are blocked, but not which session "
+                                                  "blocks them. The recommendation gives the DBA the query to run.")),
+    ("Session signals reach the panel at the next poll", "(up to 5 min), not within seconds like CloudWatch alarms."),
+    ("Averages, not single runs.", "A statement that is usually fast but sometimes takes 40 s shows its average."),
+    ("Top 25 by load per window.", ("On a busy database a slow but rare statement can rank below the top 25 and be "
+                                   "missed. Slow-query logs would catch it; they are out of scope.")),
+    ("Engine support.", ("Per-statement stats need `pg_stat_statements` or `performance_schema` and a PI-supported "
+                        "engine version and class.")),
+    ("\"Ran without an index\" is not shown for MySQL.", ("AWS doesn't document a PI statistic for it, so it isn't "
+                                                       "requested.")),
+    ("Counter gaps on plain RDS (non-Aurora).", ("RDS PostgreSQL has no `db.state.idle_count`, so the idle share is "
+     "unknown, and no `num_blocked_sessions`, so blocked sessions fall back to `blocked_transactions`. RDS MySQL and "
+     "MariaDB have no `Threads_connected`, so the idle share is unknown. Aurora has these counters. Unknown values "
+     "show as \"n/a\" with the reason.")),
+    ("Performance Insights has moved into CloudWatch Database Insights.", ("The PI console reached end of life in "
+     "2026 and PI users moved to Database Insights Standard; the PI API this part uses is still served.")),
+]
 
 
 def level_label(avg_ms: float | None) -> str:
@@ -33,6 +54,17 @@ def level_label(avg_ms: float | None) -> str:
 
 def _num(value, fmt: str) -> str:
     return DASH if value is None else format(value, fmt)
+
+
+def rate(value) -> str:
+    """Calls per second, fixed-point with thousands separators (never scientific notation); <0.001 for a rate that
+    would round to zero."""
+    if value is None:
+        return DASH
+    if 0 < value < 0.001:
+        return "<0.001"
+    text = f"{value:,.3f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _ms(value) -> str:
@@ -56,12 +88,13 @@ def _users(row: dict) -> str:
 
 
 def row_key(row: dict) -> str:
-    return f"{row['identifier']}|{row['statement_id']}"
+    """Unique per row: the same identifier and statement id can exist in two regions."""
+    return f"{row['region']}|{row['identifier']}|{row['statement_id']}"
 
 
 def slow_frame(rows: list[dict]) -> pd.DataFrame:
     data = [[level_label(r["avg_ms_per_call"]), _database(r), _users(r), _ms(r["avg_ms_per_call"]),
-             _num(r["calls_per_sec"], "g"), _num(r["rows_per_call"], ",.0f"), _share(r["load_share"]),
+             rate(r["calls_per_sec"]), _num(r["rows_per_call"], ",.0f"), _share(r["load_share"]),
              _first_line(r["text"])] for r in rows]
     return pd.DataFrame(data, columns=COLUMNS)
 
@@ -129,7 +162,7 @@ def _details(row: dict) -> None:
         if row.get("shortened"):
             st.caption(SHORTENED_MARKER)
         st.markdown(f"Avg time per call **{_ms(row['avg_ms_per_call'])}** · calls/s "
-                    f"**{_num(row['calls_per_sec'], 'g')}** · rows/call **{_num(row['rows_per_call'], ',.0f')}** "
+                    f"**{rate(row['calls_per_sec'])}** · rows/call **{_num(row['rows_per_call'], ',.0f')}** "
                     f"· load share **{_share(row['load_share'])}**")
         waits = ", ".join(f"{md_inline(w['wait_event'])} {_share(w['share'])}" for w in row.get("waits") or [])
         users = ", ".join(f"{md_inline(u['user'])} {_share(u['share'])}" for u in row.get("users") or [])
@@ -228,3 +261,9 @@ def render() -> None:
         st.info("No slow statements match these filters in this window.")
     _unavailable(body["unavailable"])
     _report(filters, fleet)
+    _known_limits()
+
+
+def _known_limits() -> None:
+    with st.expander("Known limits"):
+        st.markdown("\n".join(f"- **{title}** {text}" for title, text in KNOWN_LIMITS))  # our own text, not AWS's
