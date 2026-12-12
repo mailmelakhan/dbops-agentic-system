@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from dbops_core.auth import AuthConfig
+
 DEFAULT_MCP_TOOL_ALLOWLIST = (
     "call_aws,aws___call_aws,search_documentation,aws___search_documentation,"
     "read_documentation,aws___read_documentation"
@@ -30,6 +32,7 @@ class Settings:
     run_max_tool_calls: int
     run_timeout_s: float
     prices_file: Path
+    auth: AuthConfig
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -52,4 +55,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         run_max_tool_calls=int(env.get("RUN_MAX_TOOL_CALLS", "15")),
         run_timeout_s=float(env.get("RUN_TIMEOUT_S", "300")),
         prices_file=Path(env.get("DBOPS_PRICES_FILE", "/config/prices.yaml")),
+        auth=AuthConfig.from_env(env),
     )

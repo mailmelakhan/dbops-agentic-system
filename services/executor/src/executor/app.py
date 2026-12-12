@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import sqlalchemy as sa
 from dbops_core.db import now as db_now
 from dbops_core.errors import install_error_handlers
-from dbops_core.identity import load_roles
+from dbops_core.identity import install_auth
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
@@ -58,8 +58,8 @@ def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope
     app = FastAPI(title="DB Ops executor", lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine
-    app.state.service_token = settings.service_token
-    app.state.roles = load_roles(settings.users_file)
+    install_auth(app, settings.auth, engine=engine, users_file=settings.users_file,
+                 service_token=settings.service_token, accept_internal=False)
     app.state.rds_view = rds_view
     app.state.scope = scope
     app.state.clock = clock

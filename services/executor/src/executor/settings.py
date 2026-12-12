@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from dbops_core.auth import AuthConfig
+
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(p.strip() for p in value.split(",") if p.strip())
@@ -19,6 +21,7 @@ class ExecutorSettings:
     restore_timeout_min: int
     snapshot_timeout_h: int
     modify_timeout_h: int
+    auth: AuthConfig
 
 
 def load_settings(env: Mapping[str, str]) -> ExecutorSettings:
@@ -33,6 +36,7 @@ def load_settings(env: Mapping[str, str]) -> ExecutorSettings:
         restore_timeout_min=int(env.get("RESTORE_TEST_TIMEOUT_MINUTES", "60")),
         snapshot_timeout_h=int(env.get("SNAPSHOT_TIMEOUT_HOURS", "12")),
         modify_timeout_h=int(env.get("MODIFY_TIMEOUT_HOURS", "3")),
+        auth=AuthConfig.from_env(env),
     )
 
 

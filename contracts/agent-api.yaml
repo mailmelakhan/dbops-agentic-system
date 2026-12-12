@@ -5,9 +5,11 @@ info:
   description: >
     Conversations, agent runs, change requests (read and propose), audit log and reports.
     Spec: docs/superpowers/specs/2026-11-14-db-ops-frontend-design.md §7.1.
+# AUTH_MODE=local: dbopsUser + serviceToken. AUTH_MODE=cognito: bearer only.
 security:
   - dbopsUser: []
     serviceToken: []
+  - bearer: []
 paths:
   /conversations:
     get:
@@ -22,6 +24,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Conversation" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
     post:
       summary: Create a conversation
       operationId: createConversation
@@ -32,6 +36,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/IdResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /conversations/{id}/messages:
     get:
       summary: Past turns, for rebuilding the chat after a refresh
@@ -47,6 +53,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Message" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
   /conversations/{id}/runs:
     post:
@@ -74,6 +82,8 @@ paths:
                 properties:
                   run_id: { type: string }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: "run_active: the conversation already has an active run"
@@ -100,6 +110,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Run" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /runs/{run_id}/events:
     get:
       summary: Run events with seq > after_seq
@@ -114,6 +126,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EventsPage" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
   /runs/{run_id}/cancel:
     post:
@@ -128,6 +142,8 @@ paths:
             application/json:
               schema: { type: object }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
   /change-requests:
     get:
@@ -149,6 +165,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/ChangeRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /change-requests/{id}:
     get:
       summary: One full change request
@@ -162,6 +180,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ChangeRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
   /change-requests/{id}/rollback:
     post:
@@ -180,6 +200,7 @@ paths:
                 properties:
                   change_request_id: { type: string }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/InvalidState" }
@@ -202,6 +223,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AuditPage" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /audit/facets:
     get:
       summary: Distinct users, tools and databases for filter dropdowns
@@ -213,6 +236,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AuditFacets" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /reports:
     get:
       summary: Reports, newest first
@@ -226,6 +251,8 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Report" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
   /reports/{id}:
     get:
       summary: One report's metadata
@@ -239,6 +266,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Report" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
   /reports/{id}/download:
     get:
@@ -259,6 +288,8 @@ paths:
             text/markdown:
               schema: { type: string }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: "not_ready: the report is not ready"
@@ -281,8 +312,15 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ReportIdResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
 components:
   securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: AUTH_MODE=cognito. A Cognito access token; X-DBOps-User is ignored when it is present.
     dbopsUser:
       type: apiKey
       in: header
@@ -298,13 +336,24 @@ components:
       required: true
       schema: { type: string }
   responses:
+    AuthUnavailable:
+      description: >
+        auth_unavailable (AUTH_MODE=cognito): sign-in can't be checked right now (the user pool's keys can't be
+        fetched, or the revocation list hasn't refreshed for 60 s)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Unauthenticated:
-      description: "unauthenticated: missing or wrong service token, or unknown user"
+      description: >
+        unauthenticated: missing or wrong service token, or unknown user (AUTH_MODE=local); missing, invalid,
+        expired or revoked bearer token (AUTH_MODE=cognito)
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: "forbidden_role: the caller's role is too low"
+      description: >
+        forbidden_role: the caller's role is too low; forbidden (AUTH_MODE=cognito): the account has no DB Ops
+        role, or more than one
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
