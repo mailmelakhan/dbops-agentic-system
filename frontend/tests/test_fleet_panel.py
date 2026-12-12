@@ -283,3 +283,79 @@ def test_health_client_passes_region_and_kind(monkeypatch):
     h.recommendations("orders-db", region="eu-west-1", kind="cluster")
     assert seen == [("/fleet/orders-db/alarms", {"region": "eu-west-1", "kind": "instance"}),
                     ("/fleet/orders-db/recommendations", {"region": "eu-west-1", "kind": "cluster"})]
+
+
+# ---- slow statements and session numbers in the expansion ----
+
+def _stmt(text, avg=850.0, cps=0.01, ident="prod-orders-db"):
+    return {"identifier": ident, "text": text, "shortened": False, "avg_ms_per_call": avg, "calls_per_sec": cps}
+
+
+def _slow(monkeypatch, rows=None, exc=None):
+    def fake(self, ident, **k):
+        if exc:
+            raise exc
+        return {"rows": rows}
+    monkeypatch.setattr(HealthApi, "fleet_slow_queries", fake)
+
+
+def _sess(instance="prod-orders-db", **kw):
+    base = {"instance": instance, "blocked": 3, "blocked_source": "pg_stat_activity",
+            "idle_in_txn_max_seconds": 42.0, "idle_in_txn_count": 2, "idle_share": 0.256, "as_of": "t",
+            "unavailable_reasons": {}}
+    base.update(kw)
+    return base
+
+
+def test_expansion_shows_top3_slow_statements(panel, monkeypatch):
+    rows = [_stmt("select 1\nfrom t", avg=6200, cps=0.5), _stmt("update x", avg=850, cps=1.0),
+            _stmt("delete y"), _stmt("fourth")]
+    _slow(monkeypatch, rows)
+    at = _open(panel, "prod-orders-db", monkeypatch)
+    assert not at.exception
+    assert any(c.value == "Slow statements (last hour)" for c in at.caption)
+    lines = [m.value for m in at.markdown if "calls" in m.value]
+    assert len(lines) == 3
+    assert "6.2 s" in lines[0] and "1800 calls" in lines[0] and "select 1" in lines[0] and "from t" not in lines[0]
+    assert "850 ms" in lines[1] and "3600 calls" in lines[1]
+    assert not any("fourth" in m.value for m in at.markdown)
+    assert any("slow-queries?database=prod-orders-db" in m.value for m in at.markdown)
+
+
+def test_expansion_slow_section_degrades_on_error(panel, monkeypatch):
+    from dbops_frontend.api.base import ServiceUnavailable
+    _slow(monkeypatch, exc=ServiceUnavailable("x"))
+    at = _open(panel, "prod-orders-db", monkeypatch)
+    assert not at.exception
+    assert any("Slow statements unavailable" in c.value for c in at.caption)
+
+
+def test_sessions_line_formats_and_na(panel, monkeypatch):
+    _slow(monkeypatch, [])
+    s = _sess(instance="dev-mysql-db", blocked=None, idle_in_txn_max_seconds=None, idle_in_txn_count=None,
+              unavailable_reasons={"blocked": "no permission", "idle_in_txn_count": "MySQL"})
+    _patch_fleet(monkeypatch, "dev-mysql-db", {"sessions": [s]})
+    at = _open(panel, "dev-mysql-db", monkeypatch)
+    cap = next(c for c in at.caption if c.value.startswith("Blocked"))
+    assert cap.value == "Blocked n/a · idle in transaction n/a · idle 26%"
+    assert "no permission" in cap.help and "MySQL" in cap.help
+    _patch_fleet(monkeypatch, "dev-mysql-db", {"sessions": [_sess(instance="dev-mysql-db")]})
+    at = _open(panel, "dev-mysql-db", monkeypatch)
+    assert any(c.value == "Blocked 3 · idle in transaction 2 (longest 42 s) · idle 26%" for c in at.caption)
+
+
+def test_cluster_sessions_one_line_per_member(panel, monkeypatch):
+    _slow(monkeypatch, [])
+    _patch_fleet(monkeypatch, "prod-orders-db", {"sessions": [_sess("writer<b>"), _sess("reader-1", blocked=0)]})
+    at = _open(panel, "prod-orders-db", monkeypatch)
+    lines = [c.value for c in at.caption if "idle in transaction" in c.value]
+    assert len(lines) == 2
+    assert lines[0].startswith("writer&lt;b&gt; · Blocked 3") or lines[0].startswith("writer<b> · Blocked 3")
+    assert lines[1].startswith("reader-1 · Blocked 0")
+
+
+def test_statement_text_is_escaped(panel, monkeypatch):
+    _slow(monkeypatch, [_stmt("select **x** <b>y</b> | z")])
+    at = _open(panel, "prod-orders-db", monkeypatch)
+    line = next(m.value for m in at.markdown if "calls" in m.value)
+    assert "&lt;b&gt;" in line and r"\*\*x\*\*" in line and "<b>" not in line
