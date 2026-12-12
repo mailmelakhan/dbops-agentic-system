@@ -82,3 +82,8 @@ def test_cognito_missing_env_fails_startup(monkeypatch, issuer):
     monkeypatch.delenv("COGNITO_APP_CLIENT_ID")
     with pytest.raises(RuntimeError, match="COGNITO_APP_CLIENT_ID"):
         build_from_env()
+
+
+def test_cognito_without_internal_token_fails_settings_load(issuer):
+    with pytest.raises(RuntimeError, match="DBOPS_INTERNAL_TOKEN"):
+        load_settings(cognito_env(issuer))

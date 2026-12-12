@@ -36,6 +36,9 @@ class Settings:
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
+    auth = AuthConfig.from_env(env)
+    if auth.mode == "cognito" and not auth.internal_token:
+        raise RuntimeError("AUTH_MODE=cognito requires DBOPS_INTERNAL_TOKEN")
     return Settings(
         database_url=env.get("DATABASE_URL", ""),
         # A LiteLLM model string: <provider>/<model>. The provider's key comes from its usual variable
@@ -55,5 +58,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         run_max_tool_calls=int(env.get("RUN_MAX_TOOL_CALLS", "15")),
         run_timeout_s=float(env.get("RUN_TIMEOUT_S", "300")),
         prices_file=Path(env.get("DBOPS_PRICES_FILE", "/config/prices.yaml")),
-        auth=AuthConfig.from_env(env),
+        auth=auth,
     )

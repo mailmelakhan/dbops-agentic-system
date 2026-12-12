@@ -36,6 +36,9 @@ class HealthSettings:
 
 
 def load_settings(env: Mapping[str, str]) -> HealthSettings:
+    auth = AuthConfig.from_env(env)
+    if auth.mode == "cognito" and not auth.internal_token:
+        raise RuntimeError("AUTH_MODE=cognito requires DBOPS_INTERNAL_TOKEN")
     return HealthSettings(
         database_url=env.get("DATABASE_URL", ""),
         users_file=Path(env.get("DBOPS_USERS_FILE", "/config/users.yaml")),
@@ -48,7 +51,7 @@ def load_settings(env: Mapping[str, str]) -> HealthSettings:
         queue_urls=_queue_urls(env.get("HEALTH_ALERTS_QUEUE_URLS", "")),
         topic_arn=env.get("HEALTH_ALERTS_TOPIC_ARN", ""),
         config_path=Path(env.get("DBOPS_HEALTH_CONFIG", "/config/health.yaml")),
-        auth=AuthConfig.from_env(env),
+        auth=auth,
     )
 
 

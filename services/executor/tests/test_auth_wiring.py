@@ -82,3 +82,8 @@ def test_cognito_missing_env_fails_startup(monkeypatch, issuer):
     monkeypatch.delenv("COGNITO_USER_POOL_ID")
     with pytest.raises(RuntimeError, match="COGNITO_USER_POOL_ID"):
         build_from_env()
+
+
+def test_cognito_without_internal_token_still_loads(issuer):
+    s = load_settings(cognito_env(issuer))
+    assert s.auth.mode == "cognito" and s.auth.internal_token is None

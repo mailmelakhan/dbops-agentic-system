@@ -15,7 +15,7 @@ class HealthClient:
                  transport: httpx.BaseTransport | None = None):
         self._cognito = auth.mode == "cognito"
         # the credential for this mode only: cognito never carries the service token
-        headers = ({"X-DBOps-Internal-Token": auth.internal_token or ""} if self._cognito
+        headers = ({"X-DBOps-Internal-Token": auth.internal_token} if self._cognito
                    else {"X-DBOps-Service-Token": service_token or ""})
         self._http = httpx.Client(base_url=base_url, transport=transport, timeout=5.0, headers=headers)
 
