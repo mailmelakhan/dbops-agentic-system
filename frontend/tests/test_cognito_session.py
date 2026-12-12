@@ -33,6 +33,7 @@ class Recorder:
     def __init__(self, users_file):
         self.requests: list[dict[str, str]] = []
         self.status = 200
+        self.reject_method: str | None = None  # with status 401: reject only this method (None: every request)
         mock = create_app(users_file, TOKEN, time_scale=0.0)
 
         async def app(scope, receive, send):
@@ -40,7 +41,7 @@ class Recorder:
                 return await mock(scope, receive, send)
             headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
             self.requests.append(headers)
-            if self.status == 401:
+            if self.status == 401 and self.reject_method in (None, scope["method"]):
                 return await JSONResponse(UNAUTHENTICATED, status_code=401)(scope, receive, send)
             user = jwt.decode(headers.get("authorization", "Bearer x").split()[-1],
                               options={"verify_signature": False}).get("username", "")
@@ -106,7 +107,9 @@ def _texts(at) -> str:
 
 
 def _session_ended(at) -> bool:
-    return "Your session has ended" in _texts(at) and any('href="/"' in m.value for m in at.markdown)
+    links = [m.value for m in at.markdown if "Sign in again" in m.value]
+    return ("Your session has ended" in _texts(at) and len(links) == 1
+            and 'href="/logout"' in links[0] and 'target="_self"' in links[0])
 
 
 def test_no_login_form_in_cognito_mode(cognito, issuer):
@@ -187,6 +190,37 @@ def test_401_inside_fragment_ends_session(cognito, issuer, recorder):
     at.run()
     assert not at.exception
     assert recorder.requests and at.session_state["session_ended"] is True
+    assert _session_ended(at)
+
+
+def _approvals_alone():
+    import streamlit as st
+    from dbops_frontend.session import ENDED_KEY, session_ended_screen
+    from dbops_frontend.views import approvals
+
+    if st.session_state.get(ENDED_KEY):
+        session_ended_screen()
+        st.stop()
+    approvals.render()  # the confirm dialog reruns on its own: no app-level handler is around it
+
+
+def test_401_on_execute_in_confirm_dialog_ends_session(cognito, issuer, recorder):
+    """Approving right after a role change: the executor rejects the revoked token from inside the dialog."""
+    from dbops_frontend.auth import Role, User
+    from dbops_frontend.session import SessionIdentity
+
+    cognito(None)  # environment only
+    token = issuer.token("lakhan", ["PRIVILEGED"])
+    at = AppTest.from_function(_approvals_alone, default_timeout=15)
+    at.session_state["identity"] = SessionIdentity("lakhan", "lakhan", Role.PRIVILEGED, token)
+    at.session_state["user"] = User("lakhan", "lakhan", Role.PRIVILEGED)
+    at.run()
+    at.button(key="approve_CR-0140").click().run()
+    assert at.button(key="confirm_execute")
+    recorder.status, recorder.reject_method = 401, "POST"
+    at.button(key="confirm_execute").click().run()
+    assert not at.exception
+    assert at.session_state["session_ended"] is True
     assert _session_ended(at)
 
 

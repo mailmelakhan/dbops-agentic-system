@@ -10,4 +10,5 @@ COPY frontend/ ./frontend/
 RUN uv pip install --system --no-cache --no-deps --no-sources ./frontend
 WORKDIR /app/frontend
 EXPOSE 8501
-CMD ["streamlit", "run", "app.py", "--server.port", "8501", "--server.address", "0.0.0.0", "--server.headless", "true"]
+# The preflight exits non-zero (naming the variable) when AUTH_MODE=cognito lacks a COGNITO_* value, before Streamlit.
+CMD ["sh", "-c", "python -m dbops_frontend.preflight && exec streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true"]

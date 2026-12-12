@@ -128,9 +128,10 @@ def ends_session_on_401[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
 def session_ended_screen() -> None:
     st.title("DB Ops")
     st.warning("Your session has ended")
-    # target=_self: reload this tab, so the load balancer signs the user in afresh (Streamlit links default to a
-    # new tab).
-    st.markdown('<a href="/" target="_self">Sign in again</a>', unsafe_allow_html=True)
+    # /logout, not /: after a revocation the load balancer's session cookie still holds the rejected token (for up to
+    # 12 h), so reloading / would loop back here. /logout clears that cookie and the Cognito session, then returns to
+    # sign-in. target=_self: this tab, not Streamlit's default new tab.
+    st.markdown('<a href="/logout" target="_self">Sign in again</a>', unsafe_allow_html=True)
 
 
 def forbidden_screen(message: str) -> None:

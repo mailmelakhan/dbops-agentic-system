@@ -79,6 +79,7 @@ def render_confirm(cr: dict, mode: str, override_reason: str | None) -> None:
 
 
 @st.dialog("Confirm execution", on_dismiss=_close_confirm)
+@ends_session_on_401  # a dialog reruns on its own, like a fragment: no app-level handler is around it
 def _confirm_dialog(confirm: dict) -> None:
     try:
         cr = agent_client().get_change_request(confirm["cr_id"])
