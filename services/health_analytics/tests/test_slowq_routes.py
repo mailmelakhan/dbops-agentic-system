@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_routes import NOW, TOKEN, Clock, payload, poll, put
 
 S300 = timedelta(seconds=300)
-INTERNAL = {"load_num", "load_den", "user_num", "wait_num", "calls", "shortened"}
+INTERNAL = {"load_num", "load_den", "user_num", "wait_num", "calls"}
 SESSIONS = [{"instance": "orders-db", "blocked": 1.0, "blocked_source": "counter", "idle_in_txn_max_seconds": 42.0,
              "idle_in_txn_count": 2.0, "idle_share": 0.25, "as_of": "2026-12-08T11:58:00.000Z",
              "unavailable_reasons": {}}]
@@ -36,8 +36,8 @@ def client(app):
         yield c
 
 
-def _s(sid, calls, avg_ms, load, *, rows=None, users=(), waits=(), text=None):
-    return StatementSample(statement_id=sid, text=text or f"SELECT {sid} FROM t WHERE id = ?", shortened=False,
+def _s(sid, calls, avg_ms, load, *, rows=None, users=(), waits=(), text=None, shortened=False):
+    return StatementSample(statement_id=sid, text=text or f"SELECT {sid} FROM t WHERE id = ?", shortened=shortened,
                            calls=calls, total_ms=None if calls is None else calls * avg_ms,
                            rows=rows if rows is not None else (None if calls is None else calls * 2.0),
                            load_aas=load, users=list(users), waits=list(waits))
@@ -88,7 +88,7 @@ def seeded(engine):
                 engine="aurora-postgresql", cluster="prod-users")
         _window(conn, "prod-users-2", "db-PU2", recent, [_s("pu2-q", 500, 300.0, 0.5)],
                 engine="aurora-postgresql", cluster="prod-users")
-        _window(conn, "billing", "db-BILL", recent, [_s("b-q", 10000, 50.0, 1.5)], engine="mysql")
+        _window(conn, "billing", "db-BILL", recent, [_s("b-q", 10000, 50.0, 1.5, shortened=True)], engine="mysql")
         _window(conn, "gone-db", "db-GONE", recent, [_s("g-q", 1000, 99999.0, 1.0)])
         _window(conn, "nostats-db", "db-NOSTATS", recent, [_s("n-q", None, 0.0, 0.5)], engine="sqlserver-se",
                 stats=False, total=None)
@@ -218,3 +218,11 @@ def test_fleet_row_has_sessions(client, seeded, contract):
     bad = {**body, "databases": [{**dbs["orders-db"], "sessions": [{"instance": "x"}]}]}
     with pytest.raises(Exception, match="required"):
         contract.check("get", "/fleet", 200, bad)
+
+
+def test_list_rows_carry_shortened_from_storage(client, seeded, contract):
+    body = client.get("/slow-queries").json()
+    contract.check("get", "/slow-queries", 200, body)
+    shortened = {r["statement_id"]: r["shortened"] for r in body["rows"]}
+    assert shortened["b-q"] is True
+    assert {k for k, v in shortened.items() if v} == {"b-q"}

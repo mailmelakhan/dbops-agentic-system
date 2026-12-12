@@ -150,8 +150,9 @@ def _seen(conn: sa.Connection, rids: list[str]) -> dict[tuple[str, str], tuple[d
 
 def _row(inst: Instance, s: SlowStat, seen: tuple[datetime, datetime]) -> dict:
     return {"identifier": inst.identifier, "cluster": inst.cluster, "region": inst.region, "engine": inst.engine,
-            "env": inst.env, "statement_id": s.statement_id, "text": s.text, "avg_ms_per_call": s.avg_ms_per_call,
-            "calls_per_sec": s.calls_per_sec, "rows_per_call": s.rows_per_call, "load_share": s.load_share,
+            "env": inst.env, "statement_id": s.statement_id, "text": s.text, "shortened": s.shortened,
+            "avg_ms_per_call": s.avg_ms_per_call, "calls_per_sec": s.calls_per_sec, "rows_per_call": s.rows_per_call,
+            "load_share": s.load_share,
             "users": list(s.users), "waits": list(s.waits), "no_index_used": s.no_index_used,
             "first_seen": iso(seen[0]), "last_seen": iso(seen[1])}
 

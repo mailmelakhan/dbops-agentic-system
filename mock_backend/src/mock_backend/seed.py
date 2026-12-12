@@ -71,6 +71,7 @@ _SLOW = [
      "SELECT id FROM products WHERE to_tsvector(?, title) @@ plainto_tsquery(?, ?) LIMIT ?", 410.0, 6.0, 20.0, 0.27,
      "search_app", "CPU", None, 100, 30),
 ]
+_SLOW_SHORTENED = {("prod-analytics-db", "9B8A7C6D5E4F3A2B")}  # PI cut the text short
 _SLOW_UNAVAILABLE = [
     ("dev-mysql-db", "Performance Insights is off"),
     ("staging-legacy-db", "Performance Insights unavailable (read failed)"),
@@ -126,7 +127,8 @@ def _slow_queries(now: datetime) -> list[dict]:
     for (inst, cluster, engine, env, sid, text, avg_ms, rate, rows, share, user, wait, no_index, first,
          last) in _SLOW:
         out.append({"identifier": inst, "cluster": cluster, "region": REGION, "engine": engine, "env": env,
-                    "statement_id": sid, "text": text, "avg_ms_per_call": avg_ms, "calls_per_sec": rate,
+                    "statement_id": sid, "text": text, "shortened": (inst, sid) in _SLOW_SHORTENED,
+                    "avg_ms_per_call": avg_ms, "calls_per_sec": rate,
                     "rows_per_call": rows, "load_share": share, "users": [{"user": user, "share": 0.9}],
                     "waits": [{"wait_event": wait, "share": 0.7}], "no_index_used": no_index,
                     "first_seen": iso(now - timedelta(hours=first)), "last_seen": iso(now - timedelta(hours=last)),

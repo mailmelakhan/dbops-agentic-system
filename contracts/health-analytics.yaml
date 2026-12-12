@@ -346,8 +346,8 @@ components:
     SlowStatement:
       type: object
       description: One statement on one instance over the window. Stats are null when the engine gives none.
-      required: [identifier, cluster, region, engine, env, statement_id, text, avg_ms_per_call, calls_per_sec,
-                 rows_per_call, load_share, users, waits, no_index_used, first_seen, last_seen]
+      required: [identifier, cluster, region, engine, env, statement_id, text, shortened, avg_ms_per_call,
+                 calls_per_sec, rows_per_call, load_share, users, waits, no_index_used, first_seen, last_seen]
       properties:
         identifier: { type: string, description: The instance }
         cluster: { type: [string, "null"], description: The Aurora cluster the instance belongs to }
@@ -356,6 +356,9 @@ components:
         env: { type: string }
         statement_id: { type: string }
         text: { type: string, description: "Tokenized statement text (literals replaced by ?)" }
+        shortened:
+          type: boolean
+          description: "Performance Insights cut the text short; show the marker (text shortened by Performance Insights)"
         avg_ms_per_call: { type: [number, "null"] }
         calls_per_sec: { type: [number, "null"] }
         rows_per_call: { type: [number, "null"] }

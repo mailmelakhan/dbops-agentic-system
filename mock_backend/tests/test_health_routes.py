@@ -72,6 +72,7 @@ def test_mock_slow_queries_conform(client, contract):
     body = c.get("/slow-queries").json()
     contract.check("health-analytics", "get", "/slow-queries", 200, body)
     assert body["rows"] and body["unavailable"]
+    assert any(r["shortened"] for r in body["rows"]) and not all(r["shortened"] for r in body["rows"])
     avgs = [r["avg_ms_per_call"] for r in body["rows"]]
     assert avgs == sorted(avgs, reverse=True)
     by_load = c.get("/slow-queries", params={"sort": "load_share", "window": "1h", "env": "prod"}).json()
