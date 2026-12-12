@@ -10,7 +10,7 @@ if [ "$#" -ne 1 ]; then
 fi
 username="$1"
 
-if ! [[ "$username" =~ ^[a-z0-9._-]{3,32}$ ]]; then
+if ! [[ "$username" =~ ^[a-z0-9][a-z0-9._-]{2,31}$ ]]; then
   echo "invalid username: use 3-32 characters from a-z, 0-9, '.', '_' or '-'" >&2
   exit 1
 fi
