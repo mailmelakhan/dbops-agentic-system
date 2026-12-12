@@ -193,3 +193,15 @@ def test_part5_tables_exist(url):
         (["resource_id", "window_end"], "slow_query_windows")]
     assert fks[0]["options"].get("ondelete", "").upper() == "CASCADE"
     engine.dispose()
+
+
+def test_auth_revocations_table_exists(url):
+    upgrade(url)
+    engine = make_engine(url)
+    insp = sa.inspect(engine)
+    assert "auth_revocations" in _tables(url)
+    cols = {c["name"]: c for c in insp.get_columns("auth_revocations")}
+    assert set(cols) == {"username", "revoked_at", "reason"}
+    assert not cols["revoked_at"]["nullable"] and not cols["reason"]["nullable"]
+    assert insp.get_pk_constraint("auth_revocations")["constrained_columns"] == ["username"]
+    engine.dispose()
