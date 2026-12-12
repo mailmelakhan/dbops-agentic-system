@@ -4,8 +4,8 @@ from dbops_core.scope import ScopedDb
 from health_analytics.baseline import BaselineResult
 from health_analytics.checks import run_checks
 from health_analytics.forecast import ForecastResult
-from health_analytics.model import DbReading, PiReading
-from health_analytics.recommend import merge_cluster, recommendations
+from health_analytics.model import DbReading, PiReading, SessionReading, SlowStat
+from health_analytics.recommend import _pooler, merge_cluster, recommendations
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 NO_BASE = {k: BaselineResult("building", 5) for k in ("cpu", "connections", "latency", "memory")}
@@ -112,7 +112,8 @@ def test_high_cpu_not_fired(cfg):
 def test_pooler(cfg):
     p = _by(_recs(_r(minute={"connections": [80.0] * 10}), cfg))[T_POOL]
     assert p["severity"] == "warning"
-    assert "Idle-session count not checked until part 5" in p["evidence"]
+    assert "Idle-session count not checked until part 5" not in p["evidence"]
+    assert p["evidence"][-1].startswith("Idle sessions: unknown (")
     assert any("80%" in e and "CloudWatch" in e for e in p["evidence"])
     assert T_POOL not in _by(_recs(_r(minute={"connections": [10.0] * 10}), cfg))
 
@@ -148,3 +149,106 @@ def test_merge_cluster_keeps_worst_per_title():
     assert [x["title"] for x in out] == [T_BACKUP, T_CPU]
     cpu = out[1]
     assert cpu["severity"] == "critical" and cpu["evidence"] == ["b: c"]
+
+
+# --- part 5 ---------------------------------------------------------------------------------------------------------
+PI_ON = PiReading(enabled=True)
+T_SLOW = "Review slow statement with the owning team"
+T_BLOCK = "Find the blocking session"
+T_TXN = "Review transactions left open"
+
+
+def _st(i, avg=2000.0, **kw):
+    base = {"statement_id": f"s{i}", "text": f"SELECT {i}", "shortened": False, "avg_ms_per_call": avg,
+            "calls": 40.0, "calls_per_sec": 0.01, "rows_per_call": 3.0, "load_share": 0.1,
+            "users": [{"user": "orders_svc", "share": 0.9}], "waits": [{"wait_event": "CPU", "share": 0.6}]}
+    base.update(kw)
+    return SlowStat(**base)
+
+
+def _pr(**kw):
+    kw.setdefault("pi", PI_ON)
+    kw.setdefault("stats_available", True)
+    return _r(**kw)
+
+
+def test_slow_rec_up_to_three_statements(cfg):
+    r = _pr(slow_hour=[_st(i, avg=6000 - i * 100) for i in range(4)])
+    rec = _by(_recs(r, cfg))[T_SLOW]
+    assert rec["severity"] == "critical" and len(rec["evidence"]) == 3
+    assert "SELECT 0" in rec["evidence"][0] and "SELECT 3" not in " ".join(rec["evidence"])
+    assert "6.0 s per call" in rec["evidence"][0] and "40 calls" in rec["evidence"][0]
+    assert "3 rows per call" in rec["evidence"][0] and "orders_svc 90%" in rec["evidence"][0]
+    assert "top wait CPU 60%" in rec["evidence"][0]
+
+
+def test_slow_rec_mentions_no_index_on_mysql(cfg):
+    r = _pr(engine="mysql", slow_hour=[_st(1, no_index_used=12.0)])
+    assert "ran without an index" in _by(_recs(r, cfg))[T_SLOW]["evidence"][0]
+    r = _pr(engine="mysql", slow_hour=[_st(1)])
+    assert "ran without an index" not in _by(_recs(r, cfg))[T_SLOW]["evidence"][0]
+
+
+def test_slow_rec_suggested_action_names_user(cfg):
+    rec = _by(_recs(_pr(slow_hour=[_st(1)]), cfg))[T_SLOW]
+    assert rec["suggested_action"] == "Share the slow-query report with the team that owns user orders_svc."
+    assert T_SLOW not in _by(_recs(_pr(slow_hour=[_st(1, avg=100.0)]), cfg))
+
+
+def test_blocking_rec_lists_lock_waiting_statements(cfg):
+    a = _st(1, load_share=0.2, waits=[{"wait_event": "Lock:transactionid", "share": 0.5}])
+    b = _st(2, load_share=0.5, waits=[{"wait_event": "Lock:tuple", "share": 0.8}, {"wait_event": "CPU", "share": 0.2}],
+            users=[{"user": "batch", "share": 1.0}])
+    c = _st(3, waits=[{"wait_event": "CPU", "share": 1.0}])
+    r = _pr(slow_hour=[a, b, c], sessions=SessionReading(blocked=[9.0] * 5, blocked_source="counter",
+                                                         deadlocks=2.0))
+    rec = _by(_recs(r, cfg))[T_BLOCK]
+    ev = rec["evidence"]
+    assert rec["severity"] == "warning" and ev[0].startswith("Blocked sessions: 9")
+    assert "SELECT 2" in ev[1] and "user batch" in ev[1] and "SELECT 1" in ev[2]
+    assert not any("SELECT 3" in e for e in ev)
+    assert "Top lock waits: Lock:tuple, Lock:transactionid" in ev
+    assert ev[-1] == "Deadlocks in the last hour: 2"
+    assert "sys.innodb_lock_waits" in rec["suggested_action"]
+
+
+def test_blocking_rec_mysql_lock_waits(cfg):
+    s = _st(1, waits=[{"wait_event": "wait/lock/table/sql/handler", "share": 1.0}])
+    r = _pr(engine="mysql", slow_hour=[s], sessions=SessionReading(blocked=[25.0] * 5, blocked_source="lock_wait_load"))
+    rec = _by(_recs(r, cfg))[T_BLOCK]
+    assert rec["severity"] == "critical" and any("SELECT 1" in e for e in rec["evidence"])
+
+
+def test_open_txn_rec_evidence(cfg):
+    r = _pr(sessions=SessionReading(idle_in_txn_max=[1240.0] * 5, idle_in_txn_count=[3.0] * 5))
+    rec = _by(_recs(r, cfg))[T_TXN]
+    assert rec["severity"] == "critical"
+    assert rec["evidence"] == ["Transaction idle and open for 1,240 s (3 sessions idle in transaction; critical ≥ 900 s)"]
+    assert "idle_in_transaction_session_timeout" in rec["suggested_action"]
+
+
+def _pool_checks(r, cfg):
+    return run_checks(r, NO_BASE, ForecastResult(), cfg, NOW)
+
+
+def test_pooler_needs_idle_share(cfg):
+    r = _pr(minute={"connections": [80.0] * 5}, sessions=SessionReading(idle=[400.0] * 5, total=[480.0] * 5))
+    assert _pooler(r, _pool_checks(r, cfg), cfg)["evidence"][-1] == \
+        "Idle sessions: 400 of 480 (83%, last 5 min, Performance Insights)"
+
+
+def test_pooler_quiet_when_busy(cfg):
+    r = _pr(minute={"connections": [80.0] * 5}, sessions=SessionReading(idle=[96.0] * 5, total=[480.0] * 5))
+    assert _pooler(r, _pool_checks(r, cfg), cfg) is None
+
+
+def test_pooler_unknown_idle_still_fires(cfg):
+    r = _pr(minute={"connections": [80.0] * 5}, sessions=SessionReading(unavailable={"idle": "no idle counter"}))
+    assert _pooler(r, _pool_checks(r, cfg), cfg)["evidence"][-1] == "Idle sessions: unknown (no idle counter)"
+    r = _r(minute={"connections": [80.0] * 5})
+    assert _pooler(r, _pool_checks(r, cfg), cfg)["evidence"][-1] == "Idle sessions: unknown (Performance Insights is off)"
+
+
+def test_no_part4_placeholder_line(cfg):
+    r = _pr(minute={"connections": [80.0] * 5})
+    assert all("not checked until part 5" not in e for x in _recs(r, cfg) for e in x["evidence"])
