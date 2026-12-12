@@ -81,11 +81,13 @@ def aggregate(conn: sa.Connection, *, start: datetime, end: datetime,
     secs = {(w.resource_id, w.window_end): _secs(w.window_start, w.window_end) for w in windows}
     total_secs: dict[str, float] = defaultdict(float)
     denom: dict[str, float] = defaultdict(float)
+    loaded: set[tuple[str, datetime]] = set()  # windows with a total load: the only ones in load_share/users/waits
     for w in windows:
         s = secs[(w.resource_id, w.window_end)]
         total_secs[w.resource_id] += s
         if w.total_load_aas:
             denom[w.resource_id] += w.total_load_aas * s
+            loaded.add((w.resource_id, w.window_end))
     if not windows:
         return {}
     sm = slow_query_samples
@@ -112,10 +114,12 @@ def aggregate(conn: sa.Connection, *, start: datetime, end: datetime,
         if meta is None:
             continue
         calls, total_ms, nrows = total(rows, "calls"), total(rows, "total_ms"), total(rows, "rows")
-        load = sum(r.load_aas * secs[(rid, r.window_end)] for r in rows)
+        # a window without a total load is left out of the numerators as it is of the denominator
+        shared = [r for r in rows if (rid, r.window_end) in loaded]
+        load = sum(r.load_aas * secs[(rid, r.window_end)] for r in shared)
         users: dict[str, float] = defaultdict(float)
         waits: dict[str, float] = defaultdict(float)
-        for r in rows:
+        for r in shared:
             s = secs[(rid, r.window_end)]
             for u in r.users or []:
                 users[u["user"]] += u["aas"] * s

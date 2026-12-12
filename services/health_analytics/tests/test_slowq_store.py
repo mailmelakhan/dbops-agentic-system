@@ -170,3 +170,15 @@ def test_backfill_window_then_five_minute_windows_counts_calls_per_hour(engine, 
     assert c.level == "warning" and "3600 calls in the last hour" in c.evidence
     # the min-calls filter uses the per-hour figure: 5000 calls/hour is above 3600, though the summed calls aren't
     assert slow_queries_check(r, replace(cfg, min_calls_per_hour=5000)).level == "ok"
+
+
+def test_load_share_skips_windows_without_total_load(engine):
+    """A window whose total load PI didn't report adds to neither side of load_share (nor to users/waits)."""
+    u = [{"user": "app", "aas": 0.5}]
+    _put(engine, _reading("db-A", T0, total=2.0, samples=[_s(load=0.5, users=u)]))
+    _put(engine, _reading("db-A", T0 + S300, total=None, samples=[_s(load=1.5, users=[{"user": "etl", "aas": 1.5}])]))
+    with engine.connect() as c:
+        s = aggregate(c, start=T0, end=T0 + 2 * S300)["db-A"][0]
+    assert s.load_share == pytest.approx(0.5 * 300 / (2.0 * 300))
+    assert s.users == [{"user": "app", "share": pytest.approx(1.0)}]
+    assert s.calls == 200  # calls and times still count both windows
