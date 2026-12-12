@@ -1,8 +1,11 @@
 """/admin/users* over HTTP: PRIVILEGED only, contract-checked, local mode read-only (login design §5.5, §6)."""
 
 import pytest
+import sqlalchemy as sa
+from dbops_core import revocations
 from dbops_core.db import make_engine
 from dbops_core.migrate import upgrade
+from dbops_core.schema import audit
 from dbops_core_testing.fake_cognito import POOL_ID, FakeCognito
 from dbops_core_testing.fake_jwt import FakeIssuer
 from executor.app import create_app
@@ -42,7 +45,7 @@ def cognito_client(issuer, fake_cognito, tmp_path):
     url = f"sqlite:///{tmp_path / 'exec.db'}"
     settings = load_settings({
         "AUTH_MODE": "cognito", "COGNITO_USER_POOL_ID": issuer.pool_id, "COGNITO_APP_CLIENT_ID": issuer.client_id,
-        "COGNITO_REGION": issuer.region, "DATABASE_URL": url})
+        "COGNITO_REGION": issuer.region, "DATABASE_URL": url, "DBOPS_USERS_FILE": str(tmp_path / "missing.yaml")})
     upgrade(url)
     engine = make_engine(url)
     app = create_app(settings, engine, rds_view=None, scope=None, clock=None,
@@ -158,3 +161,37 @@ def test_local_mode_mutations_409(client, contract, method, path, body):
     assert r.json()["error"] == {"code": "local_mode", "message": "User management runs in AWS (AUTH_MODE=cognito)"}
     key = "/admin/users" if path == "/admin/users" else "/admin/users/{username}/" + path.rsplit("/", 1)[1]
     contract.check("post", key, 409, r.json())
+
+
+@pytest.mark.parametrize("action", ["enable", "reset-password", "reset-mfa", "resend-invite", "disable"])
+def test_unknown_user_404_no_audit_no_revocation(cognito_client, contract, action):
+    c = cognito_client("lakhan", "PRIVILEGED")
+    r = c.post(f"/admin/users/ghost/{action}")
+    assert r.status_code == 404, r.text
+    assert r.json()["error"]["code"] == "not_found"
+    contract.check("post", f"/admin/users/{{username}}/{action}", 404, r.json())
+    engine = c.app.state.engine
+    with engine.connect() as conn:
+        assert conn.execute(sa.select(sa.func.count()).select_from(audit)).scalar() == 0
+        assert revocations.load_all(conn) == {}
+
+
+def test_create_app_rejects_mode_directory_mismatch(issuer, tmp_path):
+    url = f"sqlite:///{tmp_path / 'x.db'}"
+    cognito = load_settings({"AUTH_MODE": "cognito", "COGNITO_USER_POOL_ID": issuer.pool_id,
+                             "COGNITO_APP_CLIENT_ID": issuer.client_id, "COGNITO_REGION": issuer.region,
+                             "DATABASE_URL": url})
+    local = load_settings({"DATABASE_URL": url, "DBOPS_USERS_FILE": str(tmp_path / "u.yaml")})
+    directory = CognitoDirectory(FakeCognito(), POOL_ID)
+    with pytest.raises(RuntimeError, match="needs a user directory"):
+        create_app(cognito, None, rds_view=None, scope=None, clock=None)
+    with pytest.raises(RuntimeError, match="only valid with AUTH_MODE=cognito"):
+        create_app(local, None, rds_view=None, scope=None, clock=None, directory=directory)
+
+
+def test_cognito_list_never_reads_users_file(cognito_client):
+    c = cognito_client("lakhan", "PRIVILEGED")
+    users_file = c.app.state.settings.users_file
+    assert not users_file.exists()  # reading it would raise
+    r = c.get("/admin/users")
+    assert r.status_code == 200 and len(r.json()) == 4

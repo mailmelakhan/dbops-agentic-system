@@ -35,19 +35,17 @@ def _admin(request: Request, caller) -> UserAdmin:
     """PRIVILEGED only; in local mode there is no directory, so mutations are refused."""
     if caller.role is not Role.PRIVILEGED:
         raise ApiProblem(403, "forbidden_role", "Only PRIVILEGED users can manage users")
-    admin = getattr(request.app.state, "user_admin", None)
-    if admin is None:
+    if request.app.state.settings.auth.mode != "cognito":
         raise ApiProblem(409, "local_mode", "User management runs in AWS (AUTH_MODE=cognito)")
-    return admin
+    return request.app.state.user_admin
 
 
 @router.get("")
 def list_users(request: Request, caller: CallerDep):
     if caller.role is not Role.PRIVILEGED:
         raise ApiProblem(403, "forbidden_role", "Only PRIVILEGED users can manage users")
-    admin = getattr(request.app.state, "user_admin", None)
-    if admin is not None:
-        return [_dump(u) for u in admin.list(caller)]
+    if request.app.state.settings.auth.mode == "cognito":
+        return [_dump(u) for u in request.app.state.user_admin.list(caller)]
     users = yaml.safe_load(request.app.state.settings.users_file.read_text()).get("users") or []
     return [{"username": u["username"], "email": "", "role": u["role"], "status": "enabled", "mfa_enabled": False,
              "created_at": None} for u in sorted(users, key=lambda u: u["username"])]

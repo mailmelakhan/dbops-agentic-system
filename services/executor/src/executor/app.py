@@ -27,6 +27,11 @@ def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope
                directory: Directory | None = None) -> FastAPI:
     """With an RDS client `factory`, the lifespan runs the startup check and `settings.workers` worker threads."""
 
+    if settings.auth.mode == "cognito" and directory is None:
+        raise RuntimeError("AUTH_MODE=cognito needs a user directory (CognitoDirectory)")
+    if settings.auth.mode != "cognito" and directory is not None:
+        raise RuntimeError("A user directory is only valid with AUTH_MODE=cognito")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if factory is not None and settings.workers > 0:
@@ -83,7 +88,7 @@ def create_app(settings: ExecutorSettings, engine: sa.Engine, *, rds_view, scope
         # 503 when not ok: compose's and ECS's health checks look at the status code, not the body
         return JSONResponse({"ok": ok, "workers": alive, "db": db_ok}, status_code=200 if ok else 503)
 
-    if directory is not None:
+    if settings.auth.mode == "cognito":
         app.state.user_admin = UserAdmin(directory, engine, clock or db_now)
     app.include_router(routes.router)
     app.include_router(admin_routes.router)

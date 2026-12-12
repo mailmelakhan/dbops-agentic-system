@@ -7,9 +7,11 @@ from dbops_core import revocations
 from dbops_core.auth import TokenVerifier
 from dbops_core.db import make_engine
 from dbops_core.migrate import upgrade
+from dbops_core_testing.fake_cognito import POOL_ID, FakeCognito
 from dbops_core_testing.fake_jwt import FakeIssuer
 from executor.app import create_app
 from executor.settings import load_settings
+from executor.users import CognitoDirectory
 from fastapi.testclient import TestClient
 
 TOKEN = "test-token"
@@ -35,7 +37,8 @@ def cognito_app(issuer, tmp_path):
                               "DBOPS_USERS_FILE": str(tmp_path / "missing.yaml")})  # never read
     upgrade(url)
     engine = make_engine(url)
-    app = create_app(settings, engine, rds_view=None, scope=None, clock=None)
+    app = create_app(settings, engine, rds_view=None, scope=None, clock=None,
+                     directory=CognitoDirectory(FakeCognito(), POOL_ID))
     app.state.auth.verifier = TokenVerifier(settings.auth, fetch_jwks=issuer.jwks)
     yield app
     engine.dispose()

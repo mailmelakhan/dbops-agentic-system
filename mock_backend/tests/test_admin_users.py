@@ -37,6 +37,10 @@ def test_mock_admin_errors_conform(client, contract):
         ("/admin/users/lakhan/role", {"role": "READ"}, 409),
         ("/admin/users/lakhan/disable", None, 409),
         ("/admin/users/ghost/disable", None, 404),
+        ("/admin/users/ghost/enable", None, 404),
+        ("/admin/users/ghost/reset-password", None, 404),
+        ("/admin/users/ghost/reset-mfa", None, 404),
+        ("/admin/users/ghost/resend-invite", None, 404),
     ]
     for path, body, status in cases:
         r = c.post(path, json=body)

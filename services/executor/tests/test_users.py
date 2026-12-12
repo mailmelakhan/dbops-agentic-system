@@ -397,14 +397,14 @@ def test_resend_invite(admin, fake, engine):
 
 # errors and secrets ---------------------------------------------------------------------------
 def test_directory_error_is_readable_502(admin, fake, engine):
-    fake.fail_next("admin_reset_user_password", "UserNotFoundException")
+    fake.fail_next("admin_reset_user_password", "AccessDeniedException")
     with pytest.raises(ApiProblem) as e:
         admin.reset_password(ADMIN, "geeta")
     assert problem(e) == (502, "directory_error")
-    assert e.value.message.startswith("UserNotFoundException: ")
+    assert e.value.message.startswith("AccessDeniedException: ")
     assert "(fake)" not in e.value.message  # the raw Cognito message is never passed on
     row = only_audit(engine, "user.password_reset", result="error")
-    assert "UserNotFoundException" in row["detail"]
+    assert "AccessDeniedException" in row["detail"]
 
 
 def test_list_error_is_502(admin, fake):

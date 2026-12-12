@@ -230,12 +230,15 @@ class UserAdmin:
         with self._engine.begin() as conn:
             revoke(conn, username, reason, at)
 
-    def _audited(self, actor: Caller, action: str, detail: str, work: Callable[[], str | None]) -> None:
+    def _audited(self, actor: Caller, action: str, detail: str, work: Callable[[], str | None],
+                 username: str | None = None) -> None:
         """Run `work`; write the one audit row: ok (with the detail `work` returns, if any) or error (a directory
         failure, with its readable message). Rejections (400/409) are not audited."""
         try:
             final = work()
         except DirectoryError as exc:
+            if username is not None and exc.aws_code == "UserNotFoundException":
+                raise _not_found(username) from None  # nothing happened to a user that doesn't exist: no audit row
             self._audit(actor, action, f"{detail}; failed: {exc.message}", result="error")
             raise
         self._audit(actor, action, final or detail)
@@ -361,16 +364,16 @@ class UserAdmin:
 
     def enable(self, actor: Caller, username: str) -> None:
         _check_username(username)
-        self._audited(actor, "user.enabled", f"user={username}", lambda: self._dir.enable(username))
+        self._audited(actor, "user.enabled", f"user={username}", lambda: self._dir.enable(username), username)
 
     def reset_password(self, actor: Caller, username: str) -> None:
         _check_username(username)
-        self._audited(actor, "user.password_reset", f"user={username}", lambda: self._dir.reset_password(username))
+        self._audited(actor, "user.password_reset", f"user={username}", lambda: self._dir.reset_password(username), username)
 
     def reset_mfa(self, actor: Caller, username: str) -> None:
         _check_username(username)
-        self._audited(actor, "user.mfa_reset", f"user={username}", lambda: self._dir.delete_software_token(username))
+        self._audited(actor, "user.mfa_reset", f"user={username}", lambda: self._dir.delete_software_token(username), username)
 
     def resend_invite(self, actor: Caller, username: str) -> None:
         _check_username(username)
-        self._audited(actor, "user.invite_resent", f"user={username}", lambda: self._dir.resend_invite(username))
+        self._audited(actor, "user.invite_resent", f"user={username}", lambda: self._dir.resend_invite(username), username)

@@ -227,7 +227,7 @@ paths:
     post:
       summary: Enable a user (PRIVILEGED)
       description: >
-        An unknown user is 502 directory_error. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
       operationId: enableUser
       parameters:
         - $ref: "#/components/parameters/Username"
@@ -241,6 +241,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/AdminConflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "502": { $ref: "#/components/responses/DirectoryError" }
@@ -248,7 +249,7 @@ paths:
     post:
       summary: Force a password reset (PRIVILEGED)
       description: >
-        An unknown user is 502 directory_error. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
       operationId: resetPassword
       parameters:
         - $ref: "#/components/parameters/Username"
@@ -262,6 +263,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/AdminConflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "502": { $ref: "#/components/responses/DirectoryError" }
@@ -269,7 +271,7 @@ paths:
     post:
       summary: Remove the user's authenticator so they enrol again (PRIVILEGED)
       description: >
-        An unknown user is 502 directory_error. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
       operationId: resetMfa
       parameters:
         - $ref: "#/components/parameters/Username"
@@ -283,6 +285,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/AdminConflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "502": { $ref: "#/components/responses/DirectoryError" }
@@ -290,7 +293,7 @@ paths:
     post:
       summary: Resend the invite email (PRIVILEGED)
       description: >
-        An unknown user is 502 directory_error. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
       operationId: resendInvite
       parameters:
         - $ref: "#/components/parameters/Username"
@@ -304,6 +307,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/AdminConflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "502": { $ref: "#/components/responses/DirectoryError" }
