@@ -22,7 +22,7 @@ from dbops_core.scope import ScopeResolver, ScopeUnavailable
 from health_analytics import rows
 from health_analytics.aws import AwsReader, CredentialFailure, is_credential_error
 from health_analytics.baseline import BaselineResult, baseline
-from health_analytics.checks import alarms_check, cluster_alarms_check, cluster_checks, run_checks
+from health_analytics.checks import alarms_check, cluster_alarms_check, cluster_checks, run_checks, sessions_entry
 from health_analytics.config import HealthConfig
 from health_analytics.denominators import GIB, storage_capacity_bytes
 from health_analytics.forecast import ForecastResult, forecast
@@ -96,7 +96,8 @@ def _inputs(reading: DbReading) -> dict:
 
 
 def _payload(reading: DbReading, instance_class: str, checks: list[CheckResult], fc: ForecastResult,
-             alarms: list[dict], data_incomplete: bool, baseline_hours: int | None) -> dict:
+             alarms: list[dict], data_incomplete: bool, baseline_hours: int | None,
+             sessions: list[dict] | None = None) -> dict:
     s = score(checks)
     open_alarms = open_alarm_count(alarms)
     status = panel_status(s, fc.days_to_full, open_alarms)
@@ -104,7 +105,7 @@ def _payload(reading: DbReading, instance_class: str, checks: list[CheckResult],
             "instance_class": instance_class, "env": reading.env, "region": reading.db.region, "health_score": s,
             "storage": _storage(fc), "open_alarms": open_alarms, "status": status,
             "reason": reason(checks, status, fc.days_to_full, open_alarms), "data_incomplete": data_incomplete,
-            "baseline_hours": baseline_hours}
+            "baseline_hours": baseline_hours, "sessions": sessions or None}
 
 
 def evaluate(reading: DbReading, cfg: HealthConfig, now: datetime) -> Evaluation:
@@ -115,8 +116,9 @@ def evaluate(reading: DbReading, cfg: HealthConfig, now: datetime) -> Evaluation
     recs = recommendations(reading, checks, bases, fc, cfg)
     cpu = bases["cpu"]
     alarms = [dict(a) for a in reading.alarms]
+    entry = sessions_entry(reading, now)
     payload = _payload(reading, reading.instance_class or "", checks, fc, alarms, bool(reading.errors),
-                       cpu.hours if cpu.state == "building" else None)
+                       cpu.hours if cpu.state == "building" else None, [entry] if entry else None)
     return Evaluation(checks, bases, fc, recs, payload, alarms, _inputs(reading))
 
 
@@ -136,7 +138,9 @@ def evaluate_cluster(cluster: DbReading, members: dict[str, Evaluation], cfg: He
     incomplete = bool(cluster.errors) or any(ev.payload["data_incomplete"] for ev in members.values())
     fc = ForecastResult()
     alarm_list = list(alarms.values())
-    payload = _payload(cluster, instance_class, checks, fc, alarm_list, incomplete, min(building, default=None))
+    sessions = [e for m in sorted(members) for e in members[m].payload.get("sessions") or []]
+    payload = _payload(cluster, instance_class, checks, fc, alarm_list, incomplete, min(building, default=None),
+                       sessions)
     recs = merge_cluster({m: ev.recommendations for m, ev in members.items()})
     inputs = {"instance_class": instance_class or None, "engine": cluster.engine, "kind": "cluster",
               "class_memory_bytes": None, "max_connections": None, "allocated_bytes": None, "capacity_bytes": None,

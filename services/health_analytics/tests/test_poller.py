@@ -467,3 +467,47 @@ def test_poll_newer_than_alert_wins(w):
     w.poll()
     row = w.row("instance", "orders-db")
     assert row["alarms"][0]["state"] == "OK" and row["payload"]["status"] == "OK"
+
+
+# --- sessions on the fleet payload (part 5) ------------------------------------------------------------------------
+
+
+def _pure_reading(ident: str, kind: str = "instance", cluster: str | None = None, members=(), **kw):
+    from dbops_core.scope import ScopedDb
+    from health_analytics.model import DbReading
+    db = ScopedDb(REGION, ident, kind, "aurora-postgresql", "db.r6g.large", "available", cluster, tuple(members),
+                  "arn", True)
+    return DbReading(db=db, status="available", instance_class="db.r6g.large", engine="aurora-postgresql",
+                     env="prod", backup_retention=7, **kw)
+
+
+def test_cluster_payload_sessions_one_per_member(cfg):
+    from health_analytics.model import PiReading, SessionReading
+    from health_analytics.poller import evaluate_all
+    pi = PiReading(enabled=True)
+    readings = {
+        (REGION, "cluster", "prod-orders"): _pure_reading("prod-orders", "cluster",
+                                                          members=(("prod-orders-db-1", True),
+                                                                   ("prod-orders-db-2", False))),
+        (REGION, "instance", "prod-orders-db-1"): _pure_reading(
+            "prod-orders-db-1", cluster="prod-orders", pi=pi,
+            sessions=SessionReading(blocked=[9] * 5, blocked_source="counter", idle=[10] * 5, total=[20] * 5)),
+        (REGION, "instance", "prod-orders-db-2"): _pure_reading(
+            "prod-orders-db-2", cluster="prod-orders", pi=pi, sessions=SessionReading(blocked=[1] * 5,
+                                                                                      blocked_source="counter")),
+    }
+    placed = {p.key.identifier: p.evaluation for p in evaluate_all(readings, cfg, NOW)}
+    member = placed["prod-orders-db-1"].payload["sessions"]
+    assert [e["instance"] for e in member] == ["prod-orders-db-1"] and member[0]["idle_share"] == 0.5
+    cluster = placed["prod-orders"].payload
+    assert [e["instance"] for e in cluster["sessions"]] == ["prod-orders-db-1", "prod-orders-db-2"]
+    assert [e["blocked"] for e in cluster["sessions"]] == [9, 1]
+    assert cluster["reason"] == "prod-orders-db-1: Blocked sessions: 9 (median, last 5 min; warning ≥ 5)"
+
+
+def test_sessions_none_without_pi(w, cfg):
+    from health_analytics.poller import evaluate
+    assert evaluate(_pure_reading("orders-db"), cfg, NOW).payload["sessions"] is None
+    w.instance("orders-db")
+    w.poll()
+    assert w.row("instance", "orders-db")["payload"]["sessions"] is None
