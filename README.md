@@ -505,6 +505,124 @@ critical 5000 ms per call), `health.thresholds.blocked_sessions`, `health.thresh
 - **First admin.** Once, after the pool exists: `COGNITO_USER_POOL_ID=<pool id> scripts/bootstrap-admin.sh <username> <email>`
   creates the user (invitation emailed) and adds them to `PRIVILEGED`. Usernames are 3-32 characters of `a-z`, `0-9`, `.`, `_`, `-`.
 
+## Deploying to AWS
+
+The CDK app in `infra/` (Python) deploys DB Ops to ECS Fargate behind an ALB with Cognito sign-in. Design:
+`docs/superpowers/specs/2026-12-12-aws-deployment-design.md`. Everything after the first laptop deploy goes through a
+CodePipeline (`DbOpsPipeline`); you do not run `cdk deploy` by hand again.
+
+### Stacks
+
+| Stack | What it holds |
+|---|---|
+| `DbOpsEcr` | One ECR repository per service |
+| `DbOpsData` | RDS Postgres for DB Ops' own state, its secrets and the log groups |
+| `DbOpsAuth` | The Cognito user pool, app client, groups and the logout Lambda |
+| `DbOpsApp` | The ECS cluster and four services, the ALB (Cognito sign-in, logout), WAF and the `dbops-ops-alerts` alarms |
+| `DbOpsPipeline` | The pipeline, its CodeBuild projects, the CodeConnections connection and the private bucket for `cdk diff` output |
+
+The **existing VPC is imported**, not created: `vpcId`, `publicSubnetIds` (ALB), `appSubnetIds` (tasks) and `dbSubnetIds`
+(database). The app needs NAT or VPC endpoints for egress. Network checks (subnets exist, are in different AZs, routes and
+so on) run before synth; skip them on a laptop with `-c skipNetworkChecks=true` (or `--skip-network-checks`). The pipeline
+does not honour the skip.
+
+### Context
+
+Operator values live in `infra/cdk.context.json` (copy `infra/cdk.context.example.json`), read by `infra/dbops_infra/context.py`.
+
+| Key | What it is for |
+|---|---|
+| `account`, `region` | Target account and region (default: the CLI credentials' `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`) |
+| `vpcId`, `publicSubnetIds`, `appSubnetIds`, `dbSubnetIds` | The existing VPC and its subnets (at least 2 AZs; `dbSubnetIds` defaults to `appSubnetIds`) |
+| `createVpcEndpoints` | `true` to create interface/gateway endpoints for AWS APIs (default `false`: use the VPC's NAT) |
+| `skipNetworkChecks` | `true` skips the pre-synth network checks (laptop only) |
+| `imageTag` | The image tag (commit SHA) to deploy; required by `DbOpsApp` |
+| `certificateArn` | ACM certificate for the HTTPS listener (self-signed at first, see below) |
+| `domainName`, `hostedZoneId` | The public host; CDK then issues its own certificate and, with `hostedZoneId`, the DNS records |
+| `lbDnsName` | The load balancer's DNS name; needed with `certificateArn` and no `domainName` so Cognito can send users back |
+| `dbopsAwsRegions` | Regions DB Ops manages RDS in (default: `region`) |
+| `llmModel` | LiteLLM model name (default `deepseek/deepseek-chat`) |
+| `healthAlertsQueueUrls`, `healthAlertsTopicArn` | Outputs of `infra/health-alerts.yaml` per region: region -> SQS URL map, and the SNS topic |
+| `wafRateBlock` | `true` makes the WAF rate rule block; it counts only until then |
+| `serviceTaskDefinitionArns`, `serviceDesiredCounts`, `bootstrap` | Set per run by the pipeline (with `imageTag`): see below. Do not set them by hand, except `bootstrap=true` on the first deploy |
+
+**`infra/cdk.context.json` is committed on purpose.** It holds your values and the VPC lookup cache, which the pipeline's
+Build synth needs because CodeBuild cannot look the VPC up itself. It contains your account ID and VPC details, so commit
+it deliberately. Never run `cdk context --clear`: it wipes the cache (re-run a laptop synth to refill it, then commit).
+`infra/cdk.out/` is git-ignored.
+
+### One-time steps
+
+1. **Bootstrap**: `cd infra && uv run cdk bootstrap aws://<account>/<region>`. The default grants CloudFormation
+   AdministratorAccess; prefer `--cloudformation-execution-policies <scoped policy ARN>` or a permissions boundary.
+2. **First laptop deploy**, which creates the registry and the pipeline:
+   `uv run cdk deploy DbOpsEcr DbOpsPipeline -c imageTag=<placeholder> -c bootstrap=true`. Synth still builds `DbOpsApp`, which
+   is why `imageTag` is needed. Never run `cdk deploy DbOpsApp -c bootstrap=true` by hand against existing services: it
+   resets them to zero tasks.
+3. **Authorise the GitHub connection**: in the console, Developer Tools > Connections, open the pending connection created
+   by `DbOpsPipeline` and complete the GitHub handshake. Then release the pipeline's failed first run.
+4. **LLM key**: put your provider key in Secrets Manager under `dbops/llm-api-key` (plain string).
+5. **Health alerts**: deploy `infra/health-alerts.yaml` in each region you monitor (CloudFormation), and set its queue URL
+   and topic outputs as `healthAlertsQueueUrls` and `healthAlertsTopicArn`.
+6. **Certificate**, see "Certificate and domain" below.
+7. **First admin**: `COGNITO_USER_POOL_ID=<pool id> scripts/bootstrap-admin.sh <username> <email>` (the pool ID is an output of `DbOpsAuth`).
+8. **Alerts**: subscribe your email to the SNS topic `dbops-ops-alerts` and confirm it.
+
+Commit and push `infra/cdk.context.json` after each context change; the pipeline deploys from the repository.
+
+### The pipeline
+
+Execution mode QUEUED. Stages, in order:
+
+1. **Source**: GitHub via CodeConnections.
+2. **Test**: `uv run pytest` and `ruff` for the app and for `infra/`.
+3. **Build**: builds and pushes the four images tagged with the commit SHA, then synthesises and writes the `cdk diff` against the deployed stacks to the private diff bucket (it needs no CDK bootstrap role).
+4. **Approve**: a manual approval whose message links the diff.
+5. **StillLatest**: fails the run if a newer commit has landed since (so an old approval cannot deploy stale code).
+6. **DeployInfra**: reads each service's running task-definition revision and desired count (`infra/scripts/service_pins.sh`), and deploys `DbOpsData`, `DbOpsAuth` and `DbOpsApp` with those as `serviceTaskDefinitionArns` and `serviceDesiredCounts` so infra changes never roll services; on a first deploy it sets `bootstrap=true` (services created with 0 tasks).
+7. **Migrate**: runs the database migrations as a one-off task (`dbops-migrate-*` role) before any service rolls.
+8. **DeployServices**: rolls the services to the new revision and restores desired counts (`infra/scripts/deploy_services.sh`).
+9. **RePin**: re-synthesises `DbOpsApp` pinned to the revisions now running, so the template matches reality.
+10. **Smoke**: calls each service's health endpoint by task IP and checks the ALB redirects to Cognito (`infra/scripts/smoke.sh`).
+
+### Certificate and domain
+
+Without a domain the first deploy takes two steps:
+
+1. Deploy with no `certificateArn`: the ALB serves port 80 only and answers 503.
+2. Run `scripts/self-signed-cert.sh <lb-dns>` (the `LoadBalancerDnsName` output of `DbOpsApp`); it imports a self-signed
+   certificate into ACM. Set `certificateArn` **and** `lbDnsName`, commit and push. HTTPS and Cognito sign-in now work,
+   with a browser certificate warning until you have a domain.
+
+**Domain switch:** set `domainName` (and `hostedZoneId` if the zone is in Route 53 in this account). CDK then issues an ACM
+certificate and creates the alias record. Without `hostedZoneId`, add the certificate's DNS validation record and a CNAME
+to the ALB by hand. Remove `certificateArn`/`lbDnsName` afterwards; the Cognito callback follows the new host.
+
+### Cost and limits
+
+About **$255/month** before LLM usage, with the existing VPC and NAT (Fargate tasks, the ALB, RDS, WAF, Secrets Manager,
+logs; no new NAT gateway). The LLM provider is billed separately.
+
+- The role names `dbops-migrate-*` and `dbops-smoke-*` are fixed, so one DB Ops deployment per account.
+- `AWS_MCP_ENDPOINT` is fixed to the us-east-1 default of the AWS MCP server, whatever `region` is.
+- The WAF rate rule only counts until `wafRateBlock=true`; check the count metrics, then switch it.
+- CodeBuild pulls base images from Docker Hub anonymously; Build can hit its rate limit, so re-run it.
+- Disabling a user in the AWS console does not revoke the session; see "Login (AWS)".
+
+### First-deploy checklist
+
+1. Sign in at the load balancer (or domain) host and complete MFA enrolment as the first admin.
+2. The fleet panel shows your databases (scoped by the `DBOPS_SCOPE_TAG_*` tag).
+3. Chat answers a read-only question about a database.
+4. On the Users page, add a user and then disable them; their open session is rejected on its next action.
+5. Run a restore test through the executor on a tagged **test** database and confirm it cleans up.
+
+### Rebuild from scratch
+
+The data lives in `DbOpsData`; the rest is reproducible. Delete the stacks in reverse order
+(`DbOpsPipeline`, `DbOpsApp`, `DbOpsAuth`, `DbOpsData`, `DbOpsEcr`; the database has deletion protection, which you turn off first, and takes a
+final snapshot), then repeat the one-time steps with your committed `infra/cdk.context.json`.
+
 ## Test users
 
 The password for every test user is `dbops-local`. Change the hashes in `config/users.yaml` with
