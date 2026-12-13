@@ -69,7 +69,7 @@ class OpsAlarms(Construct):
                 f"{name}-running-below-desired",
                 f"DB Ops {name}: fewer tasks running than desired for 5 minutes",
                 metric=cw.MathExpression(
-                    expression="desired - running",
+                    expression="desired - FILL(running, 0)",  # no RunningTaskCount datapoint at 0 tasks
                     using_metrics={"desired": task_metric("DesiredTaskCount"),
                                    "running": task_metric("RunningTaskCount")},
                     label=f"{name} tasks missing",

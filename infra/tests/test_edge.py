@@ -430,6 +430,12 @@ def test_alarm_thresholds(https):
     assert unhealthy["ComparisonOperator"] == "GreaterThanOrEqualToThreshold" and unhealthy["Threshold"] == 1
     below = alarms["dbopsapp-executor-running-below-desired"]
     assert "RunningTaskCount" in json.dumps(below["Metrics"]) and "DesiredTaskCount" in json.dumps(below["Metrics"])
+    # at 0 running tasks Container Insights emits no RunningTaskCount datapoint: fill it with 0 so the alarm fires
+    for service in SERVICES:
+        metrics = alarms[f"dbopsapp-{service}-running-below-desired"]["Metrics"]
+        (expr,) = [m for m in metrics if "Expression" in m]
+        ids = {m["MetricStat"]["Metric"]["MetricName"]: m["Id"] for m in metrics if "MetricStat" in m}
+        assert expr["Expression"] == f"{ids['DesiredTaskCount']} - FILL({ids['RunningTaskCount']}, 0)", service
     # the running-task metrics come from Container Insights
     (cluster,) = _of_type(https["app"], "AWS::ECS::Cluster").values()
     settings = {s["Name"]: s["Value"] for s in cluster["Properties"]["ClusterSettings"]}
