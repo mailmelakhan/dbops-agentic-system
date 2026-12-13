@@ -293,6 +293,24 @@ def test_waf_rules_and_rate_count_mode(mode, request):
     assert assoc["ResourceArn"] == {"Ref": _load_balancer(t)[0]}
 
 
+@pytest.mark.parametrize("mode", ["plain", "https"])
+def test_waf_common_rule_set_counts_size_rules_that_trip_sign_in(mode, request):
+    """The ALB's /oauth2/idpresponse query string and its sharded session cookies can exceed the CommonRuleSet size
+    limits; those two rules count, the rest of the group still blocks (final review item 1)."""
+    _, acl = _web_acl(request.getfixturevalue(mode)["app"])
+    (common,) = [r for r in acl["Rules"] if r["Statement"].get("ManagedRuleGroupStatement", {}).get("Name")
+                 == "AWSManagedRulesCommonRuleSet"]
+    stmt = common["Statement"]["ManagedRuleGroupStatement"]
+    overrides = {o["Name"]: o["ActionToUse"] for o in stmt["RuleActionOverrides"]}
+    assert overrides == {"SizeRestrictions_QUERYSTRING": {"Count": {}},
+                         "SizeRestrictions_Cookie_HEADER": {"Count": {}}}
+    assert common["OverrideAction"] == {"None": {}}  # the group itself still blocks
+    for r in acl["Rules"]:
+        other = r["Statement"].get("ManagedRuleGroupStatement")
+        if other and other["Name"] != "AWSManagedRulesCommonRuleSet":
+            assert "RuleActionOverrides" not in other
+
+
 @pytest.mark.parametrize("value", [True, "true"])
 def test_waf_rate_block_when_context_true(value):
     _, acl = _web_acl(_templates(wafRateBlock=value)["app"])

@@ -43,6 +43,11 @@ WAF_MANAGED_RULE_GROUPS = (
     "AWSManagedRulesKnownBadInputsRuleSet",
     "AWSManagedRulesAmazonIpReputationList",
 )
+# The ALB's /oauth2/idpresponse callback (a long ``state``) and its sharded AWSELBAuthSessionCookie-* cookies can
+# exceed these CommonRuleSet size limits and 403 every sign-in, so they only count; the rest of the group blocks.
+WAF_COUNT_ONLY_RULES = {
+    "AWSManagedRulesCommonRuleSet": ("SizeRestrictions_QUERYSTRING", "SizeRestrictions_Cookie_HEADER"),
+}
 
 
 class Edge(Construct):
@@ -200,7 +205,16 @@ class Edge(Construct):
                     priority=i,
                     statement=wafv2.CfnWebACL.StatementProperty(
                         managed_rule_group_statement=wafv2.CfnWebACL.ManagedRuleGroupStatementProperty(
-                            vendor_name="AWS", name=group
+                            vendor_name="AWS",
+                            name=group,
+                            rule_action_overrides=[
+                                wafv2.CfnWebACL.RuleActionOverrideProperty(
+                                    name=rule, action_to_use=wafv2.CfnWebACL.RuleActionProperty(count={})
+                                )
+                                for rule in WAF_COUNT_ONLY_RULES[group]
+                            ]
+                            if group in WAF_COUNT_ONLY_RULES
+                            else None,
                         )
                     ),
                     override_action=wafv2.CfnWebACL.OverrideActionProperty(none={}),
