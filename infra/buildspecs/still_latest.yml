@@ -1,0 +1,9 @@
+# StillLatest stage (deployment design §6.1): fail with "superseded by <sha>" unless this run's commit is still
+# the head of main. No AWS permissions.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - bash infra/scripts/still_latest.sh "$COMMIT_SHA"

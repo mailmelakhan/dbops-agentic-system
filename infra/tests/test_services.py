@@ -382,16 +382,17 @@ def test_backend_ingress_only_from_callers(built, template):
     stacks, _ = built
     app_stack = stacks["app"]
     sg_id = {s: json.dumps(app_stack.resolve(app_stack.security_groups[s].security_group_id)) for s in SERVICES}
+    smoke = json.dumps(app_stack.resolve(app_stack.smoke_security_group.security_group_id))
     on_8000: dict[str, set[str]] = {s: set() for s in BACKENDS}
     for r in template.find_resources("AWS::EC2::SecurityGroupIngress").values():
         p = r["Properties"]
         if p["FromPort"] == 8000:
             target = next(s for s in BACKENDS if json.dumps(p["GroupId"]) == sg_id[s])
             on_8000[target].add(json.dumps(p["SourceSecurityGroupId"]))
-    assert on_8000 == {
-        "agent-api": {sg_id["frontend"]},
-        "executor": {sg_id["frontend"]},
-        "health-analytics": {sg_id["frontend"], sg_id["agent-api"]},
+    assert on_8000 == {  # plus the pipeline's smoke probe (smoke.sh) on every backend
+        "agent-api": {sg_id["frontend"], smoke},
+        "executor": {sg_id["frontend"], smoke},
+        "health-analytics": {sg_id["frontend"], sg_id["agent-api"], smoke},
     }
     lb_sg = json.dumps(app_stack.resolve(app_stack.edge.load_balancer.connections.security_groups[0].security_group_id))
     for lid, res in template.find_resources("AWS::EC2::SecurityGroup").items():
@@ -476,7 +477,7 @@ def test_pins_accept_a_json_string_from_the_command_line():
 
 def test_log_groups_30_days(template):
     groups = template.find_resources("AWS::Logs::LogGroup")
-    assert len(groups) == len(SERVICES) + 1  # plus migrate
+    assert len(groups) == len(SERVICES) + 2  # plus migrate and smoke
     for lid, res in groups.items():
         assert res["Properties"]["RetentionInDays"] == 30, lid
     for family, td in _task_defs(template).items():
@@ -496,8 +497,55 @@ def test_outputs_for_the_pipeline(template):
         assert outputs[f"{key}ServiceName"]["Value"], name
     assert outputs["MigrateTaskDefinitionArn"]["Value"] == {"Ref": td_ids["dbops-migrate"]}
     assert outputs["ClusterName"]["Value"] and outputs["MigrateSecurityGroupId"]["Value"]
+    assert outputs["SmokeTaskDefinitionArn"]["Value"] == {"Ref": td_ids["dbops-smoke"]}
+    assert outputs["SmokeSecurityGroupId"]["Value"] and outputs["AppSubnetIds"]["Value"]
+
+
+def test_smoke_task_definition(template):
+    """The pipeline's smoke probe: the agent-api image at this run's tag, no secrets, no AWS permissions."""
+    td = _task_def(template, "smoke")
+    (c,) = td["ContainerDefinitions"]
+    assert c["Name"] == "smoke" and not c.get("Secrets") and not c.get("Environment")
+    assert c["Command"][:2] == ["python", "-c"] and "SMOKE_URLS" in c["Command"][2]
+    assert c["Image"] == _container(template, "migrate")["Image"]  # the agent-api image at this run's tag
+    role_lid = td["TaskRoleArn"]["Fn::GetAtt"][0]
+    role = template.find_resources("AWS::IAM::Role")[role_lid]["Properties"]
+    assert not role.get("Policies") and not role.get("ManagedPolicyArns")
+    attached = [p for p in template.find_resources("AWS::IAM::Policy").values()
+                if {"Ref": role_lid} in p["Properties"]["Roles"]]
+    assert not attached
+
+
+def test_smoke_probe_exits_non_zero_on_any_failed_url(tmp_path):
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from dbops_infra.services import SMOKE_PROBE
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/healthz" else 503)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        def probe(urls: str) -> int:
+            return subprocess.run([sys.executable, "-c", SMOKE_PROBE], env={"SMOKE_URLS": urls},
+                                  capture_output=True, timeout=30, check=False).returncode
+        assert probe(f"a={base}/healthz b={base}/healthz") == 0
+        assert probe(f"a={base}/healthz b={base}/down") == 1
+    finally:
+        server.shutdown()
 
 
 def test_main_synthesizes_all_stacks():
     assembly = main(["--skip-network-checks"], app=make_app())
-    assert {s.stack_name for s in assembly.stacks} == {"DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp"}
+    assert {s.stack_name for s in assembly.stacks} == {"DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp",
+                                                       "DbOpsPipeline"}

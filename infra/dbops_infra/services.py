@@ -66,6 +66,22 @@ CALLERS: dict[str, tuple[str, ...]] = {
 }
 
 
+# The dbops-smoke task's command: GET every ``name=url`` in $SMOKE_URLS (space-separated); exit 1 if any fails.
+SMOKE_PROBE = (
+    "import os, sys, urllib.request\n"
+    "bad = 0\n"
+    "for item in os.environ['SMOKE_URLS'].split():\n"
+    "    name, _, url = item.partition('=')\n"
+    "    try:\n"
+    "        with urllib.request.urlopen(url, timeout=5) as r:\n"
+    "            print(name, url, r.status, flush=True)\n"
+    "    except Exception as e:\n"
+    "        print(name, url, 'FAILED', e, flush=True)\n"
+    "        bad += 1\n"
+    "sys.exit(1 if bad else 0)\n"
+)
+
+
 def url(name: str) -> str:
     return f"http://{name}:{SERVICE_PORT}"
 

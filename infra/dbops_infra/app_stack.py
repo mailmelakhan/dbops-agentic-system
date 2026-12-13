@@ -6,8 +6,11 @@ Task-definition revisions (ruling R6): CloudFormation must never move a service 
 does that after Migrate (deployment design §6, "Ordering"). Two modes, chosen by context:
 
 - ``serviceTaskDefinitionArns`` (the normal case): each service's ``TaskDefinition`` is the pinned revision ARN it
-  runs now, so any CloudFormation update or rollback of the service re-sends that same revision. New revisions are
-  still registered (the task definitions are ordinary resources), and their ARNs are stack outputs.
+  runs now, so a CloudFormation update of the service re-sends that same revision. New revisions are still
+  registered (the task definitions are ordinary resources), and their ARNs are stack outputs. After DeployServices
+  has rolled the services, the pipeline's RePin stage (ruling R7) deploys this stack again with the revisions now
+  running; until it has, a CloudFormation rollback of this stack re-sends the *previous* run's pins, i.e. the
+  revisions the services ran before this release.
 - ``bootstrap=true`` (first deploy, no pins): services reference the new revision but are created with
   ``DesiredCount`` 0, so nothing runs against the not-yet-migrated database; DeployServices sets the real counts
   (the ``<Svc>DesiredCount`` outputs) after Migrate.
@@ -35,11 +38,21 @@ from .ecr_stack import DbOpsEcr
 from .edge import Edge
 from .network import Network, import_network
 from .policies import cognito_admin_document, policy_document
-from .services import CALLERS, NAMESPACE, SERVICE_PORT, SPECS, ServiceSpec, check_service_context, environment
+from .services import (
+    CALLERS,
+    NAMESPACE,
+    SERVICE_PORT,
+    SMOKE_PROBE,
+    SPECS,
+    ServiceSpec,
+    check_service_context,
+    environment,
+)
 
 LLM_SECRET_NAME = "dbops/llm-api-key"  # entered once by the operator; imported by name
 INTERNAL_TOKEN_SECRET_NAME = "dbops/internal-token"
 MIGRATE_FAMILY = "dbops-migrate"
+SMOKE_FAMILY = "dbops-smoke"
 PORT_MAPPING_NAME = "http"
 LOG_RETENTION = logs.RetentionDays.ONE_MONTH
 
@@ -50,7 +63,8 @@ def _camel(name: str) -> str:
 
 class DbOpsApp(cdk.Stack):
     """Exposes ``cluster``, ``services``, ``task_definitions``, ``security_groups``, ``task_roles`` (by service
-    name), ``migrate_task_definition``, ``migrate_security_group``, ``edge`` and ``alarms``."""
+    name), ``migrate_task_definition``, ``migrate_security_group``, ``smoke_task_definition``,
+    ``smoke_security_group``, ``edge`` and ``alarms``."""
 
     def __init__(
         self,
@@ -193,6 +207,30 @@ class DbOpsApp(cdk.Stack):
             command=["dbops-migrate"],
         )
 
+        # ---------------------------------------------------------------- smoke probe (run by the pipeline)
+        # A one-off task can't use Service Connect names, so the pipeline's smoke.sh passes the backends' task IPs
+        # (SMOKE_URLS) and this task GETs each /healthz. No AWS permissions, no secrets.
+        self.smoke_security_group = ec2.SecurityGroup(
+            self, "SmokeSg", vpc=vpc, description="DB Ops pipeline smoke probe", allow_all_outbound=True
+        )
+        for target in CALLERS:
+            self.security_groups[target].add_ingress_rule(
+                self.smoke_security_group, ec2.Port.tcp(SERVICE_PORT), f"{target} from the pipeline smoke probe"
+            )
+        self.smoke_task_definition = self._task_definition(
+            family=SMOKE_FAMILY,
+            construct_name="Smoke",
+            cpu=256,
+            memory=512,
+            role=iam.Role(self, "SmokeTaskRole", assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+                          description="dbops-smoke: no AWS permissions"),
+            image=ecs.ContainerImage.from_ecr_repository(ecr.repos["agent-api"], tag=ctx.image_tag),
+            environment={},
+            secrets={},
+            container_name="smoke",
+            command=["python", "-c", SMOKE_PROBE],
+        )
+
         self._outputs()
 
     # -------------------------------------------------------------------- building blocks
@@ -302,6 +340,8 @@ class DbOpsApp(cdk.Stack):
             cdk.CfnOutput(self, f"{name}DesiredCount", value=str(spec.desired))
         cdk.CfnOutput(self, "MigrateTaskDefinitionArn", value=self.migrate_task_definition.task_definition_arn)
         cdk.CfnOutput(self, "MigrateSecurityGroupId", value=self.migrate_security_group.security_group_id)
+        cdk.CfnOutput(self, "SmokeTaskDefinitionArn", value=self.smoke_task_definition.task_definition_arn)
+        cdk.CfnOutput(self, "SmokeSecurityGroupId", value=self.smoke_security_group.security_group_id)
         # scripts/self-signed-cert.sh takes this name, and it becomes -c lbDnsName (deployment design §5.4)
         cdk.CfnOutput(self, "LoadBalancerDnsName", value=self.edge.load_balancer.load_balancer_dns_name)
         cdk.CfnOutput(self, "AppSubnetIds", value=",".join(s.subnet_id for s in self.network.app_subnets))

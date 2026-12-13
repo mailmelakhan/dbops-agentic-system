@@ -1,0 +1,8 @@
+# Migrate stage: dbops-migrate as a one-off Fargate task; the stage fails unless it exits 0.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - bash infra/scripts/run_migrate.sh

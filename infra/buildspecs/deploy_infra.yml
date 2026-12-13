@@ -1,0 +1,21 @@
+# DeployInfra stage: every stack, this pipeline included, at this run's image tag. Services stay on the revisions
+# they run now (ruling R6: pins from service_pins.sh, or bootstrap=true when none exists yet).
+version: 0.2
+env:
+  shell: bash
+  variables:
+    UV_VERSION: "0.9.26"
+    CDK_CLI_VERSION: "2.1150.0"
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 20
+    commands:
+      - pip install --quiet "uv==${UV_VERSION}"
+      - npm install --global --silent "aws-cdk@${CDK_CLI_VERSION}"
+  build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/prepare_context.sh
+      - cd "$CODEBUILD_SRC_DIR/infra" && PIN_CONTEXT=$(bash scripts/service_pins.sh)
+      - cd "$CODEBUILD_SRC_DIR/infra" && cdk deploy --all -c imageTag="$COMMIT_SHA" -c "$PIN_CONTEXT" --require-approval never

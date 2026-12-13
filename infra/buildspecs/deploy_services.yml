@@ -1,0 +1,8 @@
+# DeployServices stage: each service to the revision and desired count in DbOpsApp's outputs, the executor last.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - bash infra/scripts/deploy_services.sh

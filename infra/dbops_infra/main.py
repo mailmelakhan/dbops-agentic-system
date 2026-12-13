@@ -18,6 +18,7 @@ from .checks import NetworkCheckError, run_network_checks
 from .context import DbOpsContext
 from .data_stack import DbOpsData
 from .ecr_stack import DbOpsEcr
+from .pipeline_stack import DbOpsPipeline
 
 SKIP_FLAG = "--skip-network-checks"
 SKIP_CONTEXT = "skipNetworkChecks"
@@ -28,7 +29,8 @@ def build_stacks(app: cdk.App, ctx: DbOpsContext) -> dict[str, cdk.Stack]:
     data = DbOpsData(app, "DbOpsData", ctx=ctx)
     auth = DbOpsAuth(app, "DbOpsAuth", ctx=ctx)
     services = DbOpsApp(app, "DbOpsApp", ctx=ctx, ecr=ecr, data=data, auth=auth)
-    return {"ecr": ecr, "data": data, "auth": auth, "app": services}
+    pipeline = DbOpsPipeline(app, "DbOpsPipeline", ctx=ctx, ecr=ecr)
+    return {"ecr": ecr, "data": data, "auth": auth, "app": services, "pipeline": pipeline}
 
 
 def _skip_checks(argv: list[str], app: cdk.App) -> bool:
