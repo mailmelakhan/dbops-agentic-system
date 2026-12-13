@@ -192,7 +192,7 @@ def _attr(user: dict, name: str) -> str:
 def _status(user: dict) -> Status:
     if not user.get("Enabled", True):
         return "disabled"
-    if user.get("UserStatus") == "FORCE_CHANGE_PASSWORD":
+    if user.get("UserStatus") in ("FORCE_CHANGE_PASSWORD", "RESET_REQUIRED"):
         return "must_change_password"
     return "enabled"
 

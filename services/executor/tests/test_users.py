@@ -90,6 +90,14 @@ def test_list_maps_role_status_and_mfa(admin, fake):
     assert audits(admin._engine) == []  # reading writes no audit
 
 
+def test_list_maps_reset_required_to_must_change_password(admin, fake):
+    """After AdminResetUserPassword Cognito reports RESET_REQUIRED: the user can't sign in until they set a new
+    password, so they are not shown as enabled (final review item 6)."""
+    fake.add_user("reset", groups=("READ",), status="RESET_REQUIRED")
+    users = {u.username: u for u in admin.list(ADMIN)}
+    assert users["reset"].status == "must_change_password"
+
+
 # create ---------------------------------------------------------------------------------------
 def test_create(admin, fake, engine):
     admin.create(ADMIN, "newbie", "newbie@example.com", Role.SAFE_WRITE)
