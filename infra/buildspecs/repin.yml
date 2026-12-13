@@ -10,7 +10,7 @@ phases:
   install:
     runtime-versions:
       python: 3.12
-      nodejs: 20
+      nodejs: 22
     commands:
       - pip install --quiet "uv==${UV_VERSION}"
       - npm install --global --silent "aws-cdk@${CDK_CLI_VERSION}"

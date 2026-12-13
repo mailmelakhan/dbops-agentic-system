@@ -606,6 +606,8 @@ def test_cdk_diff_compares_each_stack_with_its_deployed_template(fakes, tmp_path
     assert [a[-1] for a, _ in runs] == ["DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp", "DbOpsPipeline"]
     for args, template in runs:
         assert args[:3] == ["diff", "--app", "cdk.out"]
+        # without it, cdk pulls in the stack's dependencies and refuses a fixed template for several stacks
+        assert "--exclusively" in args
         expected = {} if args[-1] == "DbOpsData" else {"Resources": {"X": {"Type": "AWS::SNS::Topic"}}}
         assert json.loads(template) == expected, args[-1]
     text = out.read_text()
@@ -618,3 +620,22 @@ def test_cdk_diff_fails_on_other_errors(fakes, tmp_path):
     fakes.on("aws", "cloudformation get-template", rc=254, stderr="AccessDenied\n")
     r = fakes.run("cdk_diff.sh", str(tmp_path / "d.txt"), cwd=tmp_path)
     assert r.returncode != 0
+
+
+def test_cdk_diff_shows_cdk_errors_in_the_build_log(fakes, tmp_path):
+    fakes.on("aws", "cloudformation get-template", stdout={})
+    cdk = fakes.bin / "cdk"
+    cdk.write_text(f"#!{sys.executable}\nimport sys\nprint('Can only select one stack')\nsys.exit(1)\n")
+    cdk.chmod(0o755)
+    r = fakes.run("cdk_diff.sh", str(tmp_path / "d.txt"), cwd=tmp_path)
+    assert r.returncode != 0
+    assert "Can only select one stack" in r.stderr
+    assert "cdk diff failed for DbOpsEcr" in r.stderr
+
+
+def test_buildspecs_use_a_supported_node():
+    import yaml
+    for spec in sorted((Path(__file__).parents[1] / "buildspecs").glob("*.yml")):
+        runtimes = yaml.safe_load(spec.read_text())["phases"].get("install", {}).get("runtime-versions", {})
+        if "nodejs" in runtimes:
+            assert int(runtimes["nodejs"]) >= 22, spec.name  # Node 20 is end of life

@@ -25,5 +25,11 @@ for stack in "${STACKS[@]}"; do
       exit 1
     fi
   fi
-  cdk diff --app cdk.out --template "$template" "$stack" >>"$out" 2>&1
+  # --exclusively: a fixed template fits one stack, and without it cdk also selects the stack's dependencies.
+  if ! cdk diff --app cdk.out --template "$template" --exclusively "$stack" >"$tmp/diff" 2>&1; then
+    cat "$tmp/diff" >&2
+    echo "cdk_diff: cdk diff failed for $stack" >&2
+    exit 1
+  fi
+  cat "$tmp/diff" >>"$out"
 done
