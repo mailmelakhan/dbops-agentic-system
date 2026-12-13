@@ -1,0 +1,33 @@
+{
+  "account": "123456789012",
+  "region": "eu-west-1",
+  "vpcId": "vpc-0123456789abcdef0",
+  "publicSubnetIds": [
+    "subnet-0aaaaaaaaaaaaaaa1",
+    "subnet-0aaaaaaaaaaaaaaa2"
+  ],
+  "appSubnetIds": [
+    "subnet-0bbbbbbbbbbbbbbb1",
+    "subnet-0bbbbbbbbbbbbbbb2"
+  ],
+  "dbSubnetIds": [
+    "subnet-0ccccccccccccccc1",
+    "subnet-0ccccccccccccccc2"
+  ],
+  "createVpcEndpoints": false,
+  "imageTag": "0000000000000000000000000000000000000000",
+  "certificateArn": "arn:aws:acm:eu-west-1:123456789012:certificate/00000000-0000-0000-0000-000000000000",
+  "domainName": "dbops.example.com",
+  "hostedZoneId": "Z0000000000000000000",
+  "dbopsAwsRegions": [
+    "eu-west-1",
+    "us-east-1"
+  ],
+  "llmModel": "deepseek/deepseek-chat",
+  "healthAlertsQueueUrls": {
+    "eu-west-1": "https://sqs.eu-west-1.amazonaws.com/123456789012/dbops-health-alerts",
+    "us-east-1": "https://sqs.us-east-1.amazonaws.com/123456789012/dbops-health-alerts"
+  },
+  "healthAlertsTopicArn": "arn:aws:sns:eu-west-1:123456789012:dbops-health-alerts",
+  "wafRateBlock": false
+}

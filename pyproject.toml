@@ -13,6 +13,7 @@ dev = [
     "health-analytics",
     "dbops-core",
     "dbops-frontend",
+    "dbops-infra",
     "httpx>=0.28",
     "pytest>=8.3",
     "ruff>=0.8",
@@ -32,13 +33,14 @@ executor = { workspace = true }
 health-analytics = { workspace = true }
 dbops-core = { workspace = true }
 dbops-frontend = { workspace = true }
+dbops-infra = { workspace = true }
 
 [tool.uv.workspace]
-members = ["mock_backend", "frontend", "services/agent_api", "services/executor", "services/health_analytics", "libs/dbops_core"]
+members = ["mock_backend", "frontend", "services/agent_api", "services/executor", "services/health_analytics", "libs/dbops_core", "infra"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "mock_backend/tests", "frontend/tests", "services/agent_api/tests", "services/executor/tests", "services/health_analytics/tests", "libs/dbops_core/tests"]
-pythonpath = ["libs/dbops_core/tests", "services/agent_api/tests"]
+testpaths = ["tests", "mock_backend/tests", "frontend/tests", "services/agent_api/tests", "services/executor/tests", "services/health_analytics/tests", "libs/dbops_core/tests", "infra/tests"]
+pythonpath = ["libs/dbops_core/tests", "services/agent_api/tests", "infra/tests"]
 addopts = "--import-mode=importlib"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
