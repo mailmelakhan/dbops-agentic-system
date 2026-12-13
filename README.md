@@ -585,6 +585,9 @@ Execution mode QUEUED. Stages, in order:
 9. **RePin**: re-synthesises `DbOpsApp` pinned to the revisions now running, so the template matches reality.
 10. **Smoke**: calls each service's health endpoint by task IP and checks the ALB redirects to Cognito (`infra/scripts/smoke.sh`).
 
+Turn on branch protection for `main` with force-push disallowed: Build reuses an image already pushed under the run's
+commit SHA (the ECR tags are immutable), so rewriting history could deploy an image built from different code.
+
 ### Certificate and domain
 
 Without a domain the first deploy takes two steps:
@@ -616,6 +619,9 @@ logs; no new NAT gateway). The LLM provider is billed separately.
 3. Chat answers a read-only question about a database.
 4. On the Users page, add a user and then disable them; their open session is rejected on its next action.
 5. Run a restore test through the executor on a tagged **test** database and confirm it cleans up.
+6. Sign-in completes with no WAF 403 — check the web ACL's sampled requests (the `SizeRestrictions_QUERYSTRING` and
+   `SizeRestrictions_Cookie_HEADER` rules of the Common rule set only count, for the sign-in callback and the session cookies).
+7. The first pipeline run that changes `DbOpsPipeline` still reaches Smoke.
 
 ### Rebuild from scratch
 
