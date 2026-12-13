@@ -159,3 +159,16 @@ def test_db_sg_has_no_open_egress():
     ]
     for rule in sg["Properties"].get("SecurityGroupEgress", []):
         assert rule.get("CidrIp") != "0.0.0.0/0" or rule.get("IpProtocol") == "icmp"
+
+
+def test_rds_master_secret_retained_with_the_snapshot():
+    """RemovalPolicy.SNAPSHOT keeps a final snapshot; the generated master secret must outlive the stack too, or
+    the snapshot's credentials are lost (final review item 4)."""
+    _, data = _data()
+    secrets = Template.from_stack(data).find_resources(
+        "AWS::SecretsManager::Secret",
+        {"Properties": {"GenerateSecretString": Match.object_like({"SecretStringTemplate": '{"username":"dbops"}'})}},
+    )
+    ((_lid, secret),) = secrets.items()
+    assert secret["DeletionPolicy"] == "Retain"
+    assert secret["UpdateReplacePolicy"] == "Retain"

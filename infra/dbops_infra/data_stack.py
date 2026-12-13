@@ -61,6 +61,9 @@ class DbOpsData(cdk.Stack):
             removal_policy=cdk.RemovalPolicy.SNAPSHOT,
             publicly_accessible=False,
         )
+        # The final snapshot (RemovalPolicy.SNAPSHOT) is useless without its master credentials: keep the secret.
+        # (``db.secret`` is the target attachment; the generated DatabaseSecret is the instance's "Secret" child.)
+        self.db.node.find_child("Secret").apply_removal_policy(cdk.RemovalPolicy.RETAIN)
         self.db_secret: secretsmanager.ISecret = self.db.secret
 
     def allow_from(self, sg: ec2.ISecurityGroup) -> None:
