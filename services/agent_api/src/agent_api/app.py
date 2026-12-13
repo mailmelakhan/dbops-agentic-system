@@ -4,7 +4,7 @@ from typing import Any, Protocol
 import boto3
 from dbops_core import reports
 from dbops_core.errors import install_error_handlers
-from dbops_core.identity import Caller, load_roles
+from dbops_core.identity import Caller, install_auth
 from fastapi import FastAPI
 
 from agent_api import routes_changes, routes_conversations, routes_reports
@@ -24,8 +24,8 @@ def create_app(settings: Settings, store: Store, runner: RunnerProtocol, *,
                rds_client_factory: Callable[[str], Any] = _default_rds) -> FastAPI:
     app = FastAPI(title="DB Ops agent-api")
     app.state.settings = settings
-    app.state.service_token = settings.service_token
-    app.state.roles = load_roles(settings.users_file)
+    install_auth(app, settings.auth, engine=store.engine, users_file=settings.users_file,
+                 service_token=settings.service_token, accept_internal=False)
     app.state.store = store
     app.state.runner = runner
     app.state.rds_client_factory = rds_client_factory

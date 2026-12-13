@@ -3,6 +3,7 @@
 import dataclasses
 import sys
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -647,6 +648,86 @@ def test_app_lifespan_runs_workers_and_healthz_counts_them(settings, engine, fak
     app = create_app(dataclasses.replace(settings, workers=2), engine, rds_view=RdsView(lambda r: fake),
                      scope=None, clock=None, factory=lambda r: fake)
     with TestClient(app) as client:
+        deadline = time.monotonic() + 5  # the singleton lock thread starts the workers (sqlite always gets it)
+        while client.get("/healthz").status_code != 200 and time.monotonic() < deadline:
+            time.sleep(0.02)
         assert client.get("/healthz").json() == {"ok": True, "workers": 2, "db": True}
         threads = list(app.state.worker_threads)
     assert len(threads) == 2 and not any(t.is_alive() for t in threads)
+
+
+# --- the singleton lock's fence (AWS deployment spec 5.2) -------------------------------------------------------
+
+
+def _fenced_worker(engine, fake, settings, held):
+    return Worker(engine, view=RdsView(lambda r: fake), factory=lambda r: fake, settings=settings, owner="w1",
+                  clock=lambda: T0, sleep=lambda s: None, held=held)
+
+
+def test_worker_without_the_lock_claims_nothing_and_exits(engine, fake, pg1, plan, settings):
+    plan([MakeSnapshot(), Finish()])
+    cr_id = start(engine)
+    held = threading.Event()  # the lock isn't held
+    w = _fenced_worker(engine, fake, settings, held)
+    assert w.run_once() is False
+    assert job_row(engine, cr_id)["lease_owner"] is None and fake.calls == []
+    stop = threading.Event()
+    t = threading.Thread(target=w.run_forever, args=(stop,))
+    t.start()
+    t.join(5)
+    assert not t.is_alive() and not stop.is_set()  # it left its loop because the lock went, not because of stop
+
+
+def test_lock_lost_during_precheck_stops_before_the_write(engine, fake, pg1, plan, settings, monkeypatch):
+    held = threading.Event()
+    held.set()
+    real_drift = eng.check_drift
+
+    def drift_then_lose(cr, view):
+        real_drift(cr, view)
+        held.clear()  # the lock connection failed while the check ran
+
+    monkeypatch.setattr(eng, "check_drift", drift_then_lose)
+    plan([MakeSnapshot(), Finish()])
+    cr_id = start(engine)
+    assert _fenced_worker(engine, fake, settings, held).run_once()
+    assert writes(fake) == []
+    row, job = cr_row(engine, cr_id), job_row(engine, cr_id)
+    assert row["status"] == "executing" and row["progress"][0]["state"] == "active"
+    assert not job["step_state"].get("states", [{}])[0].get("begun")  # the next holder starts the step cleanly
+
+
+def test_lock_lost_inside_a_step_blocks_its_aws_write(engine, fake, pg1, plan, settings):
+    held = threading.Event()
+    held.set()
+
+    class LoseThenWrite(MakeSnapshot):
+        def begin(self, ctx):
+            held.clear()  # the lock goes between the step's reads and its write
+            return super().begin(ctx)
+
+    plan([LoseThenWrite(), Finish()])
+    cr_id = start(engine)
+    assert _fenced_worker(engine, fake, settings, held).run_once()
+    assert writes(fake) == []
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "executing" and row["progress"][0]["state"] == "active"  # not failed: just stopped
+    assert audits(engine, cr_id, action="aws.write") == []
+
+
+def test_keep_lease_refuses_without_the_lock(engine, fake, pg1, plan, settings):
+    held = threading.Event()
+    held.set()
+    seen = []
+
+    class KeepLease(MakeSnapshot):
+        def begin(self, ctx):
+            held.clear()
+            ctx.keep_lease()
+            seen.append("after keep_lease")
+            return super().begin(ctx)
+
+    plan([KeepLease(), Finish()])
+    cr_id = start(engine)
+    assert _fenced_worker(engine, fake, settings, held).run_once()
+    assert seen == [] and writes(fake) == [] and cr_row(engine, cr_id)["status"] == "executing"

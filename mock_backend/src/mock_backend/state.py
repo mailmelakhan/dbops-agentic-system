@@ -21,6 +21,7 @@ class MockState:
     runs: dict[str, dict] = field(default_factory=dict)
     audit: list[dict] = field(default_factory=list)
     reports: dict[str, dict] = field(default_factory=dict)
+    users: dict[str, dict] = field(default_factory=dict)  # AdminUser dicts by username
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 

@@ -2,6 +2,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from dbops_core.auth import AuthConfig
+from dbops_core.db import database_url_from_env
+
 DEFAULT_MCP_TOOL_ALLOWLIST = (
     "call_aws,aws___call_aws,search_documentation,aws___search_documentation,"
     "read_documentation,aws___read_documentation"
@@ -30,11 +33,15 @@ class Settings:
     run_max_tool_calls: int
     run_timeout_s: float
     prices_file: Path
+    auth: AuthConfig
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
+    auth = AuthConfig.from_env(env)
+    if auth.mode == "cognito" and not auth.internal_token:
+        raise RuntimeError("AUTH_MODE=cognito requires DBOPS_INTERNAL_TOKEN")
     return Settings(
-        database_url=env.get("DATABASE_URL", ""),
+        database_url=database_url_from_env(env, required=False),
         # A LiteLLM model string: <provider>/<model>. The provider's key comes from its usual variable
         # (DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, ...) unless LLM_API_KEY overrides it.
         llm_model=env.get("LLM_MODEL", "deepseek/deepseek-chat").strip(),
@@ -52,4 +59,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         run_max_tool_calls=int(env.get("RUN_MAX_TOOL_CALLS", "15")),
         run_timeout_s=float(env.get("RUN_TIMEOUT_S", "300")),
         prices_file=Path(env.get("DBOPS_PRICES_FILE", "/config/prices.yaml")),
+        auth=auth,
     )

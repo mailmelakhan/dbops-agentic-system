@@ -11,6 +11,7 @@ from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.chat_state import ActiveRun, Turn, apply_events, build_turn, turn_from_message
 from dbops_frontend.clients import agent_client
 from dbops_frontend.format import md_inline, plain_error, risk_badge_html, tool_step_title
+from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, service_banner, switch_to
 
 UNREACHABLE = "agent-api unreachable, retrying…"
@@ -109,6 +110,7 @@ def render_turn(agent, turn: Turn, key_prefix: str) -> None:
 
 
 @st.fragment(run_every=0.5)
+@ends_session_on_401
 def _live_turn(conv_id: str) -> None:
     run = _runs().get(conv_id)
     if run is None:

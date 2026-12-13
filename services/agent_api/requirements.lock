@@ -205,7 +205,9 @@ pydantic-core==2.50.4
 pydantic-settings==2.16.3
     # via litellm
 pyjwt==2.15.1
-    # via mcp
+    # via
+    #   dbops-core
+    #   mcp
 python-dateutil==2.9.0.post0
     # via botocore
 python-dotenv==1.2.4

@@ -225,3 +225,11 @@ slow_query_samples = sa.Table(
                             ondelete="CASCADE"),
     sa.Index("ix_slow_query_samples_resource_id_window_end", "resource_id", "window_end"),
 )
+
+# One row per user whose tokens issued at or before revoked_at are rejected (see dbops_core.revocations).
+auth_revocations = sa.Table(
+    "auth_revocations", metadata,
+    sa.Column("username", sa.String, primary_key=True),
+    sa.Column("revoked_at", TS, nullable=False),
+    sa.Column("reason", sa.String, nullable=False),
+)

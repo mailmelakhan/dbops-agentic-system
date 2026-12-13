@@ -18,7 +18,10 @@ EXPECTED = {
         ("post", "/reports/change-history"),
     },
     "executor": {("post", f"/change-requests/{{id}}/{a}")
-                 for a in ("approve", "reject", "withdraw", "cancel", "retry-cleanup")},
+                 for a in ("approve", "reject", "withdraw", "cancel", "retry-cleanup")}
+    | {("get", "/admin/users"), ("post", "/admin/users")}
+    | {("post", f"/admin/users/{{username}}/{a}")
+       for a in ("role", "disable", "enable", "reset-password", "reset-mfa", "resend-invite")},
     "health-analytics": {
         ("get", "/fleet"), ("get", "/fleet/summary"), ("get", "/fleet/{identifier}/alarms"),
         ("get", "/fleet/{identifier}/recommendations"), ("post", "/refresh"), ("post", "/reports/fleet-health"),
@@ -47,10 +50,35 @@ def test_contract_paths_match_spec(name):
 
 @pytest.mark.parametrize("name", EXPECTED)
 def test_contract_requires_both_identity_headers(name):
+    """AUTH_MODE=local: X-DBOps-User and X-DBOps-Service-Token together (one requirement with both)."""
     doc = load(name)
-    names = {s["name"] for s in doc["components"]["securitySchemes"].values()}
-    assert names == {"X-DBOps-User", "X-DBOps-Service-Token"}
-    assert len(doc["security"]) == 1 and len(doc["security"][0]) == 2
+    schemes = doc["components"]["securitySchemes"]
+    assert schemes["dbopsUser"]["name"] == "X-DBOps-User"
+    assert schemes["serviceToken"]["name"] == "X-DBOps-Service-Token"
+    assert {"dbopsUser": [], "serviceToken": []} in doc["security"]
+
+
+@pytest.mark.parametrize("name", EXPECTED)
+def test_contract_cognito_security(name):
+    """AUTH_MODE=cognito (spec §5.4, §6): bearer everywhere; the internal scheme on health-analytics only."""
+    doc = load(name)
+    schemes = doc["components"]["securitySchemes"]
+    assert schemes["bearer"] == {**schemes["bearer"], "type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
+    expected = [{"dbopsUser": [], "serviceToken": []}, {"bearer": []}]
+    if name == "health-analytics":
+        assert schemes["internalToken"]["name"] == "X-DBOps-Internal-Token"
+        assert schemes["dbopsRole"]["name"] == "X-DBOps-Role"
+        expected.append({"internalToken": [], "dbopsUser": [], "dbopsRole": []})
+    else:
+        assert "internalToken" not in schemes and "dbopsRole" not in schemes
+    assert doc["security"] == expected
+    responses = doc["components"]["responses"]
+    assert "Forbidden" in responses and "auth_unavailable" in responses["AuthUnavailable"]["description"]
+    for path, item in doc["paths"].items():
+        for method, op in item.items():
+            if "401" in op["responses"]:
+                assert "403" in op["responses"], (method, path)
+                assert "503" in op["responses"], (method, path)
 
 
 def test_users_file_has_four_test_users():

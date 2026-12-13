@@ -108,8 +108,8 @@ def test_concurrent_approvals_exactly_one_wins(aws_client, engine, fake, monkeyp
 
 def test_scheduled_resize_blocks_resize_of_other_member_not_tags(aws_client, engine, fake, monkeypatch):
     fake.add_cluster("aur", tags={KEY: VAL})
-    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur", tags={"env": "dev"})
-    fake.add_instance("aur-2", engine="aurora-postgresql", cluster="aur", tags={"env": "dev"})
+    fake.add_instance("aur-1", engine="aurora-postgresql", cluster="aur", tags={KEY: VAL, "env": "dev"})
+    fake.add_instance("aur-2", engine="aurora-postgresql", cluster="aur", tags={KEY: VAL, "env": "dev"})
     # Sequential: a scheduled resize of aur-1 refuses a resize of aur-2 but lets tag changes run.
     scheduled = add_cr(engine, resize("aur-1"))
     other = add_cr(engine, resize("aur-2"))

@@ -17,9 +17,11 @@ info:
     aws.write (one row per AWS write call: operation in tool, resource and request ID in detail);
     change.cleanup_retry, change.cleanup_retried, change.cleanup_failed; executor.inconsistent (the worker
     found a CR whose jobs and status disagree). Automatic actions use the user "executor".
+# AUTH_MODE=local: dbopsUser + serviceToken. AUTH_MODE=cognito: bearer only.
 security:
   - dbopsUser: []
     serviceToken: []
+  - bearer: []
 paths:
   /change-requests/{id}/approve:
     post:
@@ -45,6 +47,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -68,6 +71,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -85,6 +89,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -106,6 +111,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
@@ -124,11 +130,194 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+  /admin/users:
+    get:
+      summary: List users (PRIVILEGED)
+      description: >
+        AUTH_MODE=cognito lists the user pool. AUTH_MODE=local lists users.yaml read-only (email "", status enabled,
+        mfa_enabled false, created_at null).
+      operationId: listUsers
+      responses:
+        "200":
+          description: Every user, by username
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/AdminUser" } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+    post:
+      summary: Create a user and send the invite (PRIVILEGED)
+      description: >
+        400 bad_request for a bad username, email or role (validation_error 422 for a malformed body); 409 exists, local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateUserBody" }
+      responses:
+        "200":
+          description: The updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/role:
+    post:
+      summary: Change a user's role (PRIVILEGED)
+      description: >
+        Revokes the user's sessions first. 404 not_found; 409 self_change, last_admin, local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: changeRole
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleBody" }
+      responses:
+        "200":
+          description: The updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/disable:
+    post:
+      summary: Disable a user and end their sessions (PRIVILEGED)
+      description: >
+        404 not_found; 409 self_change, last_admin, local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: disableUser
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: The updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/enable:
+    post:
+      summary: Enable a user (PRIVILEGED)
+      description: >
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: enableUser
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: The updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/reset-password:
+    post:
+      summary: Force a password reset (PRIVILEGED)
+      description: >
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: resetPassword
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: Done
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/reset-mfa:
+    post:
+      summary: Remove the user's authenticator so they enrol again (PRIVILEGED)
+      description: >
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: resetMfa
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: Done
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
+  /admin/users/{username}/resend-invite:
+    post:
+      summary: Resend the invite email (PRIVILEGED)
+      description: >
+        404 not_found for an unknown user. 409 local_mode. PRIVILEGED only. 409 local_mode in AUTH_MODE=local.
+      operationId: resendInvite
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: Done
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: false }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AdminConflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "502": { $ref: "#/components/responses/DirectoryError" }
 components:
   securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: AUTH_MODE=cognito. A Cognito access token; X-DBOps-User is ignored when it is present.
     dbopsUser:
       type: apiKey
       in: header
@@ -138,19 +327,48 @@ components:
       in: header
       name: X-DBOps-Service-Token
   parameters:
+    Username:
+      name: username
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[a-z0-9._-]{3,32}$" }
     Id:
       name: id
       in: path
       required: true
       schema: { type: string }
   responses:
+    BadRequest:
+      description: "bad_request: the username, email or role isn't valid"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AdminConflict:
+      description: "self_change, last_admin, exists (username or email taken) or local_mode (AUTH_MODE=local: user management runs in AWS)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    DirectoryError:
+      description: "directory_error: Cognito couldn't be reached or refused the call"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AuthUnavailable:
+      description: >
+        auth_unavailable (AUTH_MODE=cognito): sign-in can't be checked right now (the user pool's keys can't be
+        fetched, or the revocation list hasn't refreshed for 60 s)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Unauthenticated:
-      description: "unauthenticated"
+      description: "unauthenticated: a wrong identity (AUTH_MODE=local), or a missing, invalid, expired or revoked bearer token (AUTH_MODE=cognito)"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: "forbidden_role, self_approval or not_requester"
+      description: >
+        forbidden_role, self_approval or not_requester; forbidden (AUTH_MODE=cognito): the account has no DB Ops
+        role, or more than one
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -204,3 +422,28 @@ components:
       required: [status]
       properties:
         status: { type: string }
+    Role:
+      type: string
+      enum: [READ, SAFE-WRITE, PRIVILEGED]
+    AdminUser:
+      type: object
+      required: [username, email, role, status, mfa_enabled, created_at]
+      properties:
+        username: { type: string }
+        email: { type: string, description: "empty in AUTH_MODE=local" }
+        role: { oneOf: [{ $ref: "#/components/schemas/Role" }, { type: "null" }], description: "null when the user has no role group or more than one" }
+        status: { type: string, enum: [enabled, disabled, must_change_password] }
+        mfa_enabled: { type: boolean }
+        created_at: { type: [string, "null"], format: date-time, description: "null in AUTH_MODE=local" }
+    CreateUserBody:
+      type: object
+      required: [username, email, role]
+      properties:
+        username: { type: string, pattern: "^[a-z0-9._-]{3,32}$" }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    RoleBody:
+      type: object
+      required: [role]
+      properties:
+        role: { $ref: "#/components/schemas/Role" }

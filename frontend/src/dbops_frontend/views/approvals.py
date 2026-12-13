@@ -12,6 +12,7 @@ from dbops_frontend.permissions import (
     can_retry_cleanup,
     can_withdraw,
 )
+from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, risk_badge, service_banner
 
 VIEWS = {
@@ -78,6 +79,7 @@ def render_confirm(cr: dict, mode: str, override_reason: str | None) -> None:
 
 
 @st.dialog("Confirm execution", on_dismiss=_close_confirm)
+@ends_session_on_401  # a dialog reruns on its own, like a fragment: no app-level handler is around it
 def _confirm_dialog(confirm: dict) -> None:
     try:
         cr = agent_client().get_change_request(confirm["cr_id"])
@@ -222,6 +224,7 @@ def _list(view: str) -> list[dict] | None:
 
 
 @st.fragment(run_every=5)
+@ends_session_on_401
 def _in_progress() -> None:
     crs = _list("In progress")
     if crs is None:

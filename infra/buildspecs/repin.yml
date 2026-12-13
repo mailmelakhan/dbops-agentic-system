@@ -1,0 +1,20 @@
+# RePin stage (ruling R7): deploy DbOpsApp again with the revisions the services run now (this release), so the
+# template matches reality and a later CloudFormation rollback can't move a service back a release or to 0 tasks.
+version: 0.2
+env:
+  shell: bash
+  variables:
+    UV_VERSION: "0.9.26"
+    CDK_CLI_VERSION: "2.1150.0"
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 20
+    commands:
+      - pip install --quiet "uv==${UV_VERSION}"
+      - npm install --global --silent "aws-cdk@${CDK_CLI_VERSION}"
+  build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/prepare_context.sh
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/service_pins.sh --require-pins -- cdk deploy DbOpsApp --exclusively -c imageTag="$COMMIT_SHA" --require-approval never

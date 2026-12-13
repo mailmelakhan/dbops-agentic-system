@@ -3,6 +3,7 @@ import json
 import httpx
 from agent_api.health_client import HealthClient
 from agent_api.tools import build_tools
+from dbops_core.auth import AuthConfig
 from dbops_core.identity import Caller, Role
 from dbops_core.scope import ScopedDb, ScopeSet
 
@@ -54,8 +55,12 @@ class Health(httpx.BaseTransport):
         return httpx.Response(200, json=RECS)
 
 
-def tools(transport, role=Role.READ, user="amit"):
-    health = HealthClient("http://health", "tok", transport)
+LOCAL = AuthConfig("local", None, None, None, None)
+COGNITO = AuthConfig("cognito", "pool", "client", "us-east-1", "internal-tok")
+
+
+def tools(transport, role=Role.READ, user="amit", auth=LOCAL, service_token="tok"):
+    health = HealthClient("http://health", auth=auth, service_token=service_token, transport=transport)
     return {t.tool_name: t for t in build_tools(Caller(user, role), "c1", Scope(), None, lambda e: None, health)}
 
 
@@ -138,3 +143,27 @@ def test_prompt_mentions_slow_questions():
     for role in Role:
         p = system_prompt(role, Scope().current())
         assert "what's slow on" in p and "quote the statement" in p
+
+
+def test_local_headers_unchanged():
+    h = Health()
+    tools(h, user="geeta")["get_database_health"](identifier="prod-a")
+    for r in h.requests:
+        assert r.headers["x-dbops-service-token"] == "tok" and r.headers["x-dbops-user"] == "geeta"
+        assert "x-dbops-internal-token" not in r.headers and "x-dbops-role" not in r.headers
+
+
+def test_cognito_sends_internal_token_user_and_role():
+    h = Health()
+    tools(h, role=Role.SAFE_WRITE, user="geeta", auth=COGNITO, service_token=None)["get_database_health"](
+        identifier="prod-a")
+    assert len(h.requests) == 3
+    for r in h.requests:
+        assert r.headers["x-dbops-internal-token"] == "internal-tok"
+        assert r.headers["x-dbops-user"] == "geeta" and r.headers["x-dbops-role"] == "SAFE-WRITE"
+
+
+def test_cognito_never_sends_service_token():
+    h = Health()
+    tools(h, auth=COGNITO, service_token="tok")["get_database_health"](identifier="prod-a")
+    assert all("x-dbops-service-token" not in r.headers for r in h.requests)

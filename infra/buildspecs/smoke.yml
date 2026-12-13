@@ -1,0 +1,9 @@
+# Smoke stage: /healthz of every backend task from inside the VPC, and the sign-in redirect; alerts
+# dbops-ops-alerts on failure.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - bash infra/scripts/smoke.sh

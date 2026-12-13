@@ -1,0 +1,9 @@
+# StillLatest stage (deployment design §6.1, fix I4): fail with "superseded by <sha>" unless no newer pipeline
+# execution exists. Only codepipeline:ListPipelineExecutions on this pipeline.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - bash infra/scripts/still_latest.sh "$COMMIT_SHA"

@@ -2,6 +2,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from dbops_core.auth import AuthConfig
+from dbops_core.db import database_url_from_env
+
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(p.strip() for p in value.split(",") if p.strip())
@@ -30,11 +33,15 @@ class HealthSettings:
     queue_urls: dict[str, str]
     topic_arn: str
     config_path: Path
+    auth: AuthConfig
 
 
 def load_settings(env: Mapping[str, str]) -> HealthSettings:
+    auth = AuthConfig.from_env(env)
+    if auth.mode == "cognito" and not auth.internal_token:
+        raise RuntimeError("AUTH_MODE=cognito requires DBOPS_INTERNAL_TOKEN")
     return HealthSettings(
-        database_url=env.get("DATABASE_URL", ""),
+        database_url=database_url_from_env(env, required=False),
         users_file=Path(env.get("DBOPS_USERS_FILE", "/config/users.yaml")),
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
         scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
@@ -45,6 +52,7 @@ def load_settings(env: Mapping[str, str]) -> HealthSettings:
         queue_urls=_queue_urls(env.get("HEALTH_ALERTS_QUEUE_URLS", "")),
         topic_arn=env.get("HEALTH_ALERTS_TOPIC_ARN", ""),
         config_path=Path(env.get("DBOPS_HEALTH_CONFIG", "/config/health.yaml")),
+        auth=auth,
     )
 
 

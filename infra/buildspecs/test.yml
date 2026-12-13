@@ -1,0 +1,26 @@
+# Test stage: ruff and the full pytest suite (app, CDK assertion and pipeline-script tests) with Postgres-backed
+# tests against a postgres:16 container. Privileged mode for Docker. No AWS permissions.
+version: 0.2
+env:
+  shell: bash
+  variables:
+    UV_VERSION: "0.9.26"
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - pip install --quiet "uv==${UV_VERSION}"
+  pre_build:
+    commands:
+      # postgres:16 from the ECR Public mirror of the Docker official image (no Docker Hub rate limit)
+      - docker run --detach --name pg -e POSTGRES_USER=dbops -e POSTGRES_PASSWORD=dbops -e POSTGRES_DB=dbops -p 5432:5432 public.ecr.aws/docker/library/postgres:16
+      # -h 127.0.0.1: the image's init server listens on the socket only, so TCP readiness means the real server
+      - for i in $(seq 1 60); do docker exec pg pg_isready -h 127.0.0.1 -U dbops -d dbops && break; sleep 2; done
+      - docker exec pg pg_isready -h 127.0.0.1 -U dbops -d dbops
+  build:
+    commands:
+      - export DBOPS_TEST_PG_URL=postgresql+psycopg://dbops:dbops@localhost:5432/dbops
+      - uv sync --frozen
+      - uv run ruff check .
+      - uv run pytest -q

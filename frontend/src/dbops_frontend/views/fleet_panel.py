@@ -10,6 +10,7 @@ from dbops_frontend.api.base import ApiError, ServiceUnavailable
 from dbops_frontend.clients import health_client
 from dbops_frontend.fleet_status import attention_count, db_status, sort_fleet, status_reason, worst_status
 from dbops_frontend.format import md_inline, plain_error, severity_badge_html, status_badge_html, storage_line
+from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, service_banner
 
 OPEN_KEY = "fleet_open"
@@ -147,6 +148,7 @@ def _toggle_open(row_id: tuple[str, str, str]) -> None:
 
 
 @st.fragment(run_every=10)
+@ends_session_on_401
 def render() -> None:
     if time.monotonic() < st.session_state.get(DOWN_KEY, 0.0):
         service_banner("health-analytics")

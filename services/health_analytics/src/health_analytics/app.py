@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from dbops_core import reports as core_reports
 from dbops_core.db import now as db_now
 from dbops_core.errors import install_error_handlers
-from dbops_core.identity import load_roles
+from dbops_core.identity import install_auth
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
@@ -84,8 +84,9 @@ def create_app(settings: HealthSettings, engine: sa.Engine, cfg: HealthConfig, *
     app.state.settings = settings
     app.state.engine = engine
     app.state.cfg = cfg
-    app.state.service_token = settings.service_token
-    app.state.roles = load_roles(settings.users_file)
+    # the one internal path (agent-api's run worker, spec 5.4): internal token + X-DBOps-User + X-DBOps-Role
+    install_auth(app, settings.auth, engine=engine, users_file=settings.users_file,
+                 service_token=settings.service_token, accept_internal=True)
     app.state.clock = clock or db_now
     app.state.stop = threading.Event()
     app.state.poll_wake = threading.Event()  # /refresh sets it: the poller ticks now instead of after tick_s

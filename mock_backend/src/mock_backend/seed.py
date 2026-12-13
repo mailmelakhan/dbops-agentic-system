@@ -190,6 +190,7 @@ def seed_state(now: datetime) -> MockState:
     _seed_change_requests(state, now)
     _seed_audit(state, now)
     _seed_reports(state, now)
+    _seed_users(state, now)
     return state
 
 
@@ -350,3 +351,14 @@ def _seed_reports(state: MockState, now: datetime) -> None:
         "id": "rep-seed-failed", "kind": "change_history", "title": "Change history (last 30 days)",
         "status": "failed", "error": "Timed out reading CloudWatch", "created_at": iso(now - timedelta(hours=6)),
         "created_by": "ankit", "formats": [], "_started": now, "_build": None, "_content": {}}
+
+
+def _seed_users(state: MockState, now: datetime) -> None:
+    """The directory behind /admin/users: the four users.yaml people, as a Cognito pool would hold them."""
+    rows = [("lakhan", "PRIVILEGED", True), ("ankit", "PRIVILEGED", True), ("geeta", "SAFE-WRITE", True),
+            ("amit", "READ", False)]
+    for i, (name, role, mfa) in enumerate(rows):
+        state.users[name] = {
+            "username": name, "email": f"{name}@example.com", "role": role,
+            "status": "enabled" if mfa else "must_change_password", "mfa_enabled": mfa,
+            "created_at": iso(now - timedelta(days=90 - i))}
