@@ -1,6 +1,6 @@
 """DbOpsApp, services part (deployment design §5.1-§5.3): the ECS cluster with a Service Connect namespace, the four
-Fargate services, the ``dbops-migrate`` task definition, task and execution roles, secrets and log groups.
-Task 14 adds the load balancer and WAF in front of the frontend.
+Fargate services, the ``dbops-migrate`` task definition, task and execution roles, secrets and log groups; the load
+balancer, sign-in, ``/logout`` and WAF in front of the frontend (edge.py, §5.4) and the ops alarms (alarms.py, §5.5).
 
 Task-definition revisions (ruling R6): CloudFormation must never move a service to a new revision; the pipeline
 does that after Migrate (deployment design §6, "Ordering"). Two modes, chosen by context:
@@ -27,10 +27,12 @@ from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk import aws_servicediscovery as servicediscovery
 from constructs import Construct
 
+from .alarms import OpsAlarms
 from .auth_stack import DbOpsAuth
 from .context import DbOpsContext
-from .data_stack import DB_NAME, DbOpsData
+from .data_stack import ALLOCATED_STORAGE_GIB, DB_NAME, DbOpsData
 from .ecr_stack import DbOpsEcr
+from .edge import Edge
 from .network import Network, import_network
 from .policies import cognito_admin_document, policy_document
 from .services import CALLERS, NAMESPACE, SERVICE_PORT, SPECS, ServiceSpec, check_service_context, environment
@@ -48,7 +50,7 @@ def _camel(name: str) -> str:
 
 class DbOpsApp(cdk.Stack):
     """Exposes ``cluster``, ``services``, ``task_definitions``, ``security_groups``, ``task_roles`` (by service
-    name), ``migrate_task_definition`` and ``migrate_security_group``."""
+    name), ``migrate_task_definition``, ``migrate_security_group``, ``edge`` and ``alarms``."""
 
     def __init__(
         self,
@@ -78,6 +80,8 @@ class DbOpsApp(cdk.Stack):
                 type=servicediscovery.NamespaceType.HTTP,
                 use_for_service_connect=True,
             ),
+            # RunningTaskCount / DesiredTaskCount for the running-below-desired alarms
+            container_insights_v2=ecs.ContainerInsights.ENABLED,
         )
 
         # ---------------------------------------------------------------- secrets
@@ -156,6 +160,19 @@ class DbOpsApp(cdk.Stack):
                 self.security_groups[target].add_ingress_rule(
                     self.security_groups[caller], ec2.Port.tcp(SERVICE_PORT), f"{target} from {caller}"
                 )
+
+        # ---------------------------------------------------------------- load balancer, WAF, alarms
+        self.edge = Edge(self, "Edge", ctx=ctx, network=self.network, auth=auth, frontend=self.services["frontend"])
+        self.alarms = OpsAlarms(
+            self,
+            "Alarms",
+            cluster=self.cluster,
+            services=self.services,
+            db=data.db,
+            allocated_storage_gib=ALLOCATED_STORAGE_GIB,
+            load_balancer=self.edge.load_balancer,
+            frontend_target_group=self.edge.frontend_target_group,
+        )
 
         # ---------------------------------------------------------------- migrate (run by the pipeline)
         self.migrate_security_group = ec2.SecurityGroup(
@@ -285,4 +302,6 @@ class DbOpsApp(cdk.Stack):
             cdk.CfnOutput(self, f"{name}DesiredCount", value=str(spec.desired))
         cdk.CfnOutput(self, "MigrateTaskDefinitionArn", value=self.migrate_task_definition.task_definition_arn)
         cdk.CfnOutput(self, "MigrateSecurityGroupId", value=self.migrate_security_group.security_group_id)
+        # scripts/self-signed-cert.sh takes this name, and it becomes -c lbDnsName (deployment design §5.4)
+        cdk.CfnOutput(self, "LoadBalancerDnsName", value=self.edge.load_balancer.load_balancer_dns_name)
         cdk.CfnOutput(self, "AppSubnetIds", value=",".join(s.subnet_id for s in self.network.app_subnets))

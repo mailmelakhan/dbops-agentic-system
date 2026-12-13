@@ -31,6 +31,7 @@ CONTEXT_KEYS = (
     "certificateArn",
     "domainName",
     "hostedZoneId",
+    "lbDnsName",
     "dbopsAwsRegions",
     "llmModel",
     "healthAlertsQueueUrls",
@@ -70,6 +71,9 @@ class DbOpsContext:
     certificate_arn: str | None = None
     domain_name: str | None = None
     hosted_zone_id: str | None = None
+    # The load balancer's own DNS name, for the self-signed step before the domain exists (deployment design §5.4):
+    # the Cognito callback host when certificateArn is set and domainName is not.
+    lb_dns_name: str | None = None
     dbops_aws_regions: tuple[str, ...] = ()
     llm_model: str = DEFAULT_LLM_MODEL
     health_alerts_queue_urls: dict[str, str] = field(default_factory=dict)
@@ -82,6 +86,20 @@ class DbOpsContext:
     @property
     def env(self) -> cdk.Environment:
         return cdk.Environment(account=self.account, region=self.region)
+
+    @property
+    def public_host(self) -> str | None:
+        """The host users sign in on, or None while the load balancer can't serve HTTPS yet (step 1).
+
+        ``domainName`` wins (CDK then creates its own certificate); otherwise ``lbDnsName`` with ``certificateArn``
+        (the self-signed step). Taken from context rather than the load balancer's attribute, so DbOpsAuth (which
+        holds the callback URL) never references DbOpsApp, which already references DbOpsAuth.
+        """
+        if self.domain_name:
+            return self.domain_name
+        if self.certificate_arn:
+            return self.lb_dns_name
+        return None
 
     @property
     def health_alerts_queue_urls_env(self) -> str:
@@ -122,6 +140,9 @@ class DbOpsContext:
                                                                 required=False))
         hosted_zone_id = check("hostedZoneId", lambda k, v: _pattern(k, v, _ZONE, "a Route 53 hosted zone ID",
                                                                      required=False))
+        lb_dns_name = check("lbDnsName", lambda k, v: _pattern(k, v.lower() if isinstance(v, str) else v, _DOMAIN,
+                                                               "the load balancer's DNS name (no scheme or path)",
+                                                               required=False))
         regions = check("dbopsAwsRegions", _regions)
         llm_model = check("llmModel", lambda k, v: _string(k, v) or DEFAULT_LLM_MODEL)
         queue_urls = check("healthAlertsQueueUrls", _queue_urls)
@@ -130,6 +151,10 @@ class DbOpsContext:
         waf_rate_block = check("wafRateBlock", lambda k, v: _bool(k, v, default=False))
         pins = check("serviceTaskDefinitionArns", _task_definition_pins)
         bootstrap = check("bootstrap", lambda k, v: _bool(k, v, default=False))
+        if certificate_arn and not domain_name and get("lbDnsName") is None:
+            problems.append("lbDnsName: missing; with certificateArn and no domainName, give the load balancer's DNS "
+                            "name (the LoadBalancerDnsName output of DbOpsApp, printed by scripts/self-signed-cert.sh) "
+                            "so Cognito can send users back to it")
         if pins and account and region:
             for service, arn in pins.items():
                 m = _TASK_DEF_ARN.match(arn)
@@ -151,6 +176,7 @@ class DbOpsContext:
             certificate_arn=certificate_arn,
             domain_name=domain_name,
             hosted_zone_id=hosted_zone_id,
+            lb_dns_name=lb_dns_name,
             dbops_aws_regions=regions or (region,),
             llm_model=llm_model,
             health_alerts_queue_urls=queue_urls or {},

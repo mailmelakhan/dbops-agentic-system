@@ -393,8 +393,11 @@ def test_backend_ingress_only_from_callers(built, template):
         "executor": {sg_id["frontend"]},
         "health-analytics": {sg_id["frontend"], sg_id["agent-api"]},
     }
+    lb_sg = json.dumps(app_stack.resolve(app_stack.edge.load_balancer.connections.security_groups[0].security_group_id))
     for lid, res in template.find_resources("AWS::EC2::SecurityGroup").items():
-        assert not res["Properties"].get("SecurityGroupIngress"), lid  # no CIDR ingress anywhere
+        if json.dumps({"Fn::GetAtt": [lid, "GroupId"]}) == lb_sg:
+            continue  # the internet-facing load balancer (test_edge.test_only_alb_public)
+        assert not res["Properties"].get("SecurityGroupIngress"), lid  # no CIDR ingress on any task
 
 
 # --------------------------------------------------------------------------- revisions, logs, outputs

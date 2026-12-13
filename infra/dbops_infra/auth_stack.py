@@ -1,8 +1,10 @@
 """DbOpsAuth: the Cognito user pool, its app client, the three role groups and a Cognito-hosted domain
 (login design §5.2, deployment design §5.1).
 
-The callback and logout URLs depend on the load balancer (Task 14): with ``domainName`` they are known here; before
-the domain exists, DbOpsApp sets them through ``set_oauth_urls`` (an override on the L1 ``CfnUserPoolClient``).
+The callback and logout URLs point at the host users sign in on, ``ctx.public_host``: ``domainName``, or in the
+self-signed step the load balancer's DNS name from the context value ``lbDnsName``. They come from context, not from
+the load balancer resource, because DbOpsApp already references this stack and the reverse reference would be a
+cycle. Before the load balancer can serve HTTPS (step 1), they are ``https://localhost`` placeholders.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from .context import DbOpsContext
 
 ROLE_GROUPS = ("READ", "SAFE-WRITE", "PRIVILEGED")
 TOKEN_VALIDITY = cdk.Duration.hours(12)
-# Until Task 14 sets the real URL; never a third party's host (CDK's default is https://example.com).
+# Until the load balancer serves HTTPS; never a third party's host (CDK's default is https://example.com).
 PLACEHOLDER_CALLBACK = "https://localhost/oauth2/idpresponse"
 PLACEHOLDER_LOGOUT = "https://localhost/"
 
@@ -57,9 +59,9 @@ class DbOpsAuth(cdk.Stack):
             removal_policy=cdk.RemovalPolicy.RETAIN,
         )
 
-        if ctx.domain_name:
-            callbacks = [f"https://{ctx.domain_name}/oauth2/idpresponse"]
-            logouts = [f"https://{ctx.domain_name}/"]
+        if ctx.public_host:
+            callbacks = [f"https://{ctx.public_host}/oauth2/idpresponse"]
+            logouts = [f"https://{ctx.public_host}/"]
         else:
             callbacks, logouts = [PLACEHOLDER_CALLBACK], [PLACEHOLDER_LOGOUT]
 
@@ -102,6 +104,6 @@ class DbOpsAuth(cdk.Stack):
         )
 
     def set_oauth_urls(self, *, callback_urls: list[str], logout_urls: list[str]) -> None:
-        """Hook for Task 14: the load balancer's ``/oauth2/idpresponse`` URL and the post-logout URL."""
+        """Override the callback and logout URLs (unused by the app, which derives them from ``ctx.public_host``)."""
         self.cfn_client.add_property_override("CallbackURLs", callback_urls)
         self.cfn_client.add_property_override("LogoutURLs", logout_urls)

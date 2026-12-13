@@ -17,6 +17,7 @@ from .network import Network, add_vpc_endpoints, import_network
 DB_PORT = 5432
 DB_USER = "dbops"
 DB_NAME = "dbops"
+ALLOCATED_STORAGE_GIB = 20  # grows to 100 GiB by storage autoscaling
 
 
 class DbOpsData(cdk.Stack):
@@ -53,7 +54,7 @@ class DbOpsData(cdk.Stack):
             multi_az=True,
             storage_encrypted=True,
             storage_type=rds.StorageType.GP3,
-            allocated_storage=20,
+            allocated_storage=ALLOCATED_STORAGE_GIB,
             max_allocated_storage=100,
             backup_retention=cdk.Duration.days(7),
             deletion_protection=True,

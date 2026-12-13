@@ -19,6 +19,7 @@
   "certificateArn": "arn:aws:acm:eu-west-1:123456789012:certificate/00000000-0000-0000-0000-000000000000",
   "domainName": "dbops.example.com",
   "hostedZoneId": "Z0000000000000000000",
+  "lbDnsName": "dbops-1234567890.eu-west-1.elb.amazonaws.com",
   "dbopsAwsRegions": [
     "eu-west-1",
     "us-east-1"
