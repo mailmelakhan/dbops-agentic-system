@@ -37,6 +37,7 @@ class LogoutFunction(Construct):
             },
             memory_size=128,
             timeout=cdk.Duration.seconds(5),
+            reserved_concurrent_executions=5,  # unauthenticated path: never drain the account's concurrency
             log_group=log_group,
         )
         self.target_group = elbv2.ApplicationTargetGroup(

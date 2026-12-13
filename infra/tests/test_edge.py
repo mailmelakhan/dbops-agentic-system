@@ -256,6 +256,8 @@ def test_logout_rule_to_lambda(https):
     # its log group keeps 30 days like every other one
     log_ref = props["LoggingConfig"]["LogGroup"]["Ref"]
     assert _of_type(t, "AWS::Logs::LogGroup")[log_ref]["Properties"]["RetentionInDays"] == 30
+    # bounded: an unauthenticated path must not be able to exhaust the account's Lambda concurrency
+    assert props["ReservedConcurrentExecutions"] == 5
 
 
 # --------------------------------------------------------------------------- WAF
