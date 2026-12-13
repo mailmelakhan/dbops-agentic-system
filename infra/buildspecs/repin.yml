@@ -17,5 +17,4 @@ phases:
   build:
     commands:
       - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/prepare_context.sh
-      - cd "$CODEBUILD_SRC_DIR/infra" && PIN_CONTEXT=$(bash scripts/service_pins.sh --require-pins)
-      - cd "$CODEBUILD_SRC_DIR/infra" && cdk deploy DbOpsApp --exclusively -c imageTag="$COMMIT_SHA" -c "$PIN_CONTEXT" --require-approval never
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/service_pins.sh --require-pins -- cdk deploy DbOpsApp --exclusively -c imageTag="$COMMIT_SHA" --require-approval never

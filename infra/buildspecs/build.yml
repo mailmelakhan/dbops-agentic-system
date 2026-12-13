@@ -1,5 +1,6 @@
-# Build stage (before Approve): build and push the four images tagged with the commit SHA, then save
-# `cdk diff` for the approver. Read-only towards CloudFormation: --method template uses the CDK lookup role.
+# Build stage (before Approve): build and push the four images tagged with the commit SHA, then save the cdk diff
+# for the approver in the diff bucket. Read-only towards CloudFormation, and no CDK bootstrap role (the VPC lookup is
+# cached in the committed cdk.context.json): cdk_diff.sh compares cdk.out with each stack's deployed template.
 version: 0.2
 env:
   shell: bash
@@ -8,7 +9,6 @@ env:
     CDK_CLI_VERSION: "2.1150.0"
   exported-variables:
     - COMMIT_TITLE
-    - COMMIT_AUTHOR
     - DIFF_URL
 phases:
   install:
@@ -24,8 +24,6 @@ phases:
       - REGISTRY="${DBOPS_ACCOUNT}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
       - aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
       - COMMIT_TITLE=$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1 | cut -c 1-100)
-      - COMMIT_AUTHOR=$(curl -fsS --max-time 10 "https://api.github.com/repos/mailmelakhan/dbops-agentic-system/commits/$SHA" | jq -r '.commit.author.name // empty' || true)
-      - COMMIT_AUTHOR=${COMMIT_AUTHOR:-unknown}
   build:
     commands:
       - |
@@ -44,11 +42,8 @@ phases:
           docker push "$image"
         done
       - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/prepare_context.sh
-      - cd "$CODEBUILD_SRC_DIR/infra" && PIN_CONTEXT=$(bash scripts/service_pins.sh)
-      - cd "$CODEBUILD_SRC_DIR/infra" && cdk diff --all --method template -c imageTag="$SHA" -c "$PIN_CONTEXT" > "$CODEBUILD_SRC_DIR/cdk-diff.txt" 2>&1 || { cat "$CODEBUILD_SRC_DIR/cdk-diff.txt"; exit 1; }
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/service_pins.sh -- cdk synth --quiet -c imageTag="$SHA"
+      - cd "$CODEBUILD_SRC_DIR/infra" && bash scripts/cdk_diff.sh "$CODEBUILD_SRC_DIR/cdk-diff.txt"
       - cat "$CODEBUILD_SRC_DIR/cdk-diff.txt"
-      - aws s3 cp "$CODEBUILD_SRC_DIR/cdk-diff.txt" "s3://$ARTIFACT_BUCKET/cdk-diff/$SHA.txt" --content-type text/plain
-      - DIFF_URL="https://s3.console.aws.amazon.com/s3/object/$ARTIFACT_BUCKET?region=$AWS_DEFAULT_REGION&prefix=cdk-diff/$SHA.txt"
-artifacts:
-  files:  # relative to the source root
-    - cdk-diff.txt
+      - aws s3 cp "$CODEBUILD_SRC_DIR/cdk-diff.txt" "s3://$DIFF_BUCKET/cdk-diff/$SHA.txt" --content-type text/plain
+      - DIFF_URL="https://s3.console.aws.amazon.com/s3/object/$DIFF_BUCKET?region=$AWS_DEFAULT_REGION&prefix=cdk-diff/$SHA.txt"

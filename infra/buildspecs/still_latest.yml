@@ -1,5 +1,5 @@
-# StillLatest stage (deployment design §6.1): fail with "superseded by <sha>" unless this run's commit is still
-# the head of main. No AWS permissions.
+# StillLatest stage (deployment design §6.1, fix I4): fail with "superseded by <sha>" unless no newer pipeline
+# execution exists. Only codepipeline:ListPipelineExecutions on this pipeline.
 version: 0.2
 env:
   shell: bash

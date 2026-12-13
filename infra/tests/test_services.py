@@ -438,6 +438,43 @@ def test_bootstrap_creates_services_with_zero_tasks_on_the_new_revision():
         assert outputs[key]["Value"] == str(SIZES[name][0]), name
 
 
+def test_pinned_services_keep_their_current_desired_counts():
+    """Fix C1: a bootstrap run that failed before DeployServices leaves services at 0 tasks; the next run pins them
+    with their current counts, so DeployInfra starts nothing and only DeployServices (from the outputs) scales."""
+    counts = {"frontend": 0, "agent-api": 0, "executor": 0, "health-analytics": 3}
+    t = _app_template(serviceDesiredCounts=json.dumps(counts))
+    outputs = t.to_json()["Outputs"]
+    for name in SERVICES:
+        props = _services(t)[name][1]["Properties"]
+        assert props["TaskDefinition"] == PINNED_ARNS[name], name
+        assert props["DesiredCount"] == counts[name], name
+        # DeployServices still deploys the spec counts
+        assert outputs[name.title().replace("-", "") + "DesiredCount"]["Value"] == str(SIZES[name][0]), name
+
+
+@pytest.mark.parametrize(
+    ("counts", "message"),
+    [
+        ({"frontend": 2, "agent-api": 1, "executor": 1}, "missing health-analytics"),
+        ({"frontend": 2, "agent-api": 1, "executor": 1, "health-analytics": -1}, "not an integer >= 0"),
+        ({"frontend": "2", "agent-api": 1, "executor": 1, "health-analytics": 1}, "not an integer >= 0"),
+        ({"frontend": True, "agent-api": 1, "executor": 1, "health-analytics": 1}, "not an integer >= 0"),
+        ({"frontend": 2, "agent-api": 1, "executor": 1, "health-analytics": 1, "mock": 1}, "unknown mock"),
+        ("[1]", "expected a service -> desired count mapping"),
+    ],
+)
+def test_bad_desired_counts_fail(counts, message):
+    value = counts if isinstance(counts, str) else json.dumps(counts)
+    with pytest.raises(ValueError, match=message):
+        DbOpsContext.from_app(make_app(serviceDesiredCounts=value))
+
+
+def test_desired_counts_need_pins():
+    with pytest.raises(ValueError, match="serviceDesiredCounts.*serviceTaskDefinitionArns"):
+        DbOpsContext.from_app(make_app(serviceTaskDefinitionArns=None, bootstrap=True,
+                                       serviceDesiredCounts=dict.fromkeys(SERVICES, 1)))
+
+
 def test_pins_win_over_bootstrap():
     t = _app_template(bootstrap=True)
     for name in SERVICES:

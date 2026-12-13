@@ -10,7 +10,10 @@ does that after Migrate (deployment design §6, "Ordering"). Two modes, chosen b
   registered (the task definitions are ordinary resources), and their ARNs are stack outputs. After DeployServices
   has rolled the services, the pipeline's RePin stage (ruling R7) deploys this stack again with the revisions now
   running; until it has, a CloudFormation rollback of this stack re-sends the *previous* run's pins, i.e. the
-  revisions the services ran before this release.
+  revisions the services ran before this release. With ``serviceDesiredCounts`` (the pipeline always passes it
+  with the pins), each service also keeps the count it runs at now, so after a bootstrap run that failed before
+  DeployServices, the next DeployInfra doesn't start the never-migrated revisions; DeployServices sets the real
+  counts (the ``<Svc>DesiredCount`` outputs, always the spec counts).
 - ``bootstrap=true`` (first deploy, no pins): services reference the new revision but are created with
   ``DesiredCount`` 0, so nothing runs against the not-yet-migrated database; DeployServices sets the real counts
   (the ``<Svc>DesiredCount`` outputs) after Migrate.
@@ -198,8 +201,9 @@ class DbOpsApp(cdk.Stack):
             construct_name="Migrate",
             cpu=256,
             memory=512,
-            role=iam.Role(self, "MigrateTaskRole", assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
-                          description="dbops-migrate: no AWS permissions"),
+            role=self._one_off_role("MigrateTaskRole", f"{MIGRATE_FAMILY}-task", "dbops-migrate: no AWS permissions"),
+            execution_role=self._one_off_role("MigrateExecutionRole", f"{MIGRATE_FAMILY}-exec",
+                                              "dbops-migrate: pull the image, write logs, read the DB secret"),
             image=ecs.ContainerImage.from_ecr_repository(ecr.repos["agent-api"], tag=ctx.image_tag),
             environment=dict(db_env),
             secrets=dict(db_secrets),
@@ -222,8 +226,9 @@ class DbOpsApp(cdk.Stack):
             construct_name="Smoke",
             cpu=256,
             memory=512,
-            role=iam.Role(self, "SmokeTaskRole", assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
-                          description="dbops-smoke: no AWS permissions"),
+            role=self._one_off_role("SmokeTaskRole", f"{SMOKE_FAMILY}-task", "dbops-smoke: no AWS permissions"),
+            execution_role=self._one_off_role("SmokeExecutionRole", f"{SMOKE_FAMILY}-exec",
+                                              "dbops-smoke: pull the image, write logs"),
             image=ecs.ContainerImage.from_ecr_repository(ecr.repos["agent-api"], tag=ctx.image_tag),
             environment={},
             secrets={},
@@ -251,6 +256,11 @@ class DbOpsApp(cdk.Stack):
         self.task_roles[spec.name] = role
         return role
 
+    def _one_off_role(self, construct_id: str, role_name: str, description: str) -> iam.Role:
+        """The pipeline's one-off tasks get fixed role names, so its iam:PassRole names exactly these (fix I6)."""
+        return iam.Role(self, construct_id, role_name=role_name, description=description,
+                        assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"))
+
     def _task_definition(
         self,
         *,
@@ -259,6 +269,7 @@ class DbOpsApp(cdk.Stack):
         cpu: int,
         memory: int,
         role: iam.IRole,
+        execution_role: iam.IRole | None = None,
         image: ecs.ContainerImage,
         environment: dict[str, str],
         secrets: dict[str, ecs.Secret],
@@ -275,6 +286,7 @@ class DbOpsApp(cdk.Stack):
             cpu=cpu,
             memory_limit_mib=memory,
             task_role=role,
+            execution_role=execution_role,  # None: CDK creates one
         )
         # Keep replaced revisions ACTIVE: a service stays pinned to its revision until the pipeline rolls it.
         task_def.node.default_child.apply_removal_policy(cdk.RemovalPolicy.RETAIN)
@@ -326,6 +338,10 @@ class DbOpsApp(cdk.Stack):
         if pinned:
             # Escape hatch (module docstring): the revision the service runs now, never the new one.
             cfn_service.add_property_override("TaskDefinition", pinned)
+            count = self.ctx.service_desired_counts.get(spec.name)
+            if count is not None:
+                # ...and the count it runs at now (0 after a failed bootstrap run): only DeployServices scales.
+                cfn_service.add_property_override("DesiredCount", count)
         elif self.ctx.bootstrap:
             cfn_service.add_property_override("DesiredCount", 0)
         return service

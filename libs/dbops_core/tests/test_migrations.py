@@ -205,3 +205,39 @@ def test_auth_revocations_table_exists(url):
     assert not cols["revoked_at"]["nullable"] and not cols["reason"]["nullable"]
     assert insp.get_pk_constraint("auth_revocations")["constrained_columns"] == ["username"]
     engine.dispose()
+
+
+MIGRATE_LOCK = "SELECT pg_advisory_lock(hashtext('dbops-migrate'))"
+MIGRATE_UNLOCK = "SELECT pg_advisory_unlock(hashtext('dbops-migrate'))"
+
+
+@pytest.mark.skipif(not PG_URL, reason="DBOPS_TEST_PG_URL not set")
+def test_upgrade_waits_for_the_migrate_advisory_lock_on_postgres():
+    """Two dbops-migrate tasks (a retried pipeline stage) never migrate at the same time."""
+    import threading
+
+    upgrade(PG_URL)  # at head, so the second upgrade only has to get the lock
+    holder = make_engine(PG_URL)
+    done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            upgrade(PG_URL)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+        finally:
+            done.set()
+
+    try:
+        with holder.connect() as conn:
+            conn.execute(sa.text(MIGRATE_LOCK))
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            assert not done.wait(1.5), "upgrade ran while another migrate held the lock"
+            conn.execute(sa.text(MIGRATE_UNLOCK))
+            conn.commit()
+            assert done.wait(30), "upgrade never got the lock"
+        assert not errors, errors
+    finally:
+        holder.dispose()

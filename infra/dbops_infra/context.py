@@ -38,6 +38,7 @@ CONTEXT_KEYS = (
     "healthAlertsTopicArn",
     "wafRateBlock",
     "serviceTaskDefinitionArns",
+    "serviceDesiredCounts",
     "bootstrap",
 )
 
@@ -81,6 +82,9 @@ class DbOpsContext:
     waf_rate_block: bool = False
     # service -> the task-definition revision ARN it runs now (pins the service; see app_stack.py)
     service_task_definition_arns: dict[str, str] = field(default_factory=dict)
+    # service -> the desired count it runs at now; with pins, the template keeps these (fix C1), so only
+    # DeployServices changes counts. Without it, pinned services get the spec counts (a hand deploy).
+    service_desired_counts: dict[str, int] = field(default_factory=dict)
     bootstrap: bool = False
 
     @property
@@ -150,6 +154,9 @@ class DbOpsContext:
                                                                         required=False))
         waf_rate_block = check("wafRateBlock", lambda k, v: _bool(k, v, default=False))
         pins = check("serviceTaskDefinitionArns", _task_definition_pins)
+        counts = check("serviceDesiredCounts", _desired_counts)
+        if counts and get("serviceTaskDefinitionArns") is None:
+            problems.append("serviceDesiredCounts: only meaningful with serviceTaskDefinitionArns (pinned services)")
         bootstrap = check("bootstrap", lambda k, v: _bool(k, v, default=False))
         if certificate_arn and not domain_name and get("lbDnsName") is None:
             problems.append("lbDnsName: missing; with certificateArn and no domainName, give the load balancer's DNS "
@@ -183,6 +190,7 @@ class DbOpsContext:
             health_alerts_topic_arn=topic_arn,
             waf_rate_block=waf_rate_block,
             service_task_definition_arns=pins or {},
+            service_desired_counts=counts or {},
             bootstrap=bootstrap,
         )
 
@@ -297,3 +305,26 @@ def _task_definition_pins(key: str, value: Any) -> dict[str, str] | None:
         if m["family"] != f"dbops-{service}":
             raise ValueError(f"{key}: {service}: {arn!r} is not a revision of family dbops-{service}")
     return {s: str(value[s]) for s in SERVICE_NAMES}
+
+
+def _desired_counts(key: str, value: Any) -> dict[str, int] | None:
+    """``{"frontend": 2, "agent-api": 1, "executor": 1, "health-analytics": 1}``, or that map as a JSON string."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            raise ValueError(f"{key}: not a JSON object: {value!r}") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{key}: expected a service -> desired count mapping, got {value!r}")  # noqa: TRY004 - from_app's contract is ValueError naming the key
+    unknown = sorted(set(value) - set(SERVICE_NAMES))
+    missing = [s for s in SERVICE_NAMES if s not in value]
+    if unknown or missing:
+        raise ValueError(f"{key}: needs exactly {', '.join(SERVICE_NAMES)}"
+                         + (f"; missing {', '.join(missing)}" if missing else "")
+                         + (f"; unknown {', '.join(unknown)}" if unknown else ""))
+    for service, count in value.items():
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"{key}: {service}: {count!r} is not an integer >= 0")
+    return {s: value[s] for s in SERVICE_NAMES}

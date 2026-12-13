@@ -32,12 +32,44 @@ camel() {
   esac
 }
 
+# stop_and_wait CLUSTER TASK: stop a task and wait until ECS reports it STOPPED (STOP_TIMEOUT_SECONDS, default 300).
+stop_and_wait() {
+  local cluster=$1 task=$2 status
+  aws ecs stop-task --cluster "$cluster" --task "$task" --reason "dbops pipeline: timed out" --output json >/dev/null
+  local deadline=$((SECONDS + ${STOP_TIMEOUT_SECONDS:-300}))
+  while :; do
+    status=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --output json \
+      | jq -r '.tasks[0].lastStatus // "MISSING"')
+    if [[ $status == STOPPED || $status == MISSING ]]; then
+      echo "$task is $status" >&2
+      return 0
+    fi
+    if ((SECONDS >= deadline)); then
+      echo "$task did not stop within ${STOP_TIMEOUT_SECONDS:-300}s (last status $status); stop it by hand" \
+        "before retrying the stage" >&2
+      return 1
+    fi
+    sleep "${POLL_SECONDS:-10}"
+  done
+}
+
 # run_task_and_wait CLUSTER TASK_DEF CONTAINER SECURITY_GROUP SUBNETS_CSV [OVERRIDES_JSON]
 # Runs a one-off Fargate task in the given subnets (no public IP), waits until it stops and returns the
-# container's exit code; returns 1 when the task never started or the container has no exit code.
+# container's exit code; returns 1 when another task of the same family is running, the task never started, it
+# timed out (TASK_TIMEOUT_SECONDS, default 1800; then it is stopped) or the container has no exit code.
 run_task_and_wait() {
   local cluster=$1 task_def=$2 container=$3 sg=$4 subnets=$5 overrides=${6:-}
-  local network out task failures desc status code
+  local network out task failures desc status code running family
+  # Fix I5: never two at once (a retried stage while the first task still runs); dbops-migrate also takes a
+  # Postgres advisory lock, this check keeps a second task from even starting.
+  family=${task_def##*/}
+  family=${family%%:*}
+  running=$(aws ecs list-tasks --cluster "$cluster" --family "$family" --desired-status RUNNING --output json \
+    | jq -r '.taskArns[]?')
+  if [[ -n $running ]]; then
+    echo "another $family task is still running: $running. Wait for it to stop (or stop it) and retry." >&2
+    return 1
+  fi
   network=$(jq -cn --arg sg "$sg" --arg subnets "$subnets" \
     '{awsvpcConfiguration: {subnets: ($subnets | split(",")), securityGroups: [$sg], assignPublicIp: "DISABLED"}}')
   local args=(ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$task_def"
@@ -66,7 +98,8 @@ run_task_and_wait() {
       return 1
     fi
     if ((SECONDS >= deadline)); then
-      echo "timed out waiting for $task to stop (last status $status)" >&2
+      echo "timed out waiting for $task to stop (last status $status); stopping it" >&2
+      stop_and_wait "$cluster" "$task"
       return 1
     fi
     sleep "${POLL_SECONDS:-10}"

@@ -150,9 +150,14 @@ def test_no_deploy_before_approve(template):
                 # IAM, not the buildspec, is the real boundary: a commit's own code runs in Test and Build.
                 for st in _role_statements(template, project):
                     assert not DEPLOY_ACTIONS & set(_actions(st)), (stage["Name"], st)
-                    assert not any(a.startswith("cloudformation:") for a in _actions(st)), (stage["Name"], st)
-                    if "sts:AssumeRole" in _actions(st):
-                        assert all("lookup-role" in json.dumps(r) for r in _resources(st)), (stage["Name"], st)
+                    # fix I3: not even the CDK lookup role (account-wide ReadOnlyAccess)
+                    assert "sts:AssumeRole" not in _actions(st), (stage["Name"], st)
+                    # fix I2: no write to the pipeline's artifact bucket (it holds approved runs' sources)
+                    if any(a.startswith("s3:") for a in _actions(st)) and "ArtifactsBucket" in json.dumps(st):
+                        assert all(a.startswith(("s3:GetObject", "s3:GetBucket", "s3:List")) for a in _actions(st)), (
+                            stage["Name"], st)
+                    if any(a.startswith("cloudformation:") for a in _actions(st)):
+                        assert set(_actions(st)) <= {"cloudformation:GetTemplate", "cloudformation:DescribeStacks"}
     # every deploying step is after the approval
     deploying = {s["Name"] for s in stages for a in s["Actions"] if a["ActionTypeId"]["Provider"] == "CodeBuild"
                  and MUTATING.search(_runs(_project_of(template, a)))}
@@ -188,11 +193,12 @@ def test_build_pushes_four_images_tagged_with_the_sha_and_saves_the_diff(templat
         assert f"dbops/{name}" in spec or name in spec
     assert "docker build" in spec and "docker push" in spec
     assert "$CODEBUILD_RESOLVED_SOURCE_VERSION" in spec
-    assert re.search(r"cdk diff .*-c imageTag=", spec)
-    assert "--method template" in spec  # the read-only lookup role, never the deploy role
+    assert re.search(r'service_pins\.sh -- cdk synth --quiet -c imageTag="\$SHA"', spec)
+    # fix I3: diff each stack against its deployed template fetched with the project's own read-only rights
+    assert "cloudformation get-template" in spec and "cdk diff --app cdk.out --template" in spec
     (action,) = _codebuild_actions(template, "Build")
     assert action["Namespace"] == "BuildVariables"
-    assert [o["Name"] for o in action["OutputArtifacts"]] == ["CdkDiff"]
+    assert not action.get("OutputArtifacts")  # fix I2: no pipeline artifact, so no write to that bucket
 
 
 def test_approve_message_links_the_diff(template):
@@ -200,16 +206,38 @@ def test_approve_message_links_the_diff(template):
     cfg = approval["Configuration"]
     assert cfg["ExternalEntityLink"] == "#{BuildVariables.DIFF_URL}"
     assert "#{SourceVariables.CommitId}" in cfg["CustomData"]
-    assert "#{BuildVariables.COMMIT_AUTHOR}" in cfg["CustomData"]
     assert "#{BuildVariables.COMMIT_TITLE}" in cfg["CustomData"]
+    assert "AUTHOR" not in cfg["CustomData"]  # fix I4: no unauthenticated GitHub lookup
+
+
+def test_diff_goes_to_its_own_private_bucket(stacks, template):
+    """Fix I2: Build writes the diff to a separate bucket, only under cdk-diff/, and never to the artifact bucket."""
+    buckets = template.find_resources("AWS::S3::Bucket")
+    diff_lid = next(lid for lid in buckets if lid.startswith("DiffBucket"))
+    diff = buckets[diff_lid]["Properties"]
+    assert diff["PublicAccessBlockConfiguration"] == {"BlockPublicAcls": True, "BlockPublicPolicy": True,
+                                                      "IgnorePublicAcls": True, "RestrictPublicBuckets": True}
+    build = _stage_project(template, "Build")
+    assert _env(build)["DIFF_BUCKET"] == {"Ref": diff_lid}
+    for st in _role_statements(template, build):
+        text = json.dumps(st)
+        if diff_lid in text:
+            assert _actions(st) == ["s3:PutObject"] and "/cdk-diff/*" in text, st
+        if "ArtifactsBucket" in text:
+            assert not [a for a in _actions(st) if a.startswith(("s3:Put", "s3:Delete", "s3:Abort"))], st
 
 
 def test_still_latest_runs_the_script_with_the_run_sha(template):
     (action,) = _codebuild_actions(template, "StillLatest")
     spec = _runs(_project_of(template, action))
     assert 'still_latest.sh "$COMMIT_SHA"' in spec
+    assert "codepipeline list-pipeline-executions" in spec and "git " not in spec  # fix I4: repo-agnostic
     env = {e["name"]: e["value"] for e in json.loads(action["Configuration"]["EnvironmentVariables"])}
     assert env["COMMIT_SHA"] == "#{SourceVariables.CommitId}"
+    assert env["PIPELINE_EXECUTION_ID"] == "#{codepipeline.PipelineExecutionId}"
+    statements = _role_statements(template, _project_of(template, action))
+    (st,) = [st for st in statements if "codepipeline:ListPipelineExecutions" in _actions(st)]
+    assert st["Resource"] == f"arn:aws:codepipeline:{REGION}:{ACCOUNT}:dbops"
 
 
 def test_every_codebuild_action_gets_the_run_sha(template):
@@ -221,14 +249,14 @@ def test_every_codebuild_action_gets_the_run_sha(template):
 
 def test_deploy_infra_deploys_all_stacks_with_pins_or_bootstrap(template):
     spec = _runs(_stage_project(template, "DeployInfra"))
-    assert re.search(r'cdk deploy --all -c imageTag="\$COMMIT_SHA" -c "\$PIN_CONTEXT" --require-approval never', spec)
-    assert "service_pins.sh" in spec and "prepare_context.sh" in spec
+    assert re.search(r'service_pins\.sh -- cdk deploy --all -c imageTag="\$COMMIT_SHA" --require-approval never', spec)
+    assert "prepare_context.sh" in spec
 
 
 def test_repin_redeploys_dbopsapp_with_the_running_revisions(template):
     spec = _runs(_stage_project(template, "RePin"))
-    assert "service_pins.sh --require-pins" in spec
-    assert re.search(r'cdk deploy DbOpsApp --exclusively -c imageTag="\$COMMIT_SHA" -c "\$PIN_CONTEXT"', spec)
+    assert re.search(r'service_pins\.sh --require-pins -- cdk deploy DbOpsApp --exclusively -c imageTag="\$COMMIT_SHA"'
+                     r' --require-approval never', spec)
 
 
 def test_migrate_deploy_services_and_smoke_run_their_scripts(template):
@@ -294,20 +322,36 @@ def test_only_deploy_stages_can_assume_the_cdk_deploy_role(template):
 
 def test_per_stage_grants(template):
     assert _all_actions(template, "StillLatest") & {"ecs:DescribeServices", "sts:AssumeRole"} == set()
-    assert {"ecs:RunTask", "ecs:DescribeTasks", "iam:PassRole", "cloudformation:DescribeStacks"} <= _all_actions(
-        template, "Migrate")
+    assert {"ecs:RunTask", "ecs:DescribeTasks", "iam:PassRole", "cloudformation:DescribeStacks", "ecs:StopTask",
+            "ecs:ListTasks"} <= _all_actions(template, "Migrate")
     assert "ecs:UpdateService" not in _all_actions(template, "Migrate")
     assert {"ecs:UpdateService", "ecs:DescribeServices"} <= _all_actions(template, "DeployServices")
-    assert "ecs:RunTask" not in _all_actions(template, "DeployServices")
+    assert not {"ecs:RunTask", "iam:PassRole"} & _all_actions(template, "DeployServices")
+    build = _all_actions(template, "Build")
+    assert {"cloudformation:GetTemplate", "cloudformation:DescribeStacks", "ssm:GetParameter"} <= build
     assert {"ecs:RunTask", "sns:Publish", "ecs:ListTasks"} <= _all_actions(template, "Smoke")
     assert "ecr:PutImage" in _all_actions(template, "Build")
 
 
 def test_run_task_and_pass_role_are_scoped(template):
+    """Fix I6: each stage may pass exactly its own task's two roles, never another service's (the executor's)."""
     for stage, family in (("Migrate", "dbops-migrate"), ("Smoke", "dbops-smoke")):
+        passes = []
         for st in _role_statements(template, _stage_project(template, stage)):
             text = json.dumps(st)
             if "ecs:RunTask" in _actions(st):
                 assert f"task-definition/{family}:*" in text and "ecs:cluster" in text, stage
             if "iam:PassRole" in _actions(st):
-                assert "role/DbOpsApp-*" in text and "ecs-tasks.amazonaws.com" in text, stage
+                assert st["Condition"] == {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+                passes += _resources(st)
+        assert sorted(passes) == [f"arn:aws:iam::{ACCOUNT}:role/{family}-exec",
+                                  f"arn:aws:iam::{ACCOUNT}:role/{family}-task"], stage
+
+
+def test_stage_timeouts_cover_the_task_wait(template):
+    """Fix I5: CodeBuild never kills the script before it has stopped a timed-out task."""
+    for stage in ("Migrate", "Smoke"):
+        project = _stage_project(template, stage)
+        task_timeout = int(_env(project)["TASK_TIMEOUT_SECONDS"])
+        stop_timeout = int(_env(project)["STOP_TIMEOUT_SECONDS"])
+        assert project["TimeoutInMinutes"] * 60 >= task_timeout + stop_timeout + 600, stage

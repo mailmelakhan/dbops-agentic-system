@@ -6,8 +6,10 @@ Smoke. QUEUED mode: runs go through in commit order, and a run waiting at Approv
 
 What each step runs lives in the repository (``infra/buildspecs/*.yml`` and ``infra/scripts/*.sh``). The boundary
 that keeps anything from deploying before Approve is IAM, not the buildspecs (a commit's own code runs in Test and
-Build): the pre-approval projects can push images and read (the CDK lookup role, ``ecs:DescribeServices``), never
-assume the CDK deploy role, run or update ECS tasks, or pass a role.
+Build): the pre-approval projects can push images and read (the five stacks' templates, ``ecs:DescribeServices``),
+never assume a CDK bootstrap role (not even the account-wide read-only lookup role), write the pipeline's artifact
+bucket (which holds approved runs' sources), run or update ECS tasks, or pass a role. Build writes the diff to its
+own bucket.
 
 Context: the pipeline's ``cdk`` commands read the operator's values from the committed ``infra/cdk.context.json``
 (``scripts/prepare_context.sh`` strips the per-run keys) and add ``imageTag`` and the R6 pins or ``bootstrap=true``
@@ -26,6 +28,7 @@ from aws_cdk import aws_codeconnections as codeconnections
 from aws_cdk import aws_codepipeline as codepipeline
 from aws_cdk import aws_codepipeline_actions as cpactions
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
 from .alarms import TOPIC_NAME
@@ -39,6 +42,11 @@ BRANCH = "main"
 PIPELINE_NAME = "dbops"
 CLUSTER_NAME = "dbops"  # app_stack.DbOpsApp's cluster
 APP_STACK_NAME = "DbOpsApp"
+ALL_STACKS = ("DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp", "DbOpsPipeline")
+# The one-off tasks' roles (app_stack.py names them), the only roles the pipeline may pass (fix I6).
+TASK_ROLES = {family: (f"{family}-task", f"{family}-exec") for family in ("dbops-migrate", "dbops-smoke")}
+# Seconds: the scripts' wait for a one-off task, then for its stop; the projects' timeouts cover both (fix I5).
+TASK_TIMEOUTS = {"Migrate": (2400, 300), "Smoke": (600, 300)}
 CDK_QUALIFIER = "hnb659fds"  # the default `cdk bootstrap` qualifier
 BUILD_IMAGE = codebuild.LinuxBuildImage.STANDARD_7_0
 
@@ -70,6 +78,16 @@ class DbOpsPipeline(cdk.Stack):
         self.ctx = ctx
         account, region = ctx.account, ctx.region
         self._arn_prefix = f"arn:{_partition(region)}"
+
+        # The cdk diff for the approver (fix I2: never the pipeline's artifact bucket).
+        self.diff_bucket = s3.Bucket(
+            self,
+            "DiffBucket",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            lifecycle_rules=[s3.LifecycleRule(expiration=cdk.Duration.days(90))],
+        )
 
         # Created PENDING; an operator authorises it once in the console (Settings > Connections).
         self.connection = codeconnections.CfnConnection(
@@ -103,40 +121,40 @@ class DbOpsPipeline(cdk.Stack):
         self.projects: dict[str, codebuild.PipelineProject] = {
             "Test": p("Test", "test", privileged=True, compute=codebuild.ComputeType.MEDIUM),
             "Build": p("Build", "build", privileged=True, compute=codebuild.ComputeType.MEDIUM, env={
-                "ARTIFACT_BUCKET": self.pipeline.artifact_bucket.bucket_name,
+                "DIFF_BUCKET": self.diff_bucket.bucket_name,
                 "DBOPS_ACCOUNT": account,
             }),
             "StillLatest": p("StillLatest", "still_latest"),
             "DeployInfra": p("DeployInfra", "deploy_infra", timeout=cdk.Duration.hours(2)),  # a first RDS create
-            "Migrate": p("Migrate", "migrate"),
+            "Migrate": p("Migrate", "migrate", **self._task_wait("Migrate")),
             "DeployServices": p("DeployServices", "deploy_services", timeout=cdk.Duration.hours(1)),
             "RePin": p("RePin", "repin", timeout=cdk.Duration.hours(1)),
-            "Smoke": p("Smoke", "smoke", env={
+            "Smoke": p("Smoke", "smoke", **self._task_wait("Smoke", env={
                 "OPS_TOPIC_ARN": self._arn("sns", TOPIC_NAME),
                 "COGNITO_HOST": f"{domain_prefix(ctx)}.auth.{region}.amazoncognito.com",
                 "DBOPS_PUBLIC_HOST": ctx.public_host or "",  # empty: no certificate yet, skip the ALB check
-            }),
+            })),
         }
         self._grant(ecr)
 
         # ------------------------------------------------------------------ stages
         def build_action(stage: str, **kwargs) -> cpactions.CodeBuildAction:
-            env = {"COMMIT_SHA": codebuild.BuildEnvironmentVariable(value=commit_sha)}
+            env = {"COMMIT_SHA": codebuild.BuildEnvironmentVariable(value=commit_sha),
+                   "PIPELINE_EXECUTION_ID": codebuild.BuildEnvironmentVariable(
+                       value="#{codepipeline.PipelineExecutionId}")}
             env |= kwargs.pop("env", {})
             return cpactions.CodeBuildAction(action_name=stage, project=self.projects[stage], input=source_output,
                                              environment_variables=env, **kwargs)
 
         build = build_action(
             "Build",
-            outputs=[codepipeline.Artifact("CdkDiff")],
-            variables_namespace="BuildVariables",
+            variables_namespace="BuildVariables",  # no output artifact: Build only reads the artifact bucket
             env={"COMMIT_MESSAGE": codebuild.BuildEnvironmentVariable(value=source.variables.commit_message)},
         )
         approve = cpactions.ManualApprovalAction(
             action_name="Approve",
             additional_information=(
-                f"Deploy commit {commit_sha} by #{{BuildVariables.COMMIT_AUTHOR}}: "
-                f"#{{BuildVariables.COMMIT_TITLE}} "
+                f"Deploy commit {commit_sha}: #{{BuildVariables.COMMIT_TITLE}} "
                 f"(https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/commit/{commit_sha}). "
                 "The link below is this run's cdk diff."
             ),
@@ -181,6 +199,13 @@ class DbOpsPipeline(cdk.Stack):
             timeout=timeout,
         )
 
+    def _task_wait(self, stage: str, env: dict[str, str] | None = None) -> dict:
+        task_s, stop_s = TASK_TIMEOUTS[stage]
+        return {
+            "env": {**(env or {}), "TASK_TIMEOUT_SECONDS": str(task_s), "STOP_TIMEOUT_SECONDS": str(stop_s)},
+            "timeout": cdk.Duration.minutes((task_s + stop_s) // 60 + 15),
+        }
+
     def _arn(self, service: str, resource: str, *, region: bool = True) -> str:
         return f"{self._arn_prefix}:{service}:{self.ctx.region if region else ''}:{self.ctx.account}:{resource}"
 
@@ -200,21 +225,29 @@ class DbOpsPipeline(cdk.Stack):
         tasks = self._arn("ecs", f"task/{CLUSTER_NAME}/*")
         app_stack = self._arn("cloudformation", f"stack/{APP_STACK_NAME}/*")
         in_cluster = {"ArnEquals": {"ecs:cluster": cluster}}
-        # DbOpsApp's task and execution roles (CDK names them DbOpsApp-<id>-<suffix>), only to ECS tasks
-        pass_app_roles = (["iam:PassRole"], [self._arn("iam", f"role/{APP_STACK_NAME}-*", region=False)],
-                          {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}})
+
+        def pass_roles(family: str) -> tuple:
+            """Exactly that task's task and execution roles, only to ECS tasks (fix I6)."""
+            return (["iam:PassRole"], [self._arn("iam", f"role/{r}", region=False) for r in TASK_ROLES[family]],
+                    {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}})
         network_checks = (["ec2:DescribeSubnets", "ec2:DescribeRouteTables"], ["*"])  # checks.py at synth
 
         # Test and StillLatest: no AWS permissions beyond the defaults (logs, the source artifact).
 
-        # Build: push the four images, read-only synth and diff (lookup role), read the pins, save the diff.
+        # Build: push the four images; synth (network checks, pins) and diff against the deployed templates with its
+        # own read-only rights (fix I3: no bootstrap role); write the diff to its own bucket (fix I2).
         for repo in ecr.repos.values():
             repo.grant_pull_push(self.projects["Build"])
             repo.grant(self.projects["Build"], "ecr:DescribeImages")
-        self._allow("Build", ["sts:AssumeRole"], [self._cdk_role("lookup")])
+        self._allow("Build", ["cloudformation:GetTemplate", "cloudformation:DescribeStacks"],
+                    [self._arn("cloudformation", f"stack/{name}/*") for name in ALL_STACKS])
+        self._allow("Build", ["ssm:GetParameter"], [self._arn("ssm", f"parameter/cdk-bootstrap/{CDK_QUALIFIER}/version")])
         self._allow("Build", *network_checks)
         self._allow("Build", ["ecs:DescribeServices"], services)
-        self.pipeline.artifact_bucket.grant_put(self.projects["Build"], "cdk-diff/*")
+        self._allow("Build", ["s3:PutObject"], [self.diff_bucket.arn_for_objects("cdk-diff/*")])
+
+        # StillLatest: is this still the newest execution (fix I4)?
+        self._allow("StillLatest", ["codepipeline:ListPipelineExecutions"], [self._arn("codepipeline", PIPELINE_NAME)])
 
         # DeployInfra and RePin: cdk deploy through the bootstrap roles.
         for stage, kinds in (("DeployInfra", ("deploy", "file-publishing", "image-publishing", "lookup")),
@@ -223,11 +256,12 @@ class DbOpsPipeline(cdk.Stack):
             self._allow(stage, *network_checks)
             self._allow(stage, ["ecs:DescribeServices"], services)
 
-        # Migrate: run dbops-migrate in the cluster and wait for it.
+        # Migrate: run dbops-migrate in the cluster (never two at once), wait for it, stop it on timeout (fix I5).
         self._allow("Migrate", ["cloudformation:DescribeStacks"], [app_stack])
+        self._allow("Migrate", ["ecs:ListTasks"], ["*"], in_cluster)
         self._allow("Migrate", ["ecs:RunTask"], [self._arn("ecs", "task-definition/dbops-migrate:*")], in_cluster)
-        self._allow("Migrate", ["ecs:DescribeTasks"], [tasks])
-        self._allow("Migrate", *pass_app_roles)
+        self._allow("Migrate", ["ecs:DescribeTasks", "ecs:StopTask"], [tasks])
+        self._allow("Migrate", *pass_roles("dbops-migrate"))
 
         # DeployServices: roll the four services.
         self._allow("DeployServices", ["cloudformation:DescribeStacks"], [app_stack])
@@ -236,7 +270,7 @@ class DbOpsPipeline(cdk.Stack):
         # Smoke: find the backends' task IPs, run dbops-smoke, alert.
         self._allow("Smoke", ["cloudformation:DescribeStacks"], [app_stack])
         self._allow("Smoke", ["ecs:ListTasks"], ["*"], in_cluster)
-        self._allow("Smoke", ["ecs:DescribeTasks"], [tasks])
+        self._allow("Smoke", ["ecs:DescribeTasks", "ecs:StopTask"], [tasks])
         self._allow("Smoke", ["ecs:RunTask"], [self._arn("ecs", "task-definition/dbops-smoke:*")], in_cluster)
-        self._allow("Smoke", *pass_app_roles)
+        self._allow("Smoke", *pass_roles("dbops-smoke"))
         self._allow("Smoke", ["sns:Publish"], [self._arn("sns", TOPIC_NAME)])

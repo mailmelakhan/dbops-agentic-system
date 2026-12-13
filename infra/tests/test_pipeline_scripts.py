@@ -147,36 +147,64 @@ def test_scripts_are_strict_bash():
         assert "set -euo pipefail" in text, script.name
 
 
-# --------------------------------------------------------------------------- still_latest.sh
+# --------------------------------------------------------------------------- still_latest.sh (fix I4)
+
+EXEC_ID = "exec-mine"
+
+
+def _executions(*rows: tuple[str, str, str]) -> dict:
+    """rows: (execution id, start time, source revision), in any order."""
+    return {"pipelineExecutionSummaries": [
+        {"pipelineExecutionId": i, "status": "InProgress", "startTime": t,
+         "sourceRevisions": [{"actionName": "GitHub", "revisionId": rev}]} for i, t, rev in rows]}
+
+
+STILL_ENV = {"PIPELINE_EXECUTION_ID": EXEC_ID}
 
 
 def test_still_latest_passes_on_same_sha(fakes):
-    fakes.on("git", "ls-remote", stdout=f"{SHA}\trefs/heads/main\n")
-    r = fakes.run("still_latest.sh", SHA)
-    assert r.returncode == 0, r.stderr
-    assert fakes.calls("git") == [["ls-remote", "https://github.com/mailmelakhan/dbops-agentic-system",
-                                   "refs/heads/main"]]
+    fakes.on("aws", "codepipeline list-pipeline-executions", stdout=_executions(
+        ("exec-old", "2026-12-12T09:00:00.5+00:00", "c" * 40),
+        (EXEC_ID, "2026-12-12T10:00:00.123000+00:00", SHA)))
+    r = fakes.run("still_latest.sh", SHA, env=STILL_ENV)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (call,) = fakes.calls("aws")
+    assert call[call.index("--pipeline-name") + 1] == "dbops"
+    assert not fakes.calls("git")
 
 
 def test_still_latest_fails_when_head_moved(fakes):
-    fakes.on("git", "ls-remote", stdout=f"{NEW_SHA}\trefs/heads/main\n")
-    r = fakes.run("still_latest.sh", SHA)
+    # a newer push started a later execution (queued behind Approve)
+    fakes.on("aws", "codepipeline list-pipeline-executions", stdout=_executions(
+        ("exec-new", "2026-12-12T10:05:00+00:00", NEW_SHA),
+        (EXEC_ID, "2026-12-12T10:00:00.123000+00:00", SHA)))
+    r = fakes.run("still_latest.sh", SHA, env=STILL_ENV)
     assert r.returncode == 1
     assert f"superseded by {NEW_SHA}" in r.stdout + r.stderr
 
 
-def test_still_latest_fails_when_head_unreadable(fakes):
-    fakes.on("git", "ls-remote", rc=128, stderr="fatal: could not read from remote\n")
-    r = fakes.run("still_latest.sh", SHA)
-    assert r.returncode != 0
-    assert fakes.run("still_latest.sh").returncode != 0  # no sha given
-
-
-def test_still_latest_fails_on_empty_head(fakes):
-    fakes.on("git", "ls-remote", stdout="")
-    r = fakes.run("still_latest.sh", SHA)
+def test_still_latest_fails_when_this_execution_has_another_revision(fakes):
+    fakes.on("aws", "codepipeline list-pipeline-executions", stdout=_executions(
+        (EXEC_ID, "2026-12-12T10:00:00+00:00", NEW_SHA)))
+    r = fakes.run("still_latest.sh", SHA, env=STILL_ENV)
     assert r.returncode == 1
-    assert "superseded" not in r.stdout + r.stderr
+    assert NEW_SHA in r.stdout + r.stderr
+
+
+def test_still_latest_fails_when_this_execution_is_not_listed(fakes):
+    fakes.on("aws", "codepipeline list-pipeline-executions", stdout=_executions(
+        ("exec-other", "2026-12-12T10:00:00+00:00", SHA)))
+    r = fakes.run("still_latest.sh", SHA, env=STILL_ENV)
+    assert r.returncode == 1
+    assert EXEC_ID in r.stdout + r.stderr
+
+
+def test_still_latest_fails_when_executions_unreadable(fakes):
+    fakes.on("aws", "codepipeline list-pipeline-executions", rc=254, stderr="AccessDenied\n")
+    r = fakes.run("still_latest.sh", SHA, env=STILL_ENV)
+    assert r.returncode != 0
+    assert fakes.run("still_latest.sh", env=STILL_ENV).returncode != 0  # no sha given
+    assert fakes.run("still_latest.sh", SHA).returncode != 0  # no execution id
 
 
 # --------------------------------------------------------------------------- run_migrate.sh
@@ -185,6 +213,7 @@ def test_still_latest_fails_on_empty_head(fakes):
 @pytest.mark.parametrize("code", [0, 3])
 def test_run_migrate_propagates_exit_code(fakes, code):
     fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs list-tasks", "--family dbops-migrate", stdout={"taskArns": []})
     fakes.on("aws", "ecs run-task", stdout=_run_task_ok())
     fakes.on("aws", "ecs describe-tasks", responses=[
         {"stdout": _task("RUNNING", "migrate")},
@@ -203,6 +232,7 @@ def test_run_migrate_propagates_exit_code(fakes, code):
 
 def test_run_migrate_fails_without_exit_code(fakes):
     fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs list-tasks", "--family dbops-migrate", stdout={"taskArns": []})
     fakes.on("aws", "ecs run-task", stdout=_run_task_ok())
     fakes.on("aws", "ecs describe-tasks", stdout=_task("STOPPED", "migrate", None, reason="CannotPullContainerError"))
     r = fakes.run("run_migrate.sh")
@@ -212,10 +242,41 @@ def test_run_migrate_fails_without_exit_code(fakes):
 
 def test_run_migrate_fails_when_run_task_reports_failures(fakes):
     fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs list-tasks", "--family dbops-migrate", stdout={"taskArns": []})
     fakes.on("aws", "ecs run-task", stdout={"tasks": [], "failures": [{"reason": "RESOURCE:ENI"}]})
     r = fakes.run("run_migrate.sh")
     assert r.returncode == 1
     assert "RESOURCE:ENI" in r.stdout + r.stderr
+
+
+def test_run_migrate_refuses_while_another_migrate_runs(fakes):
+    """Fix I5: a retried Migrate stage never starts a second concurrent migration."""
+    fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs list-tasks", "--family dbops-migrate", stdout={"taskArns": ["arn:aws:ecs:x:1:task/dbops/old"]})
+    fakes.on("aws", "ecs run-task", stdout=_run_task_ok())
+    r = fakes.run("run_migrate.sh")
+    assert r.returncode == 1
+    assert "task/dbops/old" in r.stdout + r.stderr
+    assert not [c for c in fakes.calls("aws") if c[:2] == ["ecs", "run-task"]]
+
+
+def test_run_migrate_stops_the_task_on_timeout(fakes):
+    fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs list-tasks", stdout={"taskArns": []})
+    fakes.on("aws", "ecs run-task", stdout=_run_task_ok())
+    fakes.on("aws", "ecs stop-task", stdout="{}")
+    # RUNNING until the stop, then STOPPED
+    fakes.on("aws", "ecs describe-tasks", responses=[
+        {"stdout": _task("RUNNING", "migrate")}, {"stdout": _task("RUNNING", "migrate")},
+        {"stdout": _task("STOPPED", "migrate", 137)}])
+    r = fakes.run("run_migrate.sh", env={"TASK_TIMEOUT_SECONDS": "0"})
+    assert r.returncode == 1
+    assert "timed out" in r.stdout + r.stderr
+    calls = [c[:2] for c in fakes.calls("aws")]
+    assert ["ecs", "stop-task"] in calls
+    # waited for STOPPED after stopping
+    assert calls[calls.index(["ecs", "stop-task"]) + 1:].count(["ecs", "describe-tasks"]) >= 1
+    assert "STOPPED" in r.stdout + r.stderr
 
 
 # --------------------------------------------------------------------------- deploy_services.sh
@@ -294,6 +355,7 @@ SMOKE_ENV = {
 def _smoke_setup(fakes: Fakes, *, probe_exit: int = 0, location: str | None = None, code: str = "302") -> None:
     fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
     _task_ips(fakes, {"agent-api": ["10.0.10.5"], "executor": ["10.0.11.6"], "health-analytics": ["10.0.10.7"]})
+    fakes.on("aws", "ecs list-tasks", "--family dbops-smoke", stdout={"taskArns": []})
     fakes.on("aws", "ecs run-task", stdout=_run_task_ok())
     fakes.on("aws", "ecs describe-tasks", "task/dbops/abc", stdout=_task("STOPPED", "smoke", probe_exit))
     fakes.on("aws", "sns publish", stdout='{"MessageId": "m-1"}')
@@ -383,7 +445,9 @@ def _describe_services(states: dict[str, str | None]) -> dict:
         if status is None:
             failures.append({"arn": f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/dbops/{name}", "reason": "MISSING"})
         else:
-            services.append(_service(name, _td(f"dbops-{name}", 5), status=status))
+            svc = _service(name, _td(f"dbops-{name}", 5), status=status)
+            svc["desiredCount"] = {"frontend": 0, "agent-api": 1, "executor": 1, "health-analytics": 3}[name]
+            services.append(svc)
     return {"services": services, "failures": failures}
 
 
@@ -391,11 +455,44 @@ def test_pins_when_all_services_are_active(fakes):
     fakes.on("aws", "ecs describe-services", stdout=_describe_services(dict.fromkeys(SERVICES, "ACTIVE")))
     r = fakes.run("service_pins.sh")
     assert r.returncode == 0, r.stderr
-    key, _, value = r.stdout.strip().partition("=")
-    assert key == "serviceTaskDefinitionArns"
-    assert json.loads(value) == {n: _td(f"dbops-{n}", 5) for n in SERVICES}
+    lines = dict(line.partition("=")[::2] for line in r.stdout.strip().splitlines())
+    assert set(lines) == {"serviceTaskDefinitionArns", "serviceDesiredCounts"}
+    assert json.loads(lines["serviceTaskDefinitionArns"]) == {n: _td(f"dbops-{n}", 5) for n in SERVICES}
+    # fix C1: the counts the services run at now (0 after a failed bootstrap run), not the spec's
+    assert json.loads(lines["serviceDesiredCounts"]) == {"frontend": 0, "agent-api": 1, "executor": 1,
+                                                         "health-analytics": 3}
     (call,) = fakes.calls("aws")
     assert call[call.index("--cluster") + 1] == CLUSTER
+
+
+def test_pins_run_a_command_with_the_context(fakes, tmp_path):
+    fakes.on("aws", "ecs describe-services", stdout=_describe_services(dict.fromkeys(SERVICES, "ACTIVE")))
+    out = tmp_path / "argv.json"
+    r = fakes.run("service_pins.sh", "--", sys.executable, "-c",
+                  f"import json, sys; json.dump(sys.argv[1:], open({str(out)!r}, 'w'))", "deploy", "--all")
+    assert r.returncode == 0, r.stderr
+    argv = json.loads(out.read_text())
+    assert argv[:2] == ["deploy", "--all"]
+    assert argv[2] == "-c" and argv[3].startswith("serviceTaskDefinitionArns={")
+    assert argv[4] == "-c" and argv[5].startswith("serviceDesiredCounts={")
+    assert len(argv) == 6
+
+
+def test_bootstrap_runs_a_command_with_bootstrap_only(fakes, tmp_path):
+    fakes.on("aws", "ecs describe-services", stdout=_describe_services(dict.fromkeys(SERVICES, None)))
+    out = tmp_path / "argv.json"
+    r = fakes.run("service_pins.sh", "--", sys.executable, "-c",
+                  f"import json, sys; json.dump(sys.argv[1:], open({str(out)!r}, 'w'))")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(out.read_text()) == ["-c", "bootstrap=true"]
+
+
+def test_pins_do_not_run_the_command_on_mixed_state(fakes, tmp_path):
+    fakes.on("aws", "ecs describe-services", stdout=_describe_services(
+        {"frontend": "ACTIVE", "agent-api": None, "executor": None, "health-analytics": None}))
+    marker = tmp_path / "ran"
+    r = fakes.run("service_pins.sh", "--", "touch", str(marker))
+    assert r.returncode == 1 and not marker.exists()
 
 
 @pytest.mark.parametrize("state", [None, "INACTIVE"])
@@ -446,6 +543,7 @@ def test_prepare_context_strips_per_run_keys(fakes, tmp_path):
     infra.mkdir()
     (infra / "cdk.context.json").write_text(json.dumps({
         "vpcId": "vpc-1", "imageTag": "old", "bootstrap": True, "skipNetworkChecks": True,
+        "serviceDesiredCounts": {"frontend": 2},
         "serviceTaskDefinitionArns": {"frontend": "x"}, "vpc-provider:account=1:filter.vpc-id=vpc-1": {"a": 1},
     }))
     r = fakes.run("prepare_context.sh", cwd=infra)
@@ -458,3 +556,40 @@ def test_prepare_context_fails_without_the_committed_file(fakes, tmp_path):
     r = fakes.run("prepare_context.sh", cwd=tmp_path)
     assert r.returncode == 1
     assert "cdk.context.json" in r.stderr
+
+
+# --------------------------------------------------------------------------- cdk_diff.sh (fix I3)
+
+
+def test_cdk_diff_compares_each_stack_with_its_deployed_template(fakes, tmp_path):
+    infra = tmp_path / "infra"
+    infra.mkdir()
+    fakes.on("aws", "cloudformation get-template", "--stack-name DbOpsData",
+             rc=254, stderr="An error occurred (ValidationError): Stack with id DbOpsData does not exist\n")
+    fakes.on("aws", "cloudformation get-template", stdout={"Resources": {"X": {"Type": "AWS::SNS::Topic"}}})
+    # a fake cdk that records its argv and the template it was given
+    cdk = fakes.bin / "cdk"
+    cdk.write_text(f"#!{sys.executable}\nimport json, sys\nargs = sys.argv[1:]\n"
+                   "t = open(args[args.index('--template') + 1]).read()\n"
+                   f"open({str(tmp_path / 'cdk.log')!r}, 'a').write(json.dumps([args, t]) + '\\n')\n"
+                   "print('diff of', args[-1])\n")
+    cdk.chmod(0o755)
+    out = tmp_path / "diff.txt"
+    r = fakes.run("cdk_diff.sh", str(out), cwd=infra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    runs = [json.loads(line) for line in (tmp_path / "cdk.log").read_text().splitlines()]
+    assert [a[-1] for a, _ in runs] == ["DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp", "DbOpsPipeline"]
+    for args, template in runs:
+        assert args[:3] == ["diff", "--app", "cdk.out"]
+        expected = {} if args[-1] == "DbOpsData" else {"Resources": {"X": {"Type": "AWS::SNS::Topic"}}}
+        assert json.loads(template) == expected, args[-1]
+    text = out.read_text()
+    assert "diff of DbOpsPipeline" in text and "not deployed yet" in text
+    gets = [c for c in fakes.calls("aws") if c[:2] == ["cloudformation", "get-template"]]
+    assert all("--template-stage" in c and "Original" in c for c in gets)
+
+
+def test_cdk_diff_fails_on_other_errors(fakes, tmp_path):
+    fakes.on("aws", "cloudformation get-template", rc=254, stderr="AccessDenied\n")
+    r = fakes.run("cdk_diff.sh", str(tmp_path / "d.txt"), cwd=tmp_path)
+    assert r.returncode != 0
