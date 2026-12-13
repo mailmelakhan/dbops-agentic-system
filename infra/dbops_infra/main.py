@@ -12,6 +12,8 @@ from typing import Any
 import aws_cdk as cdk
 from aws_cdk import cx_api
 
+from .app_stack import DbOpsApp
+from .auth_stack import DbOpsAuth
 from .checks import NetworkCheckError, run_network_checks
 from .context import DbOpsContext
 from .data_stack import DbOpsData
@@ -24,7 +26,9 @@ SKIP_CONTEXT = "skipNetworkChecks"
 def build_stacks(app: cdk.App, ctx: DbOpsContext) -> dict[str, cdk.Stack]:
     ecr = DbOpsEcr(app, "DbOpsEcr", env=ctx.env)
     data = DbOpsData(app, "DbOpsData", ctx=ctx)
-    return {"ecr": ecr, "data": data}
+    auth = DbOpsAuth(app, "DbOpsAuth", ctx=ctx)
+    services = DbOpsApp(app, "DbOpsApp", ctx=ctx, ecr=ecr, data=data, auth=auth)
+    return {"ecr": ecr, "data": data, "auth": auth, "app": services}
 
 
 def _skip_checks(argv: list[str], app: cdk.App) -> bool:
@@ -38,8 +42,8 @@ def main(argv: list[str] | None = None, *, app: cdk.App | None = None, ec2_clien
         ctx = DbOpsContext.from_app(app)
         if not _skip_checks(argv, app):
             run_network_checks(ctx, ec2_client=ec2_client)
+        build_stacks(app, ctx)  # DbOpsApp raises ValueError for a missing imageTag or health-alerts input
     except (ValueError, NetworkCheckError) as exc:
         print(f"DB Ops CDK app: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
-    build_stacks(app, ctx)
     return app.synth()

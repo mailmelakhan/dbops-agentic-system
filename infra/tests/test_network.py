@@ -39,7 +39,7 @@ def test_context_defaults_and_cli_strings():
         make_app(
             dbSubnetIds=None,
             publicSubnetIds=",".join(PUBLIC),
-            appSubnetIds=" subnet-0b01 , subnet-0b02 ",
+            appSubnetIds=" subnet-0b010000 , subnet-0b020000 ",
             wafRateBlock="true",
             healthAlertsQueueUrls="eu-west-1=https://sqs.eu-west-1.amazonaws.com/111111111111/q",
         )
@@ -84,14 +84,14 @@ def test_import_network_uses_lookup_and_subnet_ids():
 
 
 def test_import_network_rejects_subnet_outside_vpc():
-    app = make_app(appSubnetIds=["subnet-0b01", "subnet-0fff"])
+    app = make_app(appSubnetIds=["subnet-0b010000", "subnet-0fff0000"])
     ctx = DbOpsContext.from_app(app)
     with pytest.raises(ValueError, match=r"appSubnetIds.*subnet-0fff.*vpc-0abc1234"):
         import_network(_stack(app, ctx), ctx)
 
 
 def test_import_network_rejects_single_az():
-    app = make_app(publicSubnetIds=["subnet-0a01"])
+    app = make_app(publicSubnetIds=["subnet-0a010000"])
     ctx = DbOpsContext.from_app(app)
     with pytest.raises(ValueError, match=r"publicSubnetIds.*2 availability zones"):
         import_network(_stack(app, ctx), ctx)
@@ -175,16 +175,16 @@ NAT = {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123", "State":
 def _healthy_stub() -> StubEc2:
     return StubEc2(
         subnets=[
-            _subnet("subnet-0a01", "eu-west-1a"), _subnet("subnet-0a02", "eu-west-1b"),
-            _subnet("subnet-0b01", "eu-west-1a"), _subnet("subnet-0b02", "eu-west-1b"),
-            _subnet("subnet-0c01", "eu-west-1a"), _subnet("subnet-0c02", "eu-west-1b"),
+            _subnet("subnet-0a010000", "eu-west-1a"), _subnet("subnet-0a020000", "eu-west-1b"),
+            _subnet("subnet-0b010000", "eu-west-1a"), _subnet("subnet-0b020000", "eu-west-1b"),
+            _subnet("subnet-0c010000", "eu-west-1a"), _subnet("subnet-0c020000", "eu-west-1b"),
         ],
         route_tables=[
-            _rt("rtb-public", ["subnet-0a01", "subnet-0a02"], [LOCAL, IGW]),
-            # subnet-0b01 has no explicit association: it uses the main route table (NAT)
+            _rt("rtb-public", ["subnet-0a010000", "subnet-0a020000"], [LOCAL, IGW]),
+            # subnet-0b010000 has no explicit association: it uses the main route table (NAT)
             _rt("rtb-main", [], [LOCAL, NAT], main=True),
-            _rt("rtb-app-b", ["subnet-0b02"], [LOCAL, NAT]),
-            _rt("rtb-db", ["subnet-0c01", "subnet-0c02"], [LOCAL]),
+            _rt("rtb-app-b", ["subnet-0b020000"], [LOCAL, NAT]),
+            _rt("rtb-db", ["subnet-0c010000", "subnet-0c020000"], [LOCAL]),
         ],
     )
 
@@ -203,30 +203,30 @@ def test_network_checks_pass_on_healthy_network():
 def test_network_checks():
     stub = StubEc2(
         subnets=[
-            _subnet("subnet-0a01", "eu-west-1a"), _subnet("subnet-0a02", "eu-west-1b"),
-            _subnet("subnet-0b01", "eu-west-1a"), _subnet("subnet-0b02", "eu-west-1b"),
-            _subnet("subnet-0c01", "eu-west-1a"), _subnet("subnet-0c02", "eu-west-1a"),  # one AZ only
+            _subnet("subnet-0a010000", "eu-west-1a"), _subnet("subnet-0a020000", "eu-west-1b"),
+            _subnet("subnet-0b010000", "eu-west-1a"), _subnet("subnet-0b020000", "eu-west-1b"),
+            _subnet("subnet-0c010000", "eu-west-1a"), _subnet("subnet-0c020000", "eu-west-1a"),  # one AZ only
         ],
         route_tables=[
-            _rt("rtb-public-a", ["subnet-0a01"], [LOCAL, IGW]),
-            _rt("rtb-public-b", ["subnet-0a02"], [LOCAL]),  # missing IGW route
-            _rt("rtb-app-a", ["subnet-0b01"], [LOCAL, NAT]),
-            _rt("rtb-app-b", ["subnet-0b02"], [LOCAL, IGW]),  # missing NAT route
+            _rt("rtb-public-a", ["subnet-0a010000"], [LOCAL, IGW]),
+            _rt("rtb-public-b", ["subnet-0a020000"], [LOCAL]),  # missing IGW route
+            _rt("rtb-app-a", ["subnet-0b010000"], [LOCAL, NAT]),
+            _rt("rtb-app-b", ["subnet-0b020000"], [LOCAL, IGW]),  # missing NAT route
             _rt("rtb-main", [], [LOCAL], main=True),
         ],
     )
     problems = check_network(stub, _ctx())
     assert len(problems) == 3, problems
     text = "\n".join(problems)
-    assert "publicSubnetIds: subnet subnet-0a02 (route table rtb-public-b) has no 0.0.0.0/0 route to an internet gateway" in text
-    assert "appSubnetIds: subnet subnet-0b02 (route table rtb-app-b) has no 0.0.0.0/0 route to a NAT gateway" in text
+    assert "publicSubnetIds: subnet subnet-0a020000 (route table rtb-public-b) has no 0.0.0.0/0 route to an internet gateway" in text
+    assert "appSubnetIds: subnet subnet-0b020000 (route table rtb-app-b) has no 0.0.0.0/0 route to a NAT gateway" in text
     assert "dbSubnetIds: subnets span 1 availability zone (eu-west-1a); at least 2 are required" in text
 
 
 def test_network_checks_subnet_not_in_vpc():
     stub = _healthy_stub()
-    problems = check_network(stub, _ctx(appSubnetIds=["subnet-0b01", "subnet-0fff"], dbSubnetIds=None))
-    assert any("appSubnetIds: subnet subnet-0fff is not in VPC vpc-0abc1234" in p for p in problems), problems
+    problems = check_network(stub, _ctx(appSubnetIds=["subnet-0b010000", "subnet-0fff0000"], dbSubnetIds=None))
+    assert any("appSubnetIds: subnet subnet-0fff0000 is not in VPC vpc-0abc1234" in p for p in problems), problems
 
 
 def test_run_network_checks_raises_with_every_problem():
@@ -259,7 +259,7 @@ def test_main_skips_checks_by_flag_or_context():
     assert main([], app=make_app(skipNetworkChecks="true"), ec2_client=Boom()) is not None
 
 
-def test_main_synthesizes_ecr_and_data_stacks():
+def test_main_synthesizes_ecr_and_data_stacks():  # plus Task 13's stacks
     assembly = main([], app=make_app(), ec2_client=_healthy_stub())
     names = {s.stack_name for s in assembly.stacks}
-    assert names == {"DbOpsEcr", "DbOpsData"}
+    assert {"DbOpsEcr", "DbOpsData"} <= names

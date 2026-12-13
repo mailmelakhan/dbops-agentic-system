@@ -76,7 +76,7 @@ def test_rds_spec():
     )
     t.resource_count_is("AWS::SecretsManager::RotationSchedule", 0)
     # subnet group on the db subnets
-    t.has_resource_properties("AWS::RDS::DBSubnetGroup", {"SubnetIds": ["subnet-0c01", "subnet-0c02"]})
+    t.has_resource_properties("AWS::RDS::DBSubnetGroup", {"SubnetIds": ["subnet-0c010000", "subnet-0c020000"]})
     assert data.db_secret.secret_arn == data.db.secret.secret_arn
 
 
@@ -94,7 +94,9 @@ def test_rds_has_no_dbops_managed_tag():
         template = stack.template
         for logical_id, res in template.get("Resources", {}).items():
             assert MANAGED_TAG not in _tags_of(res), f"{stack.stack_name}/{logical_id} carries {MANAGED_TAG}"
-            assert MANAGED_TAG not in json.dumps(res), f"{stack.stack_name}/{logical_id} mentions {MANAGED_TAG}"
+            # DbOpsApp names the tag legitimately: the services' DBOPS_SCOPE_TAG_KEY and the IAM conditions.
+            if stack.stack_name != "DbOpsApp":
+                assert MANAGED_TAG not in json.dumps(res), f"{stack.stack_name}/{logical_id} mentions {MANAGED_TAG}"
     assert MANAGED_TAG not in (Path(__file__).parents[1] / "app.py").read_text()
 
 

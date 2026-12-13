@@ -16,10 +16,13 @@ ACCOUNT = "111111111111"
 REGION = "eu-west-1"
 VPC_ID = "vpc-0abc1234"
 
-PUBLIC = ["subnet-0a01", "subnet-0a02"]
-APP = ["subnet-0b01", "subnet-0b02"]
-DB = ["subnet-0c01", "subnet-0c02"]
+PUBLIC = ["subnet-0a010000", "subnet-0a020000"]
+APP = ["subnet-0b010000", "subnet-0b020000"]
+DB = ["subnet-0c010000", "subnet-0c020000"]
 AZS = ["eu-west-1a", "eu-west-1b"]
+
+QUEUE_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/dbops-health-alerts"
+TOPIC_ARN = f"arn:aws:sns:{REGION}:{ACCOUNT}:dbops-health-alerts"
 
 VPC_LOOKUP_KEY = (
     f"vpc-provider:account={ACCOUNT}:filter.vpc-id={VPC_ID}:region={REGION}:returnAsymmetricSubnets=true"
@@ -69,6 +72,8 @@ def base_context(**overrides) -> dict:
         "appSubnetIds": list(APP),
         "dbSubnetIds": list(DB),
         "imageTag": "abc123",
+        "healthAlertsQueueUrls": {REGION: QUEUE_URL},
+        "healthAlertsTopicArn": TOPIC_ARN,
         VPC_LOOKUP_KEY: FAKE_VPC,
     }
     for key, value in overrides.items():
