@@ -270,15 +270,18 @@ def test_smoke_environment(template):
     assert env["OPS_TOPIC_ARN"] == f"arn:aws:sns:{REGION}:{ACCOUNT}:dbops-ops-alerts"
     assert env["COGNITO_HOST"] == f"dbops-{ACCOUNT}.auth.{REGION}.amazoncognito.com"
     assert env["DBOPS_PUBLIC_HOST"] == ""  # no certificate in the default context: the ALB check is skipped
+    assert env["DBOPS_SELF_SIGNED"] == "false"
 
 
 def test_smoke_public_host_follows_the_context():
     app = make_app(certificateArn=f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/abc", lbDnsName="lb.example.com")
     t = Template.from_stack(build_stacks(app, DbOpsContext.from_app(app))["pipeline"])
     assert _env(_stage_project(t, "Smoke"))["DBOPS_PUBLIC_HOST"] == "lb.example.com"
+    assert _env(_stage_project(t, "Smoke"))["DBOPS_SELF_SIGNED"] == "true"  # smoke.sh may use curl -k
     app = make_app(domainName="dbops.example.com", hostedZoneId="Z123ABC")
     t = Template.from_stack(build_stacks(app, DbOpsContext.from_app(app))["pipeline"])
     assert _env(_stage_project(t, "Smoke"))["DBOPS_PUBLIC_HOST"] == "dbops.example.com"
+    assert _env(_stage_project(t, "Smoke"))["DBOPS_SELF_SIGNED"] == "false"  # a real certificate: verify TLS
 
 
 def test_no_codebuild_project_in_a_public_subnet(template):

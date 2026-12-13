@@ -436,6 +436,31 @@ def test_smoke_skips_alb_check_without_certificate(fakes):
     assert not fakes.calls("curl")
 
 
+def test_smoke_verifies_tls_with_a_domain(fakes):
+    """With domainName the certificate is a real ACM one: the ALB check must verify TLS (final review item 7)."""
+    _smoke_setup(fakes)
+    r = fakes.run("smoke.sh", env={**SMOKE_ENV, "DBOPS_SELF_SIGNED": "false"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    (curl,) = fakes.calls("curl")
+    assert "-k" not in curl and "--insecure" not in curl
+
+
+def test_smoke_verifies_tls_by_default(fakes):
+    _smoke_setup(fakes)
+    r = fakes.run("smoke.sh", env=SMOKE_ENV)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (curl,) = fakes.calls("curl")
+    assert "-k" not in curl and "--insecure" not in curl
+
+
+def test_smoke_skips_tls_verification_only_for_the_self_signed_certificate(fakes):
+    _smoke_setup(fakes)
+    r = fakes.run("smoke.sh", env={**SMOKE_ENV, "DBOPS_SELF_SIGNED": "true"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    (curl,) = fakes.calls("curl")
+    assert "-k" in curl
+
+
 # --------------------------------------------------------------------------- service_pins.sh (R6/R7)
 
 

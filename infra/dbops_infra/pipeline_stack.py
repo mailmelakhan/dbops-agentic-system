@@ -133,6 +133,8 @@ class DbOpsPipeline(cdk.Stack):
                 "OPS_TOPIC_ARN": self._arn("sns", TOPIC_NAME),
                 "COGNITO_HOST": f"{domain_prefix(ctx)}.auth.{region}.amazoncognito.com",
                 "DBOPS_PUBLIC_HOST": ctx.public_host or "",  # empty: no certificate yet, skip the ALB check
+                # only the self-signed step (certificateArn + lbDnsName, no domainName) skips TLS verification
+                "DBOPS_SELF_SIGNED": "true" if ctx.public_host and not ctx.domain_name else "false",
             })),
         }
         self._grant(ecr)

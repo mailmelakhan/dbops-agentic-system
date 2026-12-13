@@ -75,8 +75,13 @@ if [[ -z ${DBOPS_PUBLIC_HOST:-} ]]; then
   echo "no certificate configured: skipping the load balancer check (port 80 only answers 503 Not ready)"
 else
   : "${COGNITO_HOST:?COGNITO_HOST is required}"
-  # -k: the self-signed step's certificate; this checks the sign-in redirect, not TLS
-  result=$(curl -k -s -o /dev/null --max-time 20 -w '%{http_code} %{redirect_url}' "https://$DBOPS_PUBLIC_HOST/") \
+  # -k only for the self-signed step's certificate (DBOPS_SELF_SIGNED=true); with domainName, TLS is verified
+  insecure=()
+  if [[ ${DBOPS_SELF_SIGNED:-false} == true ]]; then
+    insecure=(-k)
+  fi
+  result=$(curl ${insecure[@]+"${insecure[@]}"} -s -o /dev/null --max-time 20 -w '%{http_code} %{redirect_url}' \
+    "https://$DBOPS_PUBLIC_HOST/") \
     || result="curl failed ($?)"
   code=${result%% *}
   location=${result#* }
