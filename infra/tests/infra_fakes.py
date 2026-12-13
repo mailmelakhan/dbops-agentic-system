@@ -24,6 +24,10 @@ AZS = ["eu-west-1a", "eu-west-1b"]
 QUEUE_URL = f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/dbops-health-alerts"
 TOPIC_ARN = f"arn:aws:sns:{REGION}:{ACCOUNT}:dbops-health-alerts"
 
+SERVICE_NAMES = ("frontend", "agent-api", "executor", "health-analytics")
+# The revisions the services run now (context serviceTaskDefinitionArns); the default test path is the pinned one.
+PINNED_ARNS = {n: f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/dbops-{n}:7" for n in SERVICE_NAMES}
+
 VPC_LOOKUP_KEY = (
     f"vpc-provider:account={ACCOUNT}:filter.vpc-id={VPC_ID}:region={REGION}:returnAsymmetricSubnets=true"
 )
@@ -74,6 +78,7 @@ def base_context(**overrides) -> dict:
         "imageTag": "abc123",
         "healthAlertsQueueUrls": {REGION: QUEUE_URL},
         "healthAlertsTopicArn": TOPIC_ARN,
+        "serviceTaskDefinitionArns": dict(PINNED_ARNS),
         VPC_LOOKUP_KEY: FAKE_VPC,
     }
     for key, value in overrides.items():

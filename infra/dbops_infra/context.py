@@ -6,6 +6,7 @@ strings), so lists accept a JSON list or a comma-separated string, and booleans 
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -35,7 +36,12 @@ CONTEXT_KEYS = (
     "healthAlertsQueueUrls",
     "healthAlertsTopicArn",
     "wafRateBlock",
+    "serviceTaskDefinitionArns",
+    "bootstrap",
 )
+
+# The four ECS services; serviceTaskDefinitionArns must name a revision for each (ruling R6).
+SERVICE_NAMES = ("frontend", "agent-api", "executor", "health-analytics")
 
 _ACCOUNT = re.compile(r"^\d{12}$")
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
@@ -45,6 +51,9 @@ _ZONE = re.compile(r"^Z[A-Z0-9]+$")
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 _IMAGE_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _ACM_ARN = re.compile(r"^arn:aws[a-z-]*:acm:[a-z0-9-]+:\d{12}:certificate/[A-Za-z0-9-]+$")
+_TASK_DEF_ARN = re.compile(
+    r"^arn:aws[a-z-]*:ecs:(?P<region>[a-z0-9-]+):(?P<account>\d{12}):task-definition/(?P<family>[A-Za-z0-9_-]+):\d+$"
+)
 _SNS_ARN = re.compile(r"^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]+$")
 
 
@@ -66,6 +75,9 @@ class DbOpsContext:
     health_alerts_queue_urls: dict[str, str] = field(default_factory=dict)
     health_alerts_topic_arn: str | None = None
     waf_rate_block: bool = False
+    # service -> the task-definition revision ARN it runs now (pins the service; see app_stack.py)
+    service_task_definition_arns: dict[str, str] = field(default_factory=dict)
+    bootstrap: bool = False
 
     @property
     def env(self) -> cdk.Environment:
@@ -116,6 +128,13 @@ class DbOpsContext:
         topic_arn = check("healthAlertsTopicArn", lambda k, v: _pattern(k, v, _SNS_ARN, "an SNS topic ARN",
                                                                         required=False))
         waf_rate_block = check("wafRateBlock", lambda k, v: _bool(k, v, default=False))
+        pins = check("serviceTaskDefinitionArns", _task_definition_pins)
+        bootstrap = check("bootstrap", lambda k, v: _bool(k, v, default=False))
+        if pins and account and region:
+            for service, arn in pins.items():
+                m = _TASK_DEF_ARN.match(arn)
+                if (m["region"], m["account"]) != (region, account):
+                    problems.append(f"serviceTaskDefinitionArns: {service}'s ARN is not in {account}/{region}: {arn}")
 
         if problems:
             raise ValueError("Bad or missing CDK context values:\n  - " + "\n  - ".join(problems))
@@ -137,6 +156,8 @@ class DbOpsContext:
             health_alerts_queue_urls=queue_urls or {},
             health_alerts_topic_arn=topic_arn,
             waf_rate_block=waf_rate_block,
+            service_task_definition_arns=pins or {},
+            bootstrap=bootstrap,
         )
 
 
@@ -223,3 +244,30 @@ def _queue_urls(key: str, value: Any) -> dict[str, str] | None:
         if not _REGION.match(str(region)) or not str(url).startswith("https://"):
             raise ValueError(f"{key}: bad entry {region}={url}")
     return {str(r): str(u) for r, u in value.items()}
+
+
+def _task_definition_pins(key: str, value: Any) -> dict[str, str] | None:
+    """``{"frontend": arn, "agent-api": arn, "executor": arn, "health-analytics": arn}``, or that map as a JSON
+    string (``-c``). All four or none: a partial map would leave a service free to roll to the newest revision."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            raise ValueError(f"{key}: not a JSON object: {value!r}") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{key}: expected a service -> task-definition ARN mapping, got {value!r}")  # noqa: TRY004 - from_app's contract is ValueError naming the key
+    unknown = sorted(set(value) - set(SERVICE_NAMES))
+    missing = [s for s in SERVICE_NAMES if s not in value]
+    if unknown or missing:
+        raise ValueError(f"{key}: needs exactly {', '.join(SERVICE_NAMES)}"
+                         + (f"; missing {', '.join(missing)}" if missing else "")
+                         + (f"; unknown {', '.join(unknown)}" if unknown else ""))
+    for service, arn in value.items():
+        m = _TASK_DEF_ARN.match(str(arn))
+        if not m:
+            raise ValueError(f"{key}: {service}: {arn!r} is not a task-definition revision ARN")
+        if m["family"] != f"dbops-{service}":
+            raise ValueError(f"{key}: {service}: {arn!r} is not a revision of family dbops-{service}")
+    return {s: str(value[s]) for s in SERVICE_NAMES}

@@ -49,6 +49,8 @@ def test_client_token_validity_12h_code_flow_secret():
     assert props["AllowedOAuthFlowsUserPoolClient"] is True
     assert sorted(props["AllowedOAuthScopes"]) == ["email", "openid", "profile"]
     assert props["SupportedIdentityProviders"] == ["COGNITO"]
+    # the minimum the load balancer needs: no SRP, custom or password auth
+    assert props["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"]
     validity = {k: props[k] for k in ("AccessTokenValidity", "IdTokenValidity", "RefreshTokenValidity")}
     units = props["TokenValidityUnits"]
     in_minutes = {

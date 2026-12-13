@@ -82,6 +82,12 @@ def check_service_context(ctx: DbOpsContext) -> None:
     if missing:
         problems.append(f"healthAlertsQueueUrls: no queue URL for region(s) {', '.join(missing)} "
                         "(the QueueUrl output of infra/health-alerts.yaml in each region)")
+    if not ctx.service_task_definition_arns and not ctx.bootstrap:
+        problems.append(
+            "serviceTaskDefinitionArns: missing; give the task-definition revision ARN each service runs now "
+            '(-c serviceTaskDefinitionArns=\'{"frontend": "arn:...", ...}\'), or -c bootstrap=true for the first '
+            "deploy (services are created with 0 tasks until the pipeline has migrated the database)"
+        )
     if problems:
         raise ValueError("Bad or missing CDK context values for DbOpsApp:\n  - " + "\n  - ".join(problems))
 

@@ -11,7 +11,7 @@ from aws_cdk.assertions import Template
 from dbops_infra.context import DbOpsContext
 from dbops_infra.main import build_stacks, main
 from dbops_infra.policies import COGNITO_ADMIN_ACTIONS, policy_document
-from infra_fakes import ACCOUNT, QUEUE_URL, REGION, TOPIC_ARN, make_app
+from infra_fakes import ACCOUNT, PINNED_ARNS, QUEUE_URL, REGION, TOPIC_ARN, make_app
 
 REPO = Path(__file__).parents[2]
 SERVICES = ("frontend", "agent-api", "executor", "health-analytics")
@@ -276,7 +276,10 @@ def test_secrets_are_ecs_secrets_not_env(template):
     assert len(generated) == 1
 
 
-def test_execution_roles_read_only_their_own_secrets(template):
+def test_execution_roles_read_only_their_own_secrets(built, template):
+    stacks, _ = built
+    data = stacks["data"]
+    db_secret_lid = data.get_logical_id(data.db_secret.node.default_child)
     token_lid = next(lid for lid, r in template.find_resources("AWS::SecretsManager::Secret").items()
                      if "GenerateSecretString" in r["Properties"])
     for service in (*SERVICES, "migrate"):
@@ -284,6 +287,8 @@ def test_execution_roles_read_only_their_own_secrets(template):
         text = json.dumps(_policies_on_role(template, exec_lid))
         assert (token_lid in text) == (service in ("agent-api", "health-analytics")), service
         assert ("dbops/llm-api-key" in text) == (service == "agent-api"), service
+        # the RDS secret (a weak cross-stack reference to DbOpsData's secret): DB clients only, never the frontend
+        assert (db_secret_lid in text) == (service != "frontend"), service
 
 
 def test_frontend_gets_no_internal_or_service_token(template):
@@ -395,27 +400,75 @@ def test_backend_ingress_only_from_callers(built, template):
 # --------------------------------------------------------------------------- revisions, logs, outputs
 
 
+def _app_template(**overrides) -> Template:
+    app = make_app(**overrides)
+    return Template.from_stack(build_stacks(app, DbOpsContext.from_app(app))["app"])
+
+
 def test_service_keeps_task_definition_on_update():
-    """CloudFormation sees a constant TaskDefinition (the family name) on each service, so a deploy with a new
-    imageTag registers a new revision without rolling the service; the pipeline rolls it with update-service."""
-
-    def synth(tag: str) -> Template:
-        app = make_app(imageTag=tag)
-        return Template.from_stack(build_stacks(app, DbOpsContext.from_app(app))["app"])
-
-    before, after = synth("aaa111"), synth("bbb222")
+    """Ruling R6: each service is pinned to the revision ARN it runs now, so a deploy with a new imageTag (or any
+    CloudFormation update or rollback of the service) re-sends that revision; the new one is only registered."""
+    before, after = _app_template(imageTag="aaa111"), _app_template(imageTag="bbb222")
     for name in SERVICES:
         lid, svc = _services(before)[name]
-        assert svc["Properties"]["TaskDefinition"] == f"dbops-{name}", name
-        # created after its task definition, even without a Ref
-        td_lid = next(k for k, r in before.find_resources("AWS::ECS::TaskDefinition").items()
-                      if r["Properties"]["Family"] == f"dbops-{name}")
-        assert td_lid in svc["DependsOn"], name
+        assert svc["Properties"]["TaskDefinition"] == PINNED_ARNS[name], name  # verbatim, not a Ref
+        assert svc["Properties"]["DesiredCount"] == SIZES[name][0], name
         assert _services(after)[name] == (lid, svc), name  # nothing in the service changes with the image
         assert json.dumps(_container(before, name)["Image"]) != json.dumps(_container(after, name)["Image"])
-    # replaced revisions stay ACTIVE, so a running service and a circuit-breaker rollback can still use them
+    # replaced revisions stay ACTIVE, so a pinned service, its updates and a rollback can still use them
     for lid, res in before.find_resources("AWS::ECS::TaskDefinition").items():
         assert res["UpdateReplacePolicy"] == "Retain" and res["DeletionPolicy"] == "Retain", lid
+
+
+def test_bootstrap_creates_services_with_zero_tasks_on_the_new_revision():
+    t = _app_template(serviceTaskDefinitionArns=None, bootstrap=True)
+    td_ids = {r["Properties"]["Family"]: lid for lid, r in t.find_resources("AWS::ECS::TaskDefinition").items()}
+    for name in SERVICES:
+        props = _services(t)[name][1]["Properties"]
+        assert props["DesiredCount"] == 0, name
+        assert props["TaskDefinition"] == {"Ref": td_ids[f"dbops-{name}"]}, name
+    # the real counts are outputs for DeployServices
+    outputs = t.to_json()["Outputs"]
+    for name in SERVICES:
+        key = name.title().replace("-", "") + "DesiredCount"
+        assert outputs[key]["Value"] == str(SIZES[name][0]), name
+
+
+def test_pins_win_over_bootstrap():
+    t = _app_template(bootstrap=True)
+    for name in SERVICES:
+        props = _services(t)[name][1]["Properties"]
+        assert props["TaskDefinition"] == PINNED_ARNS[name] and props["DesiredCount"] == SIZES[name][0], name
+
+
+def test_synth_fails_without_pins_or_bootstrap(capsys):
+    app = make_app(serviceTaskDefinitionArns=None)
+    with pytest.raises(ValueError, match="serviceTaskDefinitionArns.*bootstrap=true"):
+        build_stacks(app, DbOpsContext.from_app(app))
+    with pytest.raises(SystemExit):
+        main(["--skip-network-checks"], app=make_app(serviceTaskDefinitionArns=None, bootstrap="false"))
+    assert "bootstrap=true" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("pins", "message"),
+    [
+        ({k: v for k, v in PINNED_ARNS.items() if k != "executor"}, "missing executor"),
+        ({**PINNED_ARNS, "mock": PINNED_ARNS["frontend"]}, "unknown mock"),
+        ({**PINNED_ARNS, "executor": PINNED_ARNS["frontend"]}, "family dbops-executor"),
+        ({**PINNED_ARNS, "executor": "dbops-executor:3"}, "not a task-definition revision ARN"),
+        ({**PINNED_ARNS, "executor": PINNED_ARNS["executor"].replace(ACCOUNT, "222222222222")}, "not in"),
+        ("not json", "not a JSON object"),
+    ],
+)
+def test_bad_pin_maps_fail(pins, message):
+    with pytest.raises(ValueError, match=message):
+        DbOpsContext.from_app(make_app(serviceTaskDefinitionArns=pins))
+
+
+def test_pins_accept_a_json_string_from_the_command_line():
+    ctx = DbOpsContext.from_app(make_app(serviceTaskDefinitionArns=json.dumps(PINNED_ARNS), bootstrap="true"))
+    assert ctx.service_task_definition_arns == PINNED_ARNS and ctx.bootstrap is True
 
 
 def test_log_groups_30_days(template):
@@ -431,12 +484,15 @@ def test_log_groups_30_days(template):
 
 def test_outputs_for_the_pipeline(template):
     outputs = template.to_json()["Outputs"]
-    values = {k: v["Value"] for k, v in outputs.items()}
+    td_ids = {r["Properties"]["Family"]: lid for lid, r in template.find_resources("AWS::ECS::TaskDefinition").items()}
     for name in SERVICES:
-        assert f"dbops-{name}" in values.values(), name
-    assert "dbops-migrate" in values.values()
-    assert any("ClusterName" in k for k in values)
-    assert any("MigrateSecurityGroup" in k for k in values)
+        key = name.title().replace("-", "")
+        # the revision this run registered (not the pinned one), and the count to deploy it at
+        assert outputs[f"{key}TaskDefinitionArn"]["Value"] == {"Ref": td_ids[f"dbops-{name}"]}, name
+        assert outputs[f"{key}DesiredCount"]["Value"] == str(SIZES[name][0]), name
+        assert outputs[f"{key}ServiceName"]["Value"], name
+    assert outputs["MigrateTaskDefinitionArn"]["Value"] == {"Ref": td_ids["dbops-migrate"]}
+    assert outputs["ClusterName"]["Value"] and outputs["MigrateSecurityGroupId"]["Value"]
 
 
 def test_main_synthesizes_all_stacks():

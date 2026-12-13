@@ -58,7 +58,7 @@ def test_context_defaults_and_cli_strings():
 def test_context_account_region_from_cdk_default_env(monkeypatch):
     monkeypatch.setenv("CDK_DEFAULT_ACCOUNT", "222222222222")
     monkeypatch.setenv("CDK_DEFAULT_REGION", "us-east-1")
-    ctx = DbOpsContext.from_app(make_app(account=None, region=None))
+    ctx = DbOpsContext.from_app(make_app(account=None, region=None, serviceTaskDefinitionArns=None))
     assert (ctx.account, ctx.region) == ("222222222222", "us-east-1")
     monkeypatch.delenv("CDK_DEFAULT_ACCOUNT")
     with pytest.raises(ValueError, match="account"):

@@ -29,5 +29,12 @@
     "us-east-1": "https://sqs.us-east-1.amazonaws.com/123456789012/dbops-health-alerts"
   },
   "healthAlertsTopicArn": "arn:aws:sns:eu-west-1:123456789012:dbops-health-alerts",
-  "wafRateBlock": false
+  "wafRateBlock": false,
+  "serviceTaskDefinitionArns": {
+    "frontend": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-frontend:1",
+    "agent-api": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-agent-api:1",
+    "executor": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-executor:1",
+    "health-analytics": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-health-analytics:1"
+  },
+  "bootstrap": false
 }

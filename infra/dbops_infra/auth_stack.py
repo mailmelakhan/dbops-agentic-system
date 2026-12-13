@@ -82,6 +82,8 @@ class DbOpsAuth(cdk.Stack):
             enable_token_revocation=True,
         )
         self.cfn_client: cognito.CfnUserPoolClient = self.client.node.default_child
+        # The load balancer only uses the hosted-UI code flow and refresh; no SRP, custom or password auth.
+        self.cfn_client.add_property_override("ExplicitAuthFlows", ["ALLOW_REFRESH_TOKEN_AUTH"])
 
         for group in ROLE_GROUPS:
             cognito.CfnUserPoolGroup(

@@ -2,13 +2,18 @@
 Fargate services, the ``dbops-migrate`` task definition, task and execution roles, secrets and log groups.
 Task 14 adds the load balancer and WAF in front of the frontend.
 
-Task-definition revisions (deployment design §6, "Ordering"): each service's ``TaskDefinition`` property is the
-task-definition *family name*, not the revision ARN. ECS resolves a bare family to its latest ACTIVE revision when
-the service is created, and CloudFormation sees a constant value afterwards, so ``cdk deploy`` with a new
-``imageTag`` registers a new revision without rolling any service. The pipeline's DeployServices stage then runs
-``aws ecs update-service --task-definition <family>`` (the families are stack outputs) after Migrate. Replaced
-revisions are retained (not deregistered), so the revision a service still runs stays ACTIVE for scaling and for a
-circuit-breaker rollback.
+Task-definition revisions (ruling R6): CloudFormation must never move a service to a new revision; the pipeline
+does that after Migrate (deployment design §6, "Ordering"). Two modes, chosen by context:
+
+- ``serviceTaskDefinitionArns`` (the normal case): each service's ``TaskDefinition`` is the pinned revision ARN it
+  runs now, so any CloudFormation update or rollback of the service re-sends that same revision. New revisions are
+  still registered (the task definitions are ordinary resources), and their ARNs are stack outputs.
+- ``bootstrap=true`` (first deploy, no pins): services reference the new revision but are created with
+  ``DesiredCount`` 0, so nothing runs against the not-yet-migrated database; DeployServices sets the real counts
+  (the ``<Svc>DesiredCount`` outputs) after Migrate.
+
+Pins win when both are given. Replaced revisions are retained (not deregistered), so a pinned revision stays
+ACTIVE for scaling, updates and circuit-breaker rollbacks.
 """
 
 from __future__ import annotations
@@ -216,7 +221,7 @@ class DbOpsApp(cdk.Stack):
             memory_limit_mib=memory,
             task_role=role,
         )
-        # Keep replaced revisions ACTIVE: a service keeps running its revision until the pipeline rolls it.
+        # Keep replaced revisions ACTIVE: a service stays pinned to its revision until the pipeline rolls it.
         task_def.node.default_child.apply_removal_policy(cdk.RemovalPolicy.RETAIN)
         task_def.add_container(
             container_name,
@@ -261,18 +266,23 @@ class DbOpsApp(cdk.Stack):
             max_healthy_percent=spec.max_healthy_percent,
             service_connect_configuration=ecs.ServiceConnectProps(services=sc_services),
         )
-        # Escape hatch (module docstring): a constant family name instead of the revision ARN, with an explicit
-        # dependency because the Ref that used to order creation is gone.
         cfn_service: ecs.CfnService = service.node.default_child
-        cfn_service.add_property_override("TaskDefinition", spec.family)
-        cfn_service.add_resource_dependency(task_def.node.default_child)
+        pinned = self.ctx.service_task_definition_arns.get(spec.name)
+        if pinned:
+            # Escape hatch (module docstring): the revision the service runs now, never the new one.
+            cfn_service.add_property_override("TaskDefinition", pinned)
+        elif self.ctx.bootstrap:
+            cfn_service.add_property_override("DesiredCount", 0)
         return service
 
     def _outputs(self) -> None:
+        """What DeployServices needs to roll exactly the revisions this run registered."""
         cdk.CfnOutput(self, "ClusterName", value=self.cluster.cluster_name)
         for spec in SPECS:
-            cdk.CfnOutput(self, f"{_camel(spec.name)}ServiceName", value=self.services[spec.name].service_name)
-            cdk.CfnOutput(self, f"{_camel(spec.name)}TaskDefinitionFamily", value=spec.family)
-        cdk.CfnOutput(self, "MigrateTaskDefinitionFamily", value=MIGRATE_FAMILY)
+            name = _camel(spec.name)
+            cdk.CfnOutput(self, f"{name}ServiceName", value=self.services[spec.name].service_name)
+            cdk.CfnOutput(self, f"{name}TaskDefinitionArn", value=self.task_definitions[spec.name].task_definition_arn)
+            cdk.CfnOutput(self, f"{name}DesiredCount", value=str(spec.desired))
+        cdk.CfnOutput(self, "MigrateTaskDefinitionArn", value=self.migrate_task_definition.task_definition_arn)
         cdk.CfnOutput(self, "MigrateSecurityGroupId", value=self.migrate_security_group.security_group_id)
         cdk.CfnOutput(self, "AppSubnetIds", value=",".join(s.subnet_id for s in self.network.app_subnets))
