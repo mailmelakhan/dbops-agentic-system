@@ -44,7 +44,10 @@ CLUSTER_NAME = "dbops"  # app_stack.DbOpsApp's cluster
 APP_STACK_NAME = "DbOpsApp"
 ALL_STACKS = ("DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp", "DbOpsPipeline")
 # The one-off tasks' roles (app_stack.py names them), the only roles the pipeline may pass (fix I6).
-TASK_ROLES = {family: (f"{family}-task", f"{family}-exec") for family in ("dbops-migrate", "dbops-smoke")}
+# The four services' roles too: DeployServices' UpdateService to a new task definition passes them.
+SERVICE_FAMILIES = tuple(f"dbops-{name}" for name in SERVICE_NAMES)
+TASK_ROLES = {family: (f"{family}-task", f"{family}-exec")
+              for family in ("dbops-migrate", "dbops-smoke", *SERVICE_FAMILIES)}
 # Seconds: the scripts' wait for a one-off task, then for its stop; the projects' timeouts cover both (fix I5).
 TASK_TIMEOUTS = {"Migrate": (2400, 300), "Smoke": (600, 300)}
 CDK_QUALIFIER = "hnb659fds"  # the default `cdk bootstrap` qualifier
@@ -268,6 +271,8 @@ class DbOpsPipeline(cdk.Stack):
         # DeployServices: roll the four services.
         self._allow("DeployServices", ["cloudformation:DescribeStacks"], [app_stack])
         self._allow("DeployServices", ["ecs:UpdateService", "ecs:DescribeServices"], services)
+        for family in SERVICE_FAMILIES:
+            self._allow("DeployServices", *pass_roles(family))
 
         # Smoke: find the backends' task IPs, run dbops-smoke, alert.
         self._allow("Smoke", ["cloudformation:DescribeStacks"], [app_stack])

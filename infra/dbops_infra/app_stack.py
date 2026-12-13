@@ -158,6 +158,8 @@ class DbOpsApp(cdk.Stack):
                 cpu=spec.cpu,
                 memory=spec.memory,
                 role=role,
+                execution_role=self._one_off_role(f"{_camel(spec.name)}ExecutionRole", f"{spec.family}-exec",
+                                                  f"DB Ops {spec.name} task execution role"),
                 image=ecs.ContainerImage.from_ecr_repository(ecr.repos[spec.name], tag=ctx.image_tag),
                 environment=environment(spec, ctx, cognito=cognito_env, db=db_env),
                 secrets=secrets,
@@ -250,6 +252,7 @@ class DbOpsApp(cdk.Stack):
         role = iam.Role(
             self,
             f"{_camel(spec.name)}TaskRole",
+            role_name=f"{spec.family}-task",  # fixed: the pipeline's DeployServices passes exactly this role
             assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
             description=f"DB Ops {spec.name} task role",
             inline_policies=inline or None,
@@ -258,7 +261,8 @@ class DbOpsApp(cdk.Stack):
         return role
 
     def _one_off_role(self, construct_id: str, role_name: str, description: str) -> iam.Role:
-        """The pipeline's one-off tasks get fixed role names, so its iam:PassRole names exactly these (fix I6)."""
+        """Fixed role names, so the pipeline's iam:PassRole names exactly these (fix I6): the one-off tasks' roles,
+        and the services' execution roles (UpdateService to a new revision passes both of a service's roles)."""
         return iam.Role(self, construct_id, role_name=role_name, description=description,
                         assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"))
 

@@ -572,6 +572,10 @@ it deliberately. Never run `cdk context --clear`: it wipes the cache (re-run a l
 3. **Authorise the GitHub connection**: in the console, Developer Tools > Connections, open the pending connection created
    by `DbOpsPipeline` and complete the GitHub handshake. Then release the pipeline's failed first run.
 4. **LLM key**: put your provider key in Secrets Manager under `dbops/llm-api-key` (plain string).
+   **New account only:** also create the ECS service-linked role once, before the pipeline's first DeployInfra:
+   `aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com` (an error that the name "has been
+   taken" means it already exists). Otherwise the first ECS cluster can fail with "ECS Service Linked Role is not
+   ready"; create the role and retry the stage.
 5. **Health alerts**: deploy `infra/health-alerts.yaml` in each region you monitor (CloudFormation), and set its queue URL
    and topic outputs as `healthAlertsQueueUrls` and `healthAlertsTopicArn`.
 6. **Certificate**, see "Certificate and domain" below.

@@ -586,3 +586,14 @@ def test_main_synthesizes_all_stacks():
     assembly = main(["--skip-network-checks"], app=make_app())
     assert {s.stack_name for s in assembly.stacks} == {"DbOpsEcr", "DbOpsData", "DbOpsAuth", "DbOpsApp",
                                                        "DbOpsPipeline"}
+
+
+def test_service_roles_have_fixed_names(template):
+    """The pipeline's DeployServices may pass exactly these roles (pipeline_stack.TASK_ROLES), so they are named."""
+    for service in ("frontend", "agent-api", "executor", "health-analytics"):
+        td = _task_def(template, service)
+        roles = template.find_resources("AWS::IAM::Role")
+        task_role = roles[td["TaskRoleArn"]["Fn::GetAtt"][0]]["Properties"]
+        exec_role = roles[td["ExecutionRoleArn"]["Fn::GetAtt"][0]]["Properties"]
+        assert task_role["RoleName"] == f"dbops-{service}-task"
+        assert exec_role["RoleName"] == f"dbops-{service}-exec"

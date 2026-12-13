@@ -329,7 +329,7 @@ def test_per_stage_grants(template):
             "ecs:ListTasks"} <= _all_actions(template, "Migrate")
     assert "ecs:UpdateService" not in _all_actions(template, "Migrate")
     assert {"ecs:UpdateService", "ecs:DescribeServices"} <= _all_actions(template, "DeployServices")
-    assert not {"ecs:RunTask", "iam:PassRole"} & _all_actions(template, "DeployServices")
+    assert "ecs:RunTask" not in _all_actions(template, "DeployServices")
     build = _all_actions(template, "Build")
     assert {"cloudformation:GetTemplate", "cloudformation:DescribeStacks", "ssm:GetParameter"} <= build
     assert {"ecs:RunTask", "sns:Publish", "ecs:ListTasks"} <= _all_actions(template, "Smoke")
@@ -349,6 +349,19 @@ def test_run_task_and_pass_role_are_scoped(template):
                 passes += _resources(st)
         assert sorted(passes) == [f"arn:aws:iam::{ACCOUNT}:role/{family}-exec",
                                   f"arn:aws:iam::{ACCOUNT}:role/{family}-task"], stage
+
+
+def test_deploy_services_passes_exactly_the_four_services_roles(template):
+    """UpdateService to a new task definition needs iam:PassRole on its task and execution roles: exactly those,
+    only to ECS tasks; never the one-off tasks' roles."""
+    passes = []
+    for st in _role_statements(template, _stage_project(template, "DeployServices")):
+        if "iam:PassRole" in _actions(st):
+            assert st["Condition"] == {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+            passes += _resources(st)
+    services = ("frontend", "agent-api", "executor", "health-analytics")
+    assert sorted(passes) == sorted(f"arn:aws:iam::{ACCOUNT}:role/dbops-{s}-{kind}" for s in services
+                                    for kind in ("task", "exec"))
 
 
 def test_stage_timeouts_cover_the_task_wait(template):
