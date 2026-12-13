@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import aws_cdk as cdk
+import pytest
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk.assertions import Match, Template
 from dbops_infra.context import DbOpsContext
@@ -172,3 +173,45 @@ def test_rds_master_secret_retained_with_the_snapshot():
     ((_lid, secret),) = secrets.items()
     assert secret["DeletionPolicy"] == "Retain"
     assert secret["UpdateReplacePolicy"] == "Retain"
+
+
+def _rds_props(**overrides) -> dict:
+    app = make_app(**overrides)
+    data = DbOpsData(app, "DbOpsData", ctx=DbOpsContext.from_app(app))
+    return next(iter(Template.from_stack(data).find_resources("AWS::RDS::DBInstance").values()))["Properties"]
+
+
+def test_rds_backup_retention_from_context():
+    # AWS free-plan accounts reject retention above their limit; dbBackupRetentionDays lowers it.
+    assert _rds_props(dbBackupRetentionDays=1)["BackupRetentionPeriod"] == 1
+    assert _rds_props(dbBackupRetentionDays="3")["BackupRetentionPeriod"] == 3  # `-c key=value` is a string
+
+
+@pytest.mark.parametrize("bad", [0, 36, "seven", 1.5, True])
+def test_rds_backup_retention_rejects_bad_values(bad):
+    with pytest.raises(ValueError, match="dbBackupRetentionDays"):
+        DbOpsContext.from_app(make_app(dbBackupRetentionDays=bad))
+
+
+def test_free_plan_database_uses_free_tier_settings():
+    props = _rds_props(freePlan=True, dbBackupRetentionDays=None)
+    assert props["DBInstanceClass"] == "db.t4g.micro"
+    assert props["MultiAZ"] is False
+    assert props["AllocatedStorage"] == "20"
+    assert "MaxAllocatedStorage" not in props  # no storage autoscaling past the free 20 GB
+    assert props["BackupRetentionPeriod"] == 1
+    # an explicit retention still wins (within the account's limit)
+    assert _rds_props(freePlan="true", dbBackupRetentionDays=2)["BackupRetentionPeriod"] == 2
+
+
+def test_paid_plan_database_unchanged_by_default():
+    props = _rds_props(dbBackupRetentionDays=None)
+    assert props["DBInstanceClass"] == "db.t4g.medium"
+    assert props["MultiAZ"] is True
+    assert props["MaxAllocatedStorage"] == 100
+    assert props["BackupRetentionPeriod"] == 7
+
+
+def test_free_plan_flag_validated():
+    with pytest.raises(ValueError, match="freePlan"):
+        DbOpsContext.from_app(make_app(freePlan="yes"))

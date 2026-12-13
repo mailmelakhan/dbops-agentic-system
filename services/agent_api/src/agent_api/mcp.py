@@ -54,7 +54,7 @@ def server_parameters(settings: Settings, environ: Mapping[str, str] | None = No
     env = {k: environ[k] for k in _PASSTHROUGH_ENV if k in environ}
     if settings.aws_mcp_mode == "self-hosted":
         env["READ_OPERATIONS_ONLY"] = "true"
-        env["AWS_REGION"] = settings.aws_regions[0] if settings.aws_regions else "us-east-1"
+        env["AWS_REGION"] = settings.aws_regions[0] if settings.aws_regions else "us-east-2"
         return StdioServerParameters(command=SELF_HOSTED_BINARY, args=[], env=env)
     return StdioServerParameters(command=MCP_PROXY_BINARY, args=[settings.aws_mcp_endpoint], env=env)
 

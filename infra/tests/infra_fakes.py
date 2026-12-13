@@ -92,3 +92,20 @@ def base_context(**overrides) -> dict:
 def make_app(**overrides) -> cdk.App:
     return cdk.App(context=base_context(**overrides))
 
+
+# createVpc=true: no VPC or subnet keys, and the AZ lookup CDK makes for a new VPC, cached the way the CLI caches it.
+AZ_LOOKUP_KEY = f"availability-zones:account={ACCOUNT}:region={REGION}"
+NEW_VPC_OVERRIDES = {
+    "createVpc": True,
+    "vpcId": None,
+    "publicSubnetIds": None,
+    "appSubnetIds": None,
+    "dbSubnetIds": None,
+    VPC_LOOKUP_KEY: None,
+    AZ_LOOKUP_KEY: [*AZS, "eu-west-1c"],
+}
+
+
+def make_new_vpc_app(**overrides) -> cdk.App:
+    return make_app(**{**NEW_VPC_OVERRIDES, **overrides})
+

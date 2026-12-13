@@ -8,9 +8,9 @@ from aws_cdk.assertions import Match, Template
 from dbops_infra.checks import NetworkCheckError, check_network, run_network_checks
 from dbops_infra.context import DbOpsContext
 from dbops_infra.data_stack import DbOpsData
-from dbops_infra.main import main
+from dbops_infra.main import build_stacks, main
 from dbops_infra.network import import_network
-from infra_fakes import ACCOUNT, APP, DB, PUBLIC, REGION, VPC_ID, make_app
+from infra_fakes import ACCOUNT, APP, DB, PUBLIC, REGION, VPC_ID, make_app, make_new_vpc_app
 
 # --------------------------------------------------------------------------- context
 
@@ -59,7 +59,11 @@ def test_context_account_region_from_cdk_default_env(monkeypatch):
     monkeypatch.setenv("CDK_DEFAULT_ACCOUNT", "222222222222")
     monkeypatch.setenv("CDK_DEFAULT_REGION", "us-east-1")
     ctx = DbOpsContext.from_app(make_app(account=None, region=None, serviceTaskDefinitionArns=None))
-    assert (ctx.account, ctx.region) == ("222222222222", "us-east-1")
+    # the account follows the credentials; the region defaults to us-east-2, not to the CLI profile's region
+    assert (ctx.account, ctx.region) == ("222222222222", "us-east-2")
+    assert ctx.dbops_aws_regions == ("us-east-2",)
+    ctx = DbOpsContext.from_app(make_app(account=None, region="eu-west-1", serviceTaskDefinitionArns=None))
+    assert ctx.region == "eu-west-1"  # an explicit region still wins
     monkeypatch.delenv("CDK_DEFAULT_ACCOUNT")
     with pytest.raises(ValueError, match="account"):
         DbOpsContext.from_app(make_app(account=None))
@@ -263,3 +267,96 @@ def test_main_synthesizes_ecr_and_data_stacks():  # plus Task 13's stacks
     assembly = main([], app=make_app(), ec2_client=_healthy_stub())
     names = {s.stack_name for s in assembly.stacks}
     assert {"DbOpsEcr", "DbOpsData"} <= names
+
+
+# --------------------------------------------------------------------------- createVpc: DB Ops builds its own VPC
+
+
+def _new_vpc_stacks(**overrides) -> dict[str, cdk.Stack]:
+    app = make_new_vpc_app(**overrides)
+    return build_stacks(app, DbOpsContext.from_app(app))
+
+
+def test_context_create_vpc_needs_no_vpc_or_subnet_keys():
+    ctx = DbOpsContext.from_app(make_new_vpc_app())
+    assert ctx.create_vpc is True
+    assert ctx.vpc_id is None
+    assert ctx.public_subnet_ids == ctx.app_subnet_ids == ctx.db_subnet_ids == ()
+    assert ctx.vpc_cidr == "10.10.0.0/16"
+
+
+def test_context_create_vpc_rejects_existing_vpc_keys():
+    for key, value in (("vpcId", VPC_ID), ("publicSubnetIds", PUBLIC), ("appSubnetIds", APP), ("dbSubnetIds", DB)):
+        with pytest.raises(ValueError, match=f"{key}: not used with createVpc=true"):
+            DbOpsContext.from_app(make_new_vpc_app(**{key: value}))
+
+
+def test_context_vpc_cidr_validated():
+    assert DbOpsContext.from_app(make_new_vpc_app(vpcCidr="10.50.0.0/16")).vpc_cidr == "10.50.0.0/16"
+    for bad in ("10.50.0.0", "10.50.0.0/28", "300.1.0.0/16", "8.8.0.0/16"):
+        with pytest.raises(ValueError, match="vpcCidr"):
+            DbOpsContext.from_app(make_new_vpc_app(vpcCidr=bad))
+    with pytest.raises(ValueError, match="vpcCidr: only used with createVpc=true"):
+        DbOpsContext.from_app(make_app(vpcCidr="10.50.0.0/16"))
+
+
+def test_create_vpc_builds_two_az_vpc_with_one_nat_in_the_data_stack():
+    stacks = _new_vpc_stacks()
+    data = Template.from_stack(stacks["data"])
+    data.resource_count_is("AWS::EC2::VPC", 1)
+    data.has_resource_properties("AWS::EC2::VPC", {"CidrBlock": "10.10.0.0/16", "EnableDnsHostnames": True,
+                                                    "EnableDnsSupport": True})
+    data.resource_count_is("AWS::EC2::Subnet", 6)  # public, app and db in each of 2 AZs
+    data.resource_count_is("AWS::EC2::NatGateway", 1)
+    data.resource_count_is("AWS::EC2::InternetGateway", 1)
+    azs = {r["Properties"]["AvailabilityZone"] for r in data.find_resources("AWS::EC2::Subnet").values()}
+    assert azs == {"eu-west-1a", "eu-west-1b"}
+    # the free S3 gateway endpoint (ECR image layers skip the NAT); no paid interface endpoints by default
+    data.has_resource_properties("AWS::EC2::VPCEndpoint", {"VpcEndpointType": "Gateway"})
+    data.resource_count_is("AWS::EC2::VPCEndpoint", 1)
+    # nothing network-shaped in the app stack: it uses the data stack's VPC
+    app = Template.from_stack(stacks["app"])
+    app.resource_count_is("AWS::EC2::VPC", 0)
+    app.resource_count_is("AWS::EC2::Subnet", 0)
+
+
+def test_create_vpc_subnet_roles():
+    data_stack = _new_vpc_stacks()["data"]
+    net = data_stack.network
+    assert len(net.public_subnets) == len(net.app_subnets) == len(net.db_subnets) == 2
+    t = Template.from_stack(data_stack)
+    subnets = t.find_resources("AWS::EC2::Subnet")
+
+    def logical_ids(group: list) -> set[str]:
+        return {data_stack.get_logical_id(s.node.default_child) for s in group}
+
+    assert all(subnets[i]["Properties"]["MapPublicIpOnLaunch"] for i in logical_ids(net.public_subnets))
+    assert not any(subnets[i]["Properties"]["MapPublicIpOnLaunch"] for i in logical_ids(net.app_subnets))
+    # the database subnets are isolated: no default route at all
+    routes = t.find_resources("AWS::EC2::Route")
+    routed_tables = {str(r["Properties"]["RouteTableId"]) for r in routes.values()}
+    for s in net.db_subnets:
+        assert str(data_stack.resolve(s.route_table.route_table_id)) not in routed_tables
+    # the app subnets' default route goes to the NAT gateway
+    app_tables = {str(data_stack.resolve(s.route_table.route_table_id)) for s in net.app_subnets}
+    nat_routes = [r for r in routes.values() if "NatGatewayId" in r["Properties"]]
+    assert {str(r["Properties"]["RouteTableId"]) for r in nat_routes} == app_tables
+    # the database's subnet group is the db subnets
+    group = next(iter(t.find_resources("AWS::RDS::DBSubnetGroup").values()))
+    assert sorted(map(str, group["Properties"]["SubnetIds"])) == sorted(
+        str(data_stack.resolve(s.subnet_id)) for s in net.db_subnets
+    )
+
+
+def test_create_vpc_with_interface_endpoints_too():
+    data = Template.from_stack(_new_vpc_stacks(createVpcEndpoints=True)["data"])
+    data.resource_count_is("AWS::EC2::VPCEndpoint", 5)  # 4 interface endpoints + the S3 gateway endpoint
+
+
+def test_create_vpc_skips_the_network_checks():
+    class Boom:
+        def __getattr__(self, name):
+            raise AssertionError("network checks must not call EC2 when DB Ops creates the VPC")
+
+    assembly = main([], app=make_new_vpc_app(), ec2_client=Boom())
+    assert {s.stack_name for s in assembly.stacks} >= {"DbOpsData", "DbOpsApp"}

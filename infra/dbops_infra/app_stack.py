@@ -83,7 +83,8 @@ class DbOpsApp(cdk.Stack):
         check_service_context(ctx)
         super().__init__(scope, construct_id, env=ctx.env, **kwargs)
         self.ctx = ctx
-        self.network: Network = import_network(self, ctx)
+        # An imported VPC is looked up here too (plain IDs, no cross-stack reference); a created one is DbOpsData's.
+        self.network: Network = data.network if ctx.create_vpc else import_network(self, ctx)
         vpc = self.network.vpc
         app_subnets = ec2.SubnetSelection(subnets=self.network.app_subnets)
 

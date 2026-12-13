@@ -46,7 +46,7 @@ def load_settings(env: Mapping[str, str]) -> HealthSettings:
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
         scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
         scope_tag_value=env.get("DBOPS_SCOPE_TAG_VALUE", "true"),
-        aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-1")),
+        aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-2")),
         env_tag_key=env.get("DBOPS_ENV_TAG_KEY", "env"),
         poll_seconds=int(env.get("HEALTH_POLL_SECONDS", "300")),
         queue_urls=_queue_urls(env.get("HEALTH_ALERTS_QUEUE_URLS", "")),

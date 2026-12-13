@@ -38,7 +38,7 @@ def test_check_settings_empty_topic():
 
 
 def test_check_settings_ok():
-    check_settings(load_settings({"HEALTH_ALERTS_QUEUE_URLS": "us-east-1=https://q1", "HEALTH_ALERTS_TOPIC_ARN": "t"}))
+    check_settings(load_settings({"HEALTH_ALERTS_QUEUE_URLS": "us-east-2=https://q1", "HEALTH_ALERTS_TOPIC_ARN": "t"}))
 
 
 @pytest.mark.parametrize("env", [
@@ -58,3 +58,8 @@ def test_profiles_distinct_ok():
 @pytest.mark.parametrize("var", ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_WEB_IDENTITY_TOKEN_FILE"])
 def test_profiles_skipped_on_ecs(var):
     check_profiles({var: "/x"})
+
+
+def test_managed_regions_default_to_us_east_2():
+    s = load_settings({"HEALTH_ALERTS_QUEUE_URLS": "us-east-2=https://q", "HEALTH_ALERTS_TOPIC_ARN": "arn:aws:sns:us-east-2:111111111111:t"})
+    assert s.aws_regions == ("us-east-2",)

@@ -29,7 +29,8 @@ def users_file(tmp_path):
 @pytest.fixture
 def settings(users_file, tmp_path):
     return load_settings({"DBOPS_USERS_FILE": str(users_file), "DBOPS_SERVICE_TOKEN": TOKEN,
-                          "DATABASE_URL": f"sqlite:///{tmp_path / 'agent.db'}"})
+                          "DATABASE_URL": f"sqlite:///{tmp_path / 'agent.db'}",
+                          "DBOPS_AWS_REGIONS": "us-east-1"})  # the fakes' region, not the default
 
 
 @pytest.fixture

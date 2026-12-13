@@ -35,7 +35,7 @@ Alternatively pass environment variables explicitly. following example uses gemi
 
 ```bash
 AWS_PROFILE=default EXECUTOR_AWS_PROFILE=dbops-executor HEALTH_AWS_PROFILE=dbops-health \
-  HEALTH_ALERTS_QUEUE_URLS=us-east-1=<QueueUrl> HEALTH_ALERTS_TOPIC_ARN=<TopicArn> \
+  HEALTH_ALERTS_QUEUE_URLS=us-east-2=<QueueUrl> HEALTH_ALERTS_TOPIC_ARN=<TopicArn> \
   DBOPS_SERVICE_TOKEN=secret-token-value LLM_MODEL=gemini/gemini-3.1-flash-lite GEMINI_API_KEY=<your-api-key> \
   docker compose up --build
 ```
@@ -285,12 +285,12 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
 
    ```bash
    # home region: queue, dead-letter queue, rule and the SNS topic
-   aws cloudformation deploy --region us-east-1 --stack-name dbops-health-alerts \
+   aws cloudformation deploy --region us-east-2 --stack-name dbops-health-alerts \
      --template-file infra/health-alerts.yaml --parameter-overrides CreateTopic=true
    # each other managed region: queue, dead-letter queue and rule only
-   aws cloudformation deploy --region eu-west-1 --stack-name dbops-health-alerts \
+   aws cloudformation deploy --region <other-region> --stack-name dbops-health-alerts \
      --template-file infra/health-alerts.yaml
-   aws cloudformation describe-stacks --region us-east-1 --stack-name dbops-health-alerts \
+   aws cloudformation describe-stacks --region us-east-2 --stack-name dbops-health-alerts \
      --query 'Stacks[0].Outputs'
    ```
 
@@ -302,12 +302,12 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
    - queue policies that let only that rule send.
 
    Put the outputs in `.env`: `HEALTH_ALERTS_QUEUE_URLS` takes one `<region>=<QueueUrl>` pair per managed region,
-   comma-separated (`us-east-1=https://sqs...,eu-west-1=https://sqs...`), and `HEALTH_ALERTS_TOPIC_ARN` is the home
+   comma-separated (`us-east-2=https://sqs...,<other-region>=https://sqs...`), and `HEALTH_ALERTS_TOPIC_ARN` is the home
    stack's `TopicArn`. health-analytics refuses to start if a managed region has no queue or the topic is unset.
    Check `DeadLetterQueueUrl` now and then: messages there kept failing and need a look (and a redrive by hand).
    The template's own resources are created by the admin who deploys it, never by health-analytics.
 2. **Subscribe to the topic.** Alerts are plain-text SNS messages (subject: database, metric, level and state).
-   - **Email:** `aws sns subscribe --region us-east-1 --topic-arn <TopicArn> --protocol email
+   - **Email:** `aws sns subscribe --region us-east-2 --topic-arn <TopicArn> --protocol email
      --notification-endpoint dba-team@example.com`, then confirm from the email.
    - **SMS:** `--protocol sms --notification-endpoint +15555550100` (an account in the SMS sandbox can only text
      verified numbers).
@@ -319,7 +319,7 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
    after putting your home region and account ID into the topic ARN placeholder:
 
    ```bash
-   sed -e 's/HOME_REGION/us-east-1/' -e 's/ACCOUNT_ID/123456789012/' \
+   sed -e 's/HOME_REGION/us-east-2/' -e 's/ACCOUNT_ID/123456789012/' \
      services/health_analytics/iam-policy.json > health-policy.json
    aws iam put-user-policy --user-name dbops-health --policy-name dbops-health \
      --policy-document file://health-policy.json
@@ -377,8 +377,8 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
      `dbops-*`. An admin removes leftovers for databases that are gone:
 
      ```bash
-     aws cloudwatch describe-anomaly-detectors --region us-east-1 --namespace AWS/RDS --metric-name CPUUtilization
-     aws cloudwatch delete-anomaly-detector --region us-east-1 --single-metric-anomaly-detector \
+     aws cloudwatch describe-anomaly-detectors --region us-east-2 --namespace AWS/RDS --metric-name CPUUtilization
+     aws cloudwatch delete-anomaly-detector --region us-east-2 --single-metric-anomaly-detector \
        'Namespace=AWS/RDS,MetricName=CPUUtilization,Stat=Average,Dimensions=[{Name=DBInstanceIdentifier,Value=<gone-db>}]'
      ```
 
@@ -387,7 +387,7 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
 
    ```bash
    docker compose exec health-analytics python /app/scripts/smoke_health.py --health-url http://localhost:8000 \
-     --user lakhan --region us-east-1 --identifier my-tagged-db --force-alarm
+     --user lakhan --region us-east-2 --identifier my-tagged-db --force-alarm
    ```
 
    It waits up to 15 minutes for the database's alarms to appear in CloudWatch and on the panel. With
@@ -521,10 +521,17 @@ CodePipeline (`DbOpsPipeline`); you do not run `cdk deploy` by hand again.
 | `DbOpsApp` | The ECS cluster and four services, the ALB (Cognito sign-in, logout), WAF and the `dbops-ops-alerts` alarms |
 | `DbOpsPipeline` | The pipeline, its CodeBuild projects, the CodeConnections connection and the private bucket for `cdk diff` output |
 
-The **existing VPC is imported**, not created: `vpcId`, `publicSubnetIds` (ALB), `appSubnetIds` (tasks) and `dbSubnetIds`
+By default the **existing VPC is imported**, not created: `vpcId`, `publicSubnetIds` (ALB), `appSubnetIds` (tasks) and `dbSubnetIds`
 (database). The app needs NAT or VPC endpoints for egress. Network checks (subnets exist, are in different AZs, routes and
 so on) run before synth; skip them on a laptop with `-c skipNetworkChecks=true` (or `--skip-network-checks`). The pipeline
 does not honour the skip.
+
+**New account with no VPC:** set `"createVpc": true` and leave out `vpcId` and the three subnet keys. `DbOpsData` then
+creates a VPC (`vpcCidr`, default `10.10.0.0/16`) across 2 AZs with public subnets (ALB), private app subnets (tasks, out
+through **one** NAT gateway, about $37/month) and isolated database subnets, plus a free S3 gateway endpoint. `DbOpsApp`
+uses that VPC; the network checks are skipped. The AZ choice is cached in `cdk.context.json` on the first laptop synth,
+like the VPC lookup, so commit it. Switching an existing deployment between an imported and a created VPC replaces the
+database: decide before the first deploy.
 
 ### Context
 
@@ -532,18 +539,21 @@ Operator values live in `infra/cdk.context.json` (copy `infra/cdk.context.exampl
 
 | Key | What it is for |
 |---|---|
-| `account`, `region` | Target account and region (default: the CLI credentials' `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`) |
+| `account`, `region` | Target account (default: the CLI credentials' account) and region (default **`us-east-2`**, whatever region your CLI profile has) |
 | `vpcId`, `publicSubnetIds`, `appSubnetIds`, `dbSubnetIds` | The existing VPC and its subnets (at least 2 AZs; `dbSubnetIds` defaults to `appSubnetIds`) |
+| `createVpc`, `vpcCidr` | `true` makes DB Ops create its own VPC instead (then omit the four keys above); `vpcCidr` is its private IPv4 range, `/20` or larger (default `10.10.0.0/16`) |
 | `createVpcEndpoints` | `true` to create interface/gateway endpoints for AWS APIs (default `false`: use the VPC's NAT) |
 | `skipNetworkChecks` | `true` skips the pre-synth network checks (laptop only) |
 | `imageTag` | The image tag (commit SHA) to deploy; required by `DbOpsApp` |
 | `certificateArn` | ACM certificate for the HTTPS listener (self-signed at first, see below) |
 | `domainName`, `hostedZoneId` | The public host; CDK then issues its own certificate and, with `hostedZoneId`, the DNS records |
 | `lbDnsName` | The load balancer's DNS name; needed with `certificateArn` and no `domainName` so Cognito can send users back |
-| `dbopsAwsRegions` | Regions DB Ops manages RDS in (default: `region`) |
+| `dbopsAwsRegions` | Regions DB Ops manages RDS in (default: `region`, i.e. `us-east-2`) |
 | `llmModel` | LiteLLM model name (default `deepseek/deepseek-chat`) |
 | `healthAlertsQueueUrls`, `healthAlertsTopicArn` | Outputs of `infra/health-alerts.yaml` per region: region -> SQS URL map, and the SNS topic |
 | `wafRateBlock` | `true` makes the WAF rate rule block; it counts only until then |
+| `dbBackupRetentionDays` | Days of automated backups for DB Ops' database, 1-35 (default 7, or 1 with `freePlan`) |
+| `freePlan` | `true` on an AWS free-plan account: DB Ops' database becomes `db.t4g.micro`, Single-AZ, a fixed 20 GB, 1-day backups (no failover; about 1 GB of RAM) |
 | `serviceTaskDefinitionArns`, `serviceDesiredCounts`, `bootstrap` | Set per run by the pipeline (with `imageTag`): see below. Do not set them by hand, except `bootstrap=true` on the first deploy |
 
 **`infra/cdk.context.json` is committed on purpose.** It holds your values and the VPC lookup cache, which the pipeline's

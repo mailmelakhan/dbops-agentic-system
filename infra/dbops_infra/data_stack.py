@@ -12,12 +12,16 @@ from aws_cdk import aws_secretsmanager as secretsmanager
 from constructs import Construct
 
 from .context import DbOpsContext
-from .network import Network, add_vpc_endpoints, import_network
+from .network import Network, add_vpc_endpoints, create_network, import_network
 
 DB_PORT = 5432
 DB_USER = "dbops"
 DB_NAME = "dbops"
-ALLOCATED_STORAGE_GIB = 20  # grows to 100 GiB by storage autoscaling
+ALLOCATED_STORAGE_GIB = 20  # grows to MAX_STORAGE_GIB by storage autoscaling (not on a free-plan account)
+MAX_STORAGE_GIB = 100
+# freePlan=true: the instance class, Single-AZ and fixed 20 GiB an AWS free-plan account allows; the paid default
+# is the spec's t4g.medium Multi-AZ.
+INSTANCE_CLASS = {False: "t4g.medium", True: "t4g.micro"}
 
 
 class DbOpsData(cdk.Stack):
@@ -26,7 +30,8 @@ class DbOpsData(cdk.Stack):
     def __init__(self, scope: Construct, construct_id: str = "DbOpsData", *, ctx: DbOpsContext, **kwargs) -> None:
         super().__init__(scope, construct_id, env=ctx.env, **kwargs)
         self.ctx = ctx
-        self.network: Network = import_network(self, ctx)
+        # createVpc=true: the VPC lives here, with the database; DbOpsApp then uses this stack's network.
+        self.network: Network = create_network(self, ctx) if ctx.create_vpc else import_network(self, ctx)
 
         if ctx.create_vpc_endpoints:
             add_vpc_endpoints(self, self.network)
@@ -44,19 +49,19 @@ class DbOpsData(cdk.Stack):
             self,
             "Database",
             engine=rds.DatabaseInstanceEngine.postgres(version=rds.PostgresEngineVersion.VER_16),
-            instance_type=ec2.InstanceType("t4g.medium"),
+            instance_type=ec2.InstanceType(INSTANCE_CLASS[ctx.free_plan]),
             vpc=self.network.vpc,
             vpc_subnets=ec2.SubnetSelection(subnets=self.network.db_subnets),
             security_groups=[self.db_sg],
             port=DB_PORT,
             database_name=DB_NAME,
             credentials=rds.Credentials.from_generated_secret(DB_USER),  # rotation off (spec §5.2)
-            multi_az=True,
+            multi_az=not ctx.free_plan,
             storage_encrypted=True,
             storage_type=rds.StorageType.GP3,
             allocated_storage=ALLOCATED_STORAGE_GIB,
-            max_allocated_storage=100,
-            backup_retention=cdk.Duration.days(7),
+            max_allocated_storage=None if ctx.free_plan else MAX_STORAGE_GIB,
+            backup_retention=cdk.Duration.days(ctx.db_backup_retention_days),
             deletion_protection=True,
             removal_policy=cdk.RemovalPolicy.SNAPSHOT,
             publicly_accessible=False,

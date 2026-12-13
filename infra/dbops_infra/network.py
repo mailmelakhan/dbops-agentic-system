@@ -1,5 +1,6 @@
-"""Import the existing VPC and subnets (spec §5.0). Nothing in the network is created or changed here, except the
-optional interface endpoints behind ``createVpcEndpoints``.
+"""The network DB Ops runs in: an existing VPC imported by ID (spec §5.0), or, with ``createVpc=true``, a VPC
+DB Ops creates itself (``create_network``, in DbOpsData). Nothing in an imported network is created or changed, except
+the optional interface endpoints behind ``createVpcEndpoints``.
 
 Subnets are taken from the ``Vpc.from_lookup`` result by ID rather than built with ``Subnet.from_subnet_id``: the
 looked-up subnets carry their availability zone and route table, which the 2-AZ validation, the RDS subnet group
@@ -73,12 +74,51 @@ def import_network(scope: Construct, ctx: DbOpsContext) -> Network:
     )
 
 
+# Subnet groups of a created VPC, one subnet per AZ each: the ALB (public), the Fargate tasks (private, out through
+# the NAT gateway) and the database (isolated: no route out at all).
+PUBLIC_GROUP, APP_GROUP, DB_GROUP = "Public", "App", "Db"
+NAT_GATEWAYS = 1  # one NAT for cost; an AZ outage then also cuts the other AZ's outbound traffic
+
+
+def create_network(scope: Construct, ctx: DbOpsContext) -> Network:
+    """Create a 2-AZ VPC (``vpcCidr``) with public, app and database subnets, one NAT gateway and a free S3 gateway
+    endpoint (ECR image layers come from S3, so pulls skip the NAT's data charge).
+
+    The AZs come from CDK's availability-zones lookup, cached in cdk.context.json like the VPC lookup: the pipeline's
+    synth cannot look them up itself.
+    """
+    vpc = ec2.Vpc(
+        scope,
+        "Vpc",
+        ip_addresses=ec2.IpAddresses.cidr(ctx.vpc_cidr),
+        max_azs=MIN_AZS,
+        nat_gateways=NAT_GATEWAYS,
+        subnet_configuration=[
+            ec2.SubnetConfiguration(name=PUBLIC_GROUP, subnet_type=ec2.SubnetType.PUBLIC, cidr_mask=24),
+            ec2.SubnetConfiguration(name=APP_GROUP, subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS, cidr_mask=22),
+            ec2.SubnetConfiguration(name=DB_GROUP, subnet_type=ec2.SubnetType.PRIVATE_ISOLATED, cidr_mask=24),
+        ],
+        gateway_endpoints={
+            "S3": ec2.GatewayVpcEndpointOptions(
+                service=ec2.GatewayVpcEndpointAwsService.S3,
+                subnets=[ec2.SubnetSelection(subnet_group_name=APP_GROUP)],
+            )
+        },
+    )
+    return Network(
+        vpc=vpc,
+        public_subnets=vpc.select_subnets(subnet_group_name=PUBLIC_GROUP).subnets,
+        app_subnets=vpc.select_subnets(subnet_group_name=APP_GROUP).subnets,
+        db_subnets=vpc.select_subnets(subnet_group_name=DB_GROUP).subnets,
+    )
+
+
 def add_vpc_endpoints(scope: Construct, network: Network) -> list[ec2.InterfaceVpcEndpoint]:
     """Interface endpoints (private DNS) for ECR, Logs and Secrets Manager in the app subnets.
 
     Only called when ``createVpcEndpoints=true``: an existing private-DNS endpoint for the same service would
-    conflict. No S3 gateway endpoint, because that edits route tables, which DB Ops never touches; ECR layer
-    downloads from S3 keep going through the NAT gateway.
+    conflict. No S3 gateway endpoint here, because that edits route tables, which DB Ops never touches in an imported
+    VPC; a VPC DB Ops creates gets one from ``create_network``.
     """
     return [
         ec2.InterfaceVpcEndpoint(

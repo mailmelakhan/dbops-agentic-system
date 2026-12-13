@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None, *, app: cdk.App | None = None, ec2_clien
     app = app or cdk.App()
     try:
         ctx = DbOpsContext.from_app(app)
-        if not _skip_checks(argv, app):
+        if not ctx.create_vpc and not _skip_checks(argv, app):  # a VPC DB Ops creates has nothing to check yet
             run_network_checks(ctx, ec2_client=ec2_client)
         build_stacks(app, ctx)  # DbOpsApp raises ValueError for a missing imageTag or health-alerts input
     except (ValueError, NetworkCheckError) as exc:

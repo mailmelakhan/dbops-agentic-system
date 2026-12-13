@@ -1,0 +1,21 @@
+{
+  "account": "277057415256",
+  "region": "us-east-2",
+  "createVpc": true,
+  "createVpcEndpoints": false,
+  "dbopsAwsRegions": [
+    "us-east-2"
+  ],
+  "llmModel": "deepseek/deepseek-chat",
+  "healthAlertsQueueUrls": {
+    "us-east-2": "https://sqs.us-east-2.amazonaws.com/277057415256/dbops-health-alerts"
+  },
+  "healthAlertsTopicArn": "arn:aws:sns:us-east-2:277057415256:dbops-health-alerts",
+  "wafRateBlock": false,
+  "availability-zones:account=277057415256:region=us-east-2": [
+    "us-east-2a",
+    "us-east-2b",
+    "us-east-2c"
+  ],
+  "freePlan": true
+}

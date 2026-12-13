@@ -1,6 +1,6 @@
 {
   "account": "123456789012",
-  "region": "eu-west-1",
+  "region": "us-east-2",
   "vpcId": "vpc-0123456789abcdef0",
   "publicSubnetIds": [
     "subnet-0aaaaaaaaaaaaaaa1",
@@ -16,26 +16,24 @@
   ],
   "createVpcEndpoints": false,
   "imageTag": "0000000000000000000000000000000000000000",
-  "certificateArn": "arn:aws:acm:eu-west-1:123456789012:certificate/00000000-0000-0000-0000-000000000000",
+  "certificateArn": "arn:aws:acm:us-east-2:123456789012:certificate/00000000-0000-0000-0000-000000000000",
   "domainName": "dbops.example.com",
   "hostedZoneId": "Z0000000000000000000",
-  "lbDnsName": "dbops-1234567890.eu-west-1.elb.amazonaws.com",
+  "lbDnsName": "dbops-1234567890.us-east-2.elb.amazonaws.com",
   "dbopsAwsRegions": [
-    "eu-west-1",
-    "us-east-1"
+    "us-east-2"
   ],
   "llmModel": "deepseek/deepseek-chat",
   "healthAlertsQueueUrls": {
-    "eu-west-1": "https://sqs.eu-west-1.amazonaws.com/123456789012/dbops-health-alerts",
-    "us-east-1": "https://sqs.us-east-1.amazonaws.com/123456789012/dbops-health-alerts"
+    "us-east-2": "https://sqs.us-east-2.amazonaws.com/123456789012/dbops-health-alerts"
   },
-  "healthAlertsTopicArn": "arn:aws:sns:eu-west-1:123456789012:dbops-health-alerts",
+  "healthAlertsTopicArn": "arn:aws:sns:us-east-2:123456789012:dbops-health-alerts",
   "wafRateBlock": false,
   "serviceTaskDefinitionArns": {
-    "frontend": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-frontend:1",
-    "agent-api": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-agent-api:1",
-    "executor": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-executor:1",
-    "health-analytics": "arn:aws:ecs:eu-west-1:123456789012:task-definition/dbops-health-analytics:1"
+    "frontend": "arn:aws:ecs:us-east-2:123456789012:task-definition/dbops-frontend:1",
+    "agent-api": "arn:aws:ecs:us-east-2:123456789012:task-definition/dbops-agent-api:1",
+    "executor": "arn:aws:ecs:us-east-2:123456789012:task-definition/dbops-executor:1",
+    "health-analytics": "arn:aws:ecs:us-east-2:123456789012:task-definition/dbops-health-analytics:1"
   },
   "bootstrap": false
 }

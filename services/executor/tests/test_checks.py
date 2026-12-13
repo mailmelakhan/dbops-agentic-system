@@ -25,7 +25,7 @@ def view(fake):
 
 @pytest.fixture
 def cfg():
-    return load_settings({})
+    return load_settings({"DBOPS_AWS_REGIONS": "us-east-1"})  # the fakes' region, not the default
 
 
 def cr_of(change_type, params, diff=(), identifier="db1", kind="instance"):

@@ -5,7 +5,7 @@ Run it inside the health-analytics container: it uses that container's AWS profi
 principal, which may write only `dbops-*` alarms) and reaches the service on localhost:
 
     docker compose exec health-analytics python /app/scripts/smoke_health.py \\
-        --health-url http://localhost:8000 --user lakhan --region us-east-1 --identifier my-tagged-db \\
+        --health-url http://localhost:8000 --user lakhan --region us-east-2 --identifier my-tagged-db \\
         [--force-alarm]
 
 1. Waits (up to 15 minutes) for the reconciler to create the `dbops-*` alarms of --identifier (a DB instance:

@@ -221,7 +221,7 @@ def test_proposal_error_is_error_step(world):
 
 def test_tool_limit(settings, store):
     limited = load_settings({"DBOPS_USERS_FILE": str(settings.users_file), "DATABASE_URL": settings.database_url,
-                             "RUN_MAX_TOOL_CALLS": "2"})
+                             "RUN_MAX_TOOL_CALLS": "2", "DBOPS_AWS_REGIONS": "us-east-1"})
     call = aws("aws rds describe-db-instances")
     w = World(limited, store, [[call], [call], [call], [{"text": "never"}]])
     run_id = w.run()
@@ -281,7 +281,7 @@ def test_scope_unavailable_fails_run(world):
 
 def test_timeout(settings, store):
     quick = load_settings({"DBOPS_USERS_FILE": str(settings.users_file), "DATABASE_URL": settings.database_url,
-                           "RUN_TIMEOUT_S": "0"})
+                           "RUN_TIMEOUT_S": "0", "DBOPS_AWS_REGIONS": "us-east-1"})
     w = World(quick, store, [[{"text": "slow"}]])
     run_id = w.run()
     last = w.events(run_id)[-1]
@@ -334,7 +334,8 @@ def test_get_database_health_uses_production_health_wiring(world, settings, stor
         return httpx.Response(200, json=[])
 
     custom = load_settings({"DBOPS_USERS_FILE": str(settings.users_file), "DATABASE_URL": settings.database_url,
-                            "HEALTH_URL": "http://health.internal:9000", "DBOPS_SERVICE_TOKEN": "prod-token"})
+                            "HEALTH_URL": "http://health.internal:9000", "DBOPS_SERVICE_TOKEN": "prod-token",
+                            "DBOPS_AWS_REGIONS": "us-east-1"})
     w = World(custom, store, [[{"tool": "get_database_health", "input": {"identifier": "prod-a"}}],
                               [{"text": "Done."}]], health_transport=httpx.MockTransport(handler))
     run_id = w.run()

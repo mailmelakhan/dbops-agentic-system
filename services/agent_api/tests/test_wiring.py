@@ -168,3 +168,9 @@ def test_health_url_setting():
     assert load_settings({}).health_url == "http://health-analytics:8000"
     assert load_settings({"HEALTH_URL": "http://h:1"}).health_url == "http://h:1"
     assert not hasattr(load_settings({}), "mock_backend_url")
+
+
+def test_managed_regions_default_to_us_east_2():
+    settings = load_settings({})
+    assert settings.aws_regions == ("us-east-2",)
+    assert mcp.server_parameters(settings, {}).env["AWS_REGION"] == "us-east-2"

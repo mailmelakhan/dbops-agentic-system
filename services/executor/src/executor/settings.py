@@ -32,7 +32,7 @@ def load_settings(env: Mapping[str, str]) -> ExecutorSettings:
         service_token=env.get("DBOPS_SERVICE_TOKEN", ""),
         scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
         scope_tag_value=env.get("DBOPS_SCOPE_TAG_VALUE", "true"),
-        aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-1")),
+        aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-2")),
         workers=int(env.get("EXECUTOR_WORKERS", "4")),
         restore_timeout_min=int(env.get("RESTORE_TEST_TIMEOUT_MINUTES", "60")),
         snapshot_timeout_h=int(env.get("SNAPSHOT_TIMEOUT_HOURS", "12")),

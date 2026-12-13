@@ -48,7 +48,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:managed}
       DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
-      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
+      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-2}
       AWS_MCP_ENDPOINT: ${AWS_MCP_ENDPOINT:-https://aws-mcp.us-east-1.api.aws/mcp}
       AWS_MCP_MODE: ${AWS_MCP_MODE:-self-hosted}
       AWS_PROFILE: ${AWS_PROFILE:?set AWS_PROFILE in .env}
@@ -83,7 +83,7 @@ services:
       DBOPS_SERVICE_TOKEN: ${DBOPS_SERVICE_TOKEN:?set DBOPS_SERVICE_TOKEN in .env}
       DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:managed}
       DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
-      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
+      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-2}
       EXECUTOR_WORKERS: ${EXECUTOR_WORKERS:-4}
       RESTORE_TEST_TIMEOUT_MINUTES: ${RESTORE_TEST_TIMEOUT_MINUTES:-60}
       SNAPSHOT_TIMEOUT_HOURS: ${SNAPSHOT_TIMEOUT_HOURS:-12}
@@ -121,7 +121,7 @@ services:
       DBOPS_HEALTH_CONFIG: /config/health.yaml
       DBOPS_SCOPE_TAG_KEY: ${DBOPS_SCOPE_TAG_KEY:-dbops:managed}
       DBOPS_SCOPE_TAG_VALUE: ${DBOPS_SCOPE_TAG_VALUE:-true}
-      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-1}
+      DBOPS_AWS_REGIONS: ${DBOPS_AWS_REGIONS:-us-east-2}
       DBOPS_ENV_TAG_KEY: ${DBOPS_ENV_TAG_KEY:-env}
       HEALTH_POLL_SECONDS: ${HEALTH_POLL_SECONDS:-300}
       # Outputs of infra/health-alerts.yaml: <region>=<QueueUrl> for every region above, and the home stack's TopicArn.

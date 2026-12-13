@@ -5,7 +5,7 @@ from executor.settings import check_profiles, load_settings
 def test_defaults():
     s = load_settings({})
     assert (s.workers, s.restore_timeout_min, s.snapshot_timeout_h, s.modify_timeout_h) == (4, 60, 12, 3)
-    assert s.aws_regions == ("us-east-1",)
+    assert s.aws_regions == ("us-east-2",)
 
 
 def test_overrides():

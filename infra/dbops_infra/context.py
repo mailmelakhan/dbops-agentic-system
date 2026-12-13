@@ -6,6 +6,7 @@ strings), so lists accept a JSON list or a comma-separated string, and booleans 
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -16,12 +17,20 @@ import aws_cdk as cdk
 from constructs import Construct
 
 DEFAULT_LLM_MODEL = "deepseek/deepseek-chat"
+DEFAULT_REGION = "us-east-2"
+DEFAULT_DB_BACKUP_RETENTION_DAYS = 7  # RDS allows 1-35; AWS free-plan accounts allow less
+FREE_PLAN_DB_BACKUP_RETENTION_DAYS = 1
+DEFAULT_VPC_CIDR = "10.10.0.0/16"
+# A /20 leaves room for the subnet layout in network.create_network (2 AZs of /24, /22 and /24).
+MAX_VPC_PREFIX = 20
 
-# Global Constraints keys, plus `account`/`region` (falling back to CDK_DEFAULT_ACCOUNT/CDK_DEFAULT_REGION, which the
-# CDK CLI sets from the caller's credentials) and `skipNetworkChecks` (read by main.py only).
+# Global Constraints keys, plus `account` (falling back to CDK_DEFAULT_ACCOUNT, which the CDK CLI sets from the caller's
+# credentials), `region` (default DEFAULT_REGION) and `skipNetworkChecks` (read by main.py only).
 CONTEXT_KEYS = (
     "account",
     "region",
+    "createVpc",
+    "vpcCidr",
     "vpcId",
     "publicSubnetIds",
     "appSubnetIds",
@@ -37,6 +46,8 @@ CONTEXT_KEYS = (
     "healthAlertsQueueUrls",
     "healthAlertsTopicArn",
     "wafRateBlock",
+    "dbBackupRetentionDays",
+    "freePlan",
     "serviceTaskDefinitionArns",
     "serviceDesiredCounts",
     "bootstrap",
@@ -63,11 +74,14 @@ _SNS_ARN = re.compile(r"^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]+$")
 class DbOpsContext:
     account: str
     region: str
-    vpc_id: str
+    # The existing VPC to import (createVpc=false), or None when DB Ops creates its own (subnet tuples then empty).
+    vpc_id: str | None
     public_subnet_ids: tuple[str, ...]
     app_subnet_ids: tuple[str, ...]
     db_subnet_ids: tuple[str, ...]
     create_vpc_endpoints: bool = False
+    create_vpc: bool = False
+    vpc_cidr: str = DEFAULT_VPC_CIDR
     image_tag: str | None = None  # the commit SHA; DbOpsApp (Task 13) requires it, ECR/Data do not
     certificate_arn: str | None = None
     domain_name: str | None = None
@@ -80,6 +94,9 @@ class DbOpsContext:
     health_alerts_queue_urls: dict[str, str] = field(default_factory=dict)
     health_alerts_topic_arn: str | None = None
     waf_rate_block: bool = False
+    db_backup_retention_days: int = DEFAULT_DB_BACKUP_RETENTION_DAYS
+    # An AWS free-plan account: DbOpsData uses only what that plan allows (data_stack.py).
+    free_plan: bool = False
     # service -> the task-definition revision ARN it runs now (pins the service; see app_stack.py)
     service_task_definition_arns: dict[str, str] = field(default_factory=dict)
     # service -> the desired count it runs at now; with pins, the template keeps these (fix C1), so only
@@ -130,12 +147,25 @@ class DbOpsContext:
 
         account = check("account", lambda k, v: _pattern(k, v or os.environ.get("CDK_DEFAULT_ACCOUNT"), _ACCOUNT,
                                                         "a 12-digit AWS account ID (or set CDK_DEFAULT_ACCOUNT)"))
-        region = check("region", lambda k, v: _pattern(k, v or os.environ.get("CDK_DEFAULT_REGION"), _REGION,
-                                                      "an AWS region such as eu-west-1 (or set CDK_DEFAULT_REGION)"))
-        vpc_id = check("vpcId", lambda k, v: _pattern(k, v, _VPC, "a VPC ID such as vpc-0abc1234"))
-        public = check("publicSubnetIds", lambda k, v: _subnets(k, v, required=True))
-        app_subnets = check("appSubnetIds", lambda k, v: _subnets(k, v, required=True))
-        db = check("dbSubnetIds", lambda k, v: _subnets(k, v, required=False))
+        # The region does not follow the CLI profile (CDK_DEFAULT_REGION): DB Ops deploys to DEFAULT_REGION unless
+        # `region` says otherwise, so a profile set to another region cannot quietly deploy there.
+        region = check("region", lambda k, v: _pattern(k, v or DEFAULT_REGION, _REGION, "an AWS region such as us-east-2"))
+        create_vpc = check("createVpc", lambda k, v: _bool(k, v, default=False))
+        if create_vpc:
+            # DB Ops builds the VPC (network.create_network): the existing-VPC keys would be silently ignored.
+            for key in ("vpcId", "publicSubnetIds", "appSubnetIds", "dbSubnetIds"):
+                if get(key) is not None:
+                    problems.append(f"{key}: not used with createVpc=true (DB Ops creates the VPC and its subnets)")
+            vpc_id, public, app_subnets, db = None, (), (), ()
+            vpc_cidr = check("vpcCidr", _vpc_cidr)
+        else:
+            vpc_id = check("vpcId", lambda k, v: _pattern(k, v, _VPC, "a VPC ID such as vpc-0abc1234"))
+            public = check("publicSubnetIds", lambda k, v: _subnets(k, v, required=True))
+            app_subnets = check("appSubnetIds", lambda k, v: _subnets(k, v, required=True))
+            db = check("dbSubnetIds", lambda k, v: _subnets(k, v, required=False))
+            vpc_cidr = None
+            if get("vpcCidr") is not None:
+                problems.append("vpcCidr: only used with createVpc=true")
         create_endpoints = check("createVpcEndpoints", lambda k, v: _bool(k, v, default=False))
         image_tag = check("imageTag", lambda k, v: _pattern(k, v, _IMAGE_TAG, "a Docker image tag", required=False))
         certificate_arn = check("certificateArn", lambda k, v: _pattern(k, v, _ACM_ARN, "an ACM certificate ARN",
@@ -153,6 +183,8 @@ class DbOpsContext:
         topic_arn = check("healthAlertsTopicArn", lambda k, v: _pattern(k, v, _SNS_ARN, "an SNS topic ARN",
                                                                         required=False))
         waf_rate_block = check("wafRateBlock", lambda k, v: _bool(k, v, default=False))
+        free_plan = check("freePlan", lambda k, v: _bool(k, v, default=False))
+        backup_days = check("dbBackupRetentionDays", _backup_retention_days)
         pins = check("serviceTaskDefinitionArns", _task_definition_pins)
         counts = check("serviceDesiredCounts", _desired_counts)
         if counts and get("serviceTaskDefinitionArns") is None:
@@ -179,6 +211,8 @@ class DbOpsContext:
             app_subnet_ids=app_subnets,
             db_subnet_ids=db or app_subnets,
             create_vpc_endpoints=create_endpoints,
+            create_vpc=bool(create_vpc),
+            vpc_cidr=vpc_cidr or DEFAULT_VPC_CIDR,
             image_tag=image_tag,
             certificate_arn=certificate_arn,
             domain_name=domain_name,
@@ -189,10 +223,27 @@ class DbOpsContext:
             health_alerts_queue_urls=queue_urls or {},
             health_alerts_topic_arn=topic_arn,
             waf_rate_block=waf_rate_block,
+            db_backup_retention_days=backup_days
+            or (FREE_PLAN_DB_BACKUP_RETENTION_DAYS if free_plan else DEFAULT_DB_BACKUP_RETENTION_DAYS),
+            free_plan=bool(free_plan),
             service_task_definition_arns=pins or {},
             service_desired_counts=counts or {},
             bootstrap=bootstrap,
         )
+
+
+def _vpc_cidr(key: str, value: Any) -> str:
+    if value is None:
+        return DEFAULT_VPC_CIDR
+    try:
+        net = ipaddress.IPv4Network(str(value), strict=True)
+    except ValueError:
+        raise ValueError(f"{key}: expected an IPv4 CIDR block such as {DEFAULT_VPC_CIDR}, got {value!r}") from None
+    if "/" not in str(value) or not net.is_private:
+        raise ValueError(f"{key}: expected a private IPv4 CIDR block such as {DEFAULT_VPC_CIDR}, got {value!r}")
+    if net.prefixlen > MAX_VPC_PREFIX:
+        raise ValueError(f"{key}: {value} is too small; use /{MAX_VPC_PREFIX} or larger (e.g. /16)")
+    return str(net)
 
 
 def _string(key: str, value: Any) -> str | None:
@@ -238,6 +289,17 @@ def _subnets(key: str, value: Any, *, required: bool) -> tuple[str, ...] | None:
     if bad:
         raise ValueError(f"{key}: not subnet IDs: {', '.join(bad)}")
     return items
+
+
+def _backup_retention_days(key: str, value: Any) -> int | None:
+    """1-35 days. Not 0: that turns off automated backups and point-in-time restore for DB Ops' own database."""
+    if value is None:
+        return None  # the default depends on freePlan
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 35:
+        raise ValueError(f"{key}: expected a whole number of days from 1 to 35, got {value!r}")
+    return value
 
 
 def _bool(key: str, value: Any, *, default: bool) -> bool:
