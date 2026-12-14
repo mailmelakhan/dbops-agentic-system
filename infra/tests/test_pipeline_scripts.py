@@ -331,6 +331,47 @@ def test_deploy_services_fails_on_circuit_breaker_rollback(fakes):
     assert len(updated) == 1  # stopped before touching the others, and before the executor
 
 
+def test_deploy_services_waits_for_the_rollout_to_complete(fakes):
+    # services-stable returns as soon as the tasks are healthy; ECS marks the rollout COMPLETED a little later
+    fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs update-service", stdout="{}")
+    fakes.on("aws", "ecs wait services-stable", stdout="")
+    td = OUTPUTS["FrontendTaskDefinitionArn"]
+    fakes.on("aws", "ecs describe-services", "--services frontend", responses=[
+        {"stdout": {"services": [_service("frontend", td, rollout="IN_PROGRESS")], "failures": []}},
+        {"stdout": {"services": [_service("frontend", td, rollout="IN_PROGRESS")], "failures": []}},
+        {"stdout": {"services": [_service("frontend", td)], "failures": []}},
+    ])
+    _deployed_ok(fakes)
+    r = fakes.run("deploy_services.sh")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "frontend is stable on" in r.stdout
+
+
+def test_deploy_services_fails_when_the_rollout_never_completes(fakes):
+    fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs update-service", stdout="{}")
+    fakes.on("aws", "ecs wait services-stable", stdout="")
+    fakes.on("aws", "ecs describe-services", stdout={"services": [
+        _service("frontend", OUTPUTS["FrontendTaskDefinitionArn"], rollout="IN_PROGRESS")], "failures": []})
+    r = fakes.run("deploy_services.sh", env={"ROLLOUT_TIMEOUT_SECONDS": "0"})
+    assert r.returncode == 1
+    assert "frontend" in r.stderr and "IN_PROGRESS" in r.stderr
+    assert len([c for c in fakes.calls("aws") if c[:2] == ["ecs", "update-service"]]) == 1
+
+
+def test_deploy_services_fails_on_a_failed_rollout(fakes):
+    fakes.on("aws", "cloudformation describe-stacks", stdout=_describe_stacks())
+    fakes.on("aws", "ecs update-service", stdout="{}")
+    fakes.on("aws", "ecs wait services-stable", stdout="")
+    svc = _service("frontend", OUTPUTS["FrontendTaskDefinitionArn"], rollout="FAILED")
+    svc["events"] = [{"message": "(service frontend) deployment failed: tasks failed to start."}]
+    fakes.on("aws", "ecs describe-services", stdout={"services": [svc], "failures": []})
+    r = fakes.run("deploy_services.sh")
+    assert r.returncode == 1
+    assert "FAILED" in r.stderr and "tasks failed to start" in r.stderr  # the service's events in the build log
+
+
 # --------------------------------------------------------------------------- smoke.sh
 
 
