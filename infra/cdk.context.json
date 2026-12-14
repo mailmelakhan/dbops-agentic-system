@@ -17,7 +17,7 @@
     "us-east-2b",
     "us-east-2c"
   ],
-  "certificateArn": "arn:aws:acm:us-east-2:070713317350:certificate/1794bedd-9a26-4950-b9e1-08ec22e2fa48",
+  "certificateArn": "arn:aws:acm:us-east-2:277057415256:certificate/c2b9eea1-3338-43cd-9308-e936816dbce6",
   "lbDnsName": "dbops-888218658.us-east-2.elb.amazonaws.com",
   "freePlan": true
 }

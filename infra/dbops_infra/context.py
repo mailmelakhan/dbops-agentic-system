@@ -63,7 +63,9 @@ _SUBNET = re.compile(r"^subnet-[0-9a-f]+$")
 _ZONE = re.compile(r"^Z[A-Z0-9]+$")
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 _IMAGE_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
-_ACM_ARN = re.compile(r"^arn:aws[a-z-]*:acm:[a-z0-9-]+:\d{12}:certificate/[A-Za-z0-9-]+$")
+_ACM_ARN = re.compile(
+    r"^arn:aws[a-z-]*:acm:(?P<region>[a-z0-9-]+):(?P<account>\d{12}):certificate/[A-Za-z0-9-]+$"
+)
 _TASK_DEF_ARN = re.compile(
     r"^arn:aws[a-z-]*:ecs:(?P<region>[a-z0-9-]+):(?P<account>\d{12}):task-definition/(?P<family>[A-Za-z0-9_-]+):\d+$"
 )
@@ -194,6 +196,12 @@ class DbOpsContext:
             problems.append("lbDnsName: missing; with certificateArn and no domainName, give the load balancer's DNS "
                             "name (the LoadBalancerDnsName output of DbOpsApp, printed by scripts/self-signed-cert.sh) "
                             "so Cognito can send users back to it")
+        if certificate_arn and account and region:
+            m = _ACM_ARN.match(certificate_arn)
+            if (m["region"], m["account"]) != (region, account):
+                problems.append(f"certificateArn: not in {account}/{region}: {certificate_arn}; the load balancer only "
+                                "uses certificates from its own account and region (re-run scripts/self-signed-cert.sh "
+                                "with credentials for that account)")
         if pins and account and region:
             for service, arn in pins.items():
                 m = _TASK_DEF_ARN.match(arn)

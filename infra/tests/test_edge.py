@@ -199,6 +199,17 @@ def test_cert_without_host_fails():
         DbOpsContext.from_app(make_app(certificateArn=CERT_ARN))
 
 
+@pytest.mark.parametrize("arn", [
+    "arn:aws:acm:{region}:999999999999:certificate/11111111-2222-3333-4444-555555555555",  # another account
+    "arn:aws:acm:ap-south-1:{account}:certificate/11111111-2222-3333-4444-555555555555",  # another region
+])
+def test_cert_from_another_account_or_region_fails(arn):
+    # the load balancer only finds certificates in its own account and region; fail at synth, not in DeployInfra
+    arn = arn.format(region=REGION, account=ACCOUNT)
+    with pytest.raises(ValueError, match=f"certificateArn: .*not in {ACCOUNT}/{REGION}"):
+        DbOpsContext.from_app(make_app(certificateArn=arn, lbDnsName=LB_DNS))
+
+
 def test_lb_dns_name_is_normalised():
     ctx = DbOpsContext.from_app(make_app(certificateArn=CERT_ARN, lbDnsName=LB_DNS.upper()))
     assert ctx.public_host == LB_DNS
