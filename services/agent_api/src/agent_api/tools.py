@@ -1,8 +1,10 @@
-"""Our own Strands tools: list_managed_databases, get_database_health and the role-gated propose tools (design §7.2)."""
+"""Our own Strands tools: list_managed_databases, get_database_health, get_time_range and the role-gated propose
+tools (design §7.2)."""
 
 import json
 import logging
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from dbops_core.errors import ApiProblem
@@ -10,6 +12,7 @@ from dbops_core.identity import Caller, Role
 from dbops_core.scope import ScopeResolver, ScopeUnavailable
 from strands import tool
 
+from agent_api.clock import time_range, utc_now
 from agent_api.health_client import HealthClient, HealthUnavailable
 from agent_api.proposals import ProposalError, Proposer
 
@@ -22,7 +25,8 @@ def _error(message: str) -> dict:
 
 
 def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, proposer: Proposer,
-                emit: Callable[[dict], None], health: HealthClient) -> list:
+                emit: Callable[[dict], None], health: HealthClient,
+                clock: Callable[[], datetime] = utc_now) -> list:
     def propose(change: Callable[[], dict]) -> dict:
         try:
             cr = change()
@@ -71,6 +75,21 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             return _error(str(exc))
 
     @tool
+    def get_time_range(lookback_hours: float) -> Any:
+        """The current UTC time and an absolute window ending now, for questions like "the past 3 days" or
+        "the last 6 hours". Returns now, start_time and end_time (ISO-8601 UTC, ready for --start-time and
+        --end-time) and period (seconds, ready for --period on cloudwatch get-metric-statistics). Call it before
+        any command that takes a time range; never guess dates.
+
+        Args:
+            lookback_hours: How far back the window starts, in hours (for example 72 for the past 3 days).
+        """
+        try:
+            return time_range(lookback_hours, clock())
+        except ValueError as exc:
+            return _error(str(exc))
+
+    @tool
     def propose_modify_tags(identifier: str, add: dict[str, str] | None = None,
                             remove: list[str] | None = None) -> dict:
         """Propose adding, changing or removing tags on a database. Creates a pending change request.
@@ -114,4 +133,4 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
     safe_write = [propose_modify_tags, propose_create_snapshot]
     by_role = {Role.READ: [], Role.SAFE_WRITE: safe_write,
                Role.PRIVILEGED: [*safe_write, propose_restore_test, propose_modify_instance_class]}
-    return [list_managed_databases, get_database_health, *by_role[caller.role]]
+    return [list_managed_databases, get_database_health, get_time_range, *by_role[caller.role]]

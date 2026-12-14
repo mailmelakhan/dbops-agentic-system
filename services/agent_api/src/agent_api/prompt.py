@@ -1,8 +1,11 @@
 """The agent's system prompt (design §7.6)."""
 
+from datetime import datetime
+
 from dbops_core.identity import Role
 from dbops_core.scope import ScopeSet
 
+from agent_api.clock import iso, utc_now
 from agent_api.guard import ALLOWED_OPERATIONS
 
 _PROPOSE = {
@@ -18,7 +21,8 @@ def _databases(scope_set: ScopeSet) -> str:
     return "\n".join(rows) if rows else "- (no databases carry the scope tag right now)"
 
 
-def system_prompt(role: Role, scope_set: ScopeSet) -> str:
+def system_prompt(role: Role, scope_set: ScopeSet, now: datetime | None = None) -> str:
+    now = now or utc_now()
     operations = "; ".join(f"{svc}: {', '.join(sorted(ops))}" for svc, ops in ALLOWED_OPERATIONS.items())
     tools = _PROPOSE[role]
     if tools:
@@ -29,6 +33,9 @@ def system_prompt(role: Role, scope_set: ScopeSet) -> str:
         changes = ("The user's role is READ, so you can't propose changes. If they ask for one, say their role "
                    "can't propose it.")
     return f"""You are a DBA assistant for the AWS RDS and Aurora databases that DB Ops manages.
+
+The current date and time is {iso(now)} ({now:%A}, UTC). Use it for any relative time ("today",
+"yesterday", "the past 3 days"); never assume another date.
 
 Managed databases:
 {_databases(scope_set)}
@@ -41,5 +48,8 @@ Managed databases:
 - You are read-only: you can't change anything. {changes}
 - Run exactly one AWS CLI command per call_aws call, using only these read operations: {operations}.
   Name the database explicitly (for example --db-instance-identifier). Don't use --query; output is JSON.
+- For metrics or events over a period, call get_time_range first and pass its start_time, end_time and period
+  as --start-time, --end-time and --period. Timestamps are absolute UTC; never invent or guess dates.
+  If a query returns no datapoints, say so and check the metric name and dimensions; don't shift the dates.
 - If a tool call is refused, explain the refusal plainly instead of retrying variants of the command.
 - Be concise, and cite the numbers you used."""

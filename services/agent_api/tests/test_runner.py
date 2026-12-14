@@ -180,7 +180,8 @@ def test_read_user_has_no_propose_tools(world, store, user, extra):
     w = world([[{"text": "Hi."}]])
     conv = store.create_conversation(user)["id"]
     w.run("hello", user=user, conversation_id=conv)
-    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases", "get_database_health"} | extra
+    assert set(w.model.calls[0]["tool_names"]) == {"call_aws", "list_managed_databases", "get_database_health",
+                                                       "get_time_range"} | extra
 
 
 def test_list_managed_databases(world):
