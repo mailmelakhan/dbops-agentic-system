@@ -35,6 +35,7 @@ def test_server_parameters_managed_and_self_hosted():
     assert own.command == "awslabs.aws-api-mcp-server" and own.args == []
     assert own.env["PATH"] == "/bin"
     assert own.env["READ_OPERATIONS_ONLY"] == "true" and own.env["AWS_REGION"] == "eu-west-1"
+    assert own.env["AWS_API_MCP_SUPPRESS_DEPRECATION_WARNING"] == "true"
     assert own.env["AWS_PROFILE"] == "local"
 
 
