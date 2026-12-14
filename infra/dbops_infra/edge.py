@@ -165,7 +165,8 @@ class Edge(Construct):
                 next=elbv2.ListenerAction.forward([self.frontend_target_group]),
             ),
         )
-        self.logout = LogoutFunction(self, "Logout", auth=auth, host=ctx.public_host)
+        self.logout = LogoutFunction(self, "Logout", auth=auth, host=ctx.public_host,
+                                     reserve_concurrency=not ctx.free_plan)
         listener.add_action(
             "Logout",
             priority=LOGOUT_RULE_PRIORITY,

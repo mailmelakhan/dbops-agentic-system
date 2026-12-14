@@ -17,10 +17,18 @@ from .auth_stack import DbOpsAuth
 HANDLER_DIR = Path(__file__).parents[1] / "lambda" / "logout"
 
 
-class LogoutFunction(Construct):
-    """Exposes ``function`` and ``target_group`` (a Lambda target group with multi-value headers)."""
+RESERVED_CONCURRENCY = 5
 
-    def __init__(self, scope: Construct, construct_id: str, *, auth: DbOpsAuth, host: str) -> None:
+
+class LogoutFunction(Construct):
+    """Exposes ``function`` and ``target_group`` (a Lambda target group with multi-value headers).
+
+    ``reserve_concurrency=False`` (the free plan) leaves the function unbounded: a new or free-plan account has a
+    concurrency limit of 10, all of which must stay unreserved, so any reservation fails the deploy. WAF's rate rule
+    still sits in front of /logout."""
+
+    def __init__(self, scope: Construct, construct_id: str, *, auth: DbOpsAuth, host: str,
+                 reserve_concurrency: bool = True) -> None:
         super().__init__(scope, construct_id)
         log_group = logs.LogGroup(self, "Logs", retention=logs.RetentionDays.ONE_MONTH)
         self.function = lambda_.Function(
@@ -37,7 +45,8 @@ class LogoutFunction(Construct):
             },
             memory_size=128,
             timeout=cdk.Duration.seconds(5),
-            reserved_concurrent_executions=5,  # unauthenticated path: never drain the account's concurrency
+            # unauthenticated path: never drain the account's concurrency
+            reserved_concurrent_executions=RESERVED_CONCURRENCY if reserve_concurrency else None,
             log_group=log_group,
         )
         self.target_group = elbv2.ApplicationTargetGroup(

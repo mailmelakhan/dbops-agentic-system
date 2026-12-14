@@ -553,7 +553,7 @@ Operator values live in `infra/cdk.context.json` (copy `infra/cdk.context.exampl
 | `healthAlertsQueueUrls`, `healthAlertsTopicArn` | Outputs of `infra/health-alerts.yaml` per region: region -> SQS URL map, and the SNS topic |
 | `wafRateBlock` | `true` makes the WAF rate rule block; it counts only until then |
 | `dbBackupRetentionDays` | Days of automated backups for DB Ops' database, 1-35 (default 7, or 1 with `freePlan`) |
-| `freePlan` | `true` on an AWS free-plan account: DB Ops' database becomes `db.t4g.micro`, Single-AZ, a fixed 20 GB, 1-day backups (no failover; about 1 GB of RAM) |
+| `freePlan` | `true` on an AWS free-plan account: DB Ops' database becomes `db.t4g.micro`, Single-AZ, a fixed 20 GB, 1-day backups (no failover; about 1 GB of RAM), and the `/logout` Lambda reserves no concurrency (these accounts allow only 10 concurrent executions, all unreserved) |
 | `serviceTaskDefinitionArns`, `serviceDesiredCounts`, `bootstrap` | Set per run by the pipeline (with `imageTag`): see below. Do not set them by hand, except `bootstrap=true` on the first deploy |
 
 **`infra/cdk.context.json` is committed on purpose.** It holds your values and the VPC lookup cache, which the pipeline's

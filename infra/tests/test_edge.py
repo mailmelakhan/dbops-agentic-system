@@ -271,6 +271,13 @@ def test_logout_rule_to_lambda(https):
     assert props["ReservedConcurrentExecutions"] == 5
 
 
+def test_logout_reserves_no_concurrency_on_the_free_plan():
+    # a new or free-plan account has 10 concurrent executions, all of which must stay unreserved
+    t = _templates(**WITH_CERT, freePlan=True)["app"]
+    ((_, fn),) = _of_type(t, "AWS::Lambda::Function").items()
+    assert "ReservedConcurrentExecutions" not in fn["Properties"]
+
+
 # --------------------------------------------------------------------------- WAF
 
 
