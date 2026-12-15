@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -14,6 +15,7 @@ from dbops_core.identity import Caller
 from dbops_core.scope import ScopeResolver, ScopeUnavailable
 
 from agent_api.agent_factory import build_agent
+from agent_api.clock import utc_now
 from agent_api.health_client import HealthClient
 from agent_api.hooks import RunHooks
 from agent_api.proposals import Proposer
@@ -101,7 +103,9 @@ class Runner:
     def __init__(self, settings: Settings, store: Store, scope: ScopeResolver, proposer: Proposer,
                  audit: Callable[[dict], None], aws_tools_provider: Callable[[], AbstractContextManager[list]],
                  model_factory: Callable[[], Any] | None = None,
-                 health_transport: httpx.BaseTransport | None = None):
+                 health_transport: httpx.BaseTransport | None = None,
+                 clock: Callable[[], datetime] = utc_now):
+        self._clock = clock
         self._settings = settings
         self._store = store
         self._scope = scope
@@ -164,9 +168,11 @@ class Runner:
                     aws_tool_names={t.tool_name for t in aws_tools} - UNGUARDED_AWS_TOOLS,
                     emit=run.emit, audit=self._audit, max_tool_calls=self._settings.run_max_tool_calls,
                     cancelled=lambda: self._store.cancel_requested(run_id))
-                tools = build_tools(caller, conversation_id, self._scope, self._proposer, run.emit, self._health)
+                tools = build_tools(caller, conversation_id, self._scope, self._proposer, run.emit, self._health,
+                                    clock=self._clock)
                 agent = build_agent(self._settings, caller, conversation_id, history, aws_tools, hooks, tools,
-                                    model=self._model_factory() if self._model_factory else None)
+                                    model=self._model_factory() if self._model_factory else None,
+                                    now=self._clock())
                 terminal = await self._consume(run, agent, hooks, message)
         except Exception as exc:  # every failure must end the run, never leave it running
             log.exception("run %s failed", run_id)

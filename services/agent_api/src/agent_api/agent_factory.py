@@ -1,5 +1,6 @@
 """Builds the Strands agent for one run (design §7.1)."""
 
+from datetime import datetime
 from typing import Any
 
 from dbops_core.identity import Caller
@@ -25,14 +26,15 @@ def llm_client_args(settings: Settings) -> dict[str, str]:
 
 
 def build_agent(settings: Settings, caller: Caller, conversation_id: str, history: list[dict], aws_tools: list,
-                hooks: RunHooks, extra_tools: list, model: Any = None) -> Agent:
+                hooks: RunHooks, extra_tools: list, model: Any = None,
+                now: datetime | None = None) -> Agent:
     if model is None:
         model = LiteLLMModel(client_args=llm_client_args(settings), model_id=settings.llm_model)
     return Agent(
         model=model,
         messages=history_messages(history),
         tools=[*aws_tools, *extra_tools],
-        system_prompt=system_prompt(caller.role, hooks.scope_set),
+        system_prompt=system_prompt(caller.role, hooks.scope_set, now),
         callback_handler=None,
         hooks=[hooks],
         # One tool at a time: the call limit, cancel checks and step order stay simple to reason about.

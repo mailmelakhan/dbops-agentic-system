@@ -679,6 +679,12 @@ When the frontend runs against the mock alone ("Run it without Docker"); compose
 - The fleet panel shows 6 of 14 databases needing attention; legacy-reports-db and prod-orders-db are CRITICAL.
 - The old Health page is gone; a bookmarked /health URL shows "page not found" and opens Chat.
 
+## Agent evals
+
+Role-enforcement and answer-relevance evals for the agent run against a fake fleet and need `ANTHROPIC_API_KEY`:
+`cd services/agent_api && uv run python -m evals.run --no-judge`. See
+[services/agent_api/evals/README.md](services/agent_api/evals/README.md) for options, cases and exit codes.
+
 ## Tests
 
 ```bash
