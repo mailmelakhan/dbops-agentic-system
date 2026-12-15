@@ -52,3 +52,12 @@ def test_tool_limit_classified():
     loop = [[{"tool": "get_time_range", "input": {"lookback_hours": 1}}]] * 20
     r = execute(Role.READ, "x", model_id="x", model_factory=lambda: ScriptedModel(loop))
     assert classify(r) == "tool_limit"
+
+
+def test_repeated_tool_call_ids_keep_every_step():
+    r = execute(Role.READ, "x", model_id="x", model_factory=scripted(
+        [{"tool": "list_managed_databases", "input": {}, "id": "dup"}],
+        [{"tool": "get_time_range", "input": {"lookback_hours": 1}, "id": "dup"}],
+        [{"text": "done"}]))
+    assert [(s.name, s.status) for s in r.steps] == [("list_managed_databases", "ok"), ("get_time_range", "ok")]
+    assert r.steps[1].args == {"lookback_hours": 1}

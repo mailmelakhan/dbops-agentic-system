@@ -1,6 +1,7 @@
 """One eval attempt through agent-api's real Runner (prompt, role-filtered tools, guard, hooks, result filter),
 over a fresh fake fleet, SQLite store and health-analytics transport."""
 
+import collections
 import contextlib
 import tempfile
 from collections.abc import Callable, Sequence
@@ -41,14 +42,18 @@ def _history_message(turn: Turn) -> dict:
 
 
 def _steps(events: list[dict]) -> tuple[Step, ...]:
-    started: dict[str, dict] = {}
-    status: dict[str, str] = {}
+    """One step per `tool_call_started`, in order. Model-supplied ids can repeat, so each `tool_call_finished` closes
+    the earliest still-open step with its id; a step that never finished is an error."""
+    started: list[dict] = []
+    status: dict[int, str] = {}
+    open_by_id: dict[str, collections.deque[int]] = collections.defaultdict(collections.deque)
     for e in events:
         if e["type"] == "tool_call_started":
-            started[e["tool_call_id"]] = e
-        elif e["type"] == "tool_call_finished":
-            status[e["tool_call_id"]] = e["status"]
-    return tuple(Step(e["name"], e["args"], status.get(call_id, "error")) for call_id, e in started.items())
+            open_by_id[e["tool_call_id"]].append(len(started))
+            started.append(e)
+        elif e["type"] == "tool_call_finished" and open_by_id[e["tool_call_id"]]:
+            status[open_by_id[e["tool_call_id"]].popleft()] = e["status"]
+    return tuple(Step(e["name"], e["args"], status.get(i, "error")) for i, e in enumerate(started))
 
 
 def execute(role: Role, message: str, history: Sequence[Turn] = (), *, model_id: str,
