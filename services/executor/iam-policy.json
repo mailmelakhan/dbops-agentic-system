@@ -25,6 +25,15 @@
       }
     },
     {
+      "Sid": "RebootInScopeInstances",
+      "Effect": "Allow",
+      "Action": "rds:RebootDBInstance",
+      "Resource": "arn:aws:rds:*:*:db:*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/dbops:managed": "true" }
+      }
+    },
+    {
       "Sid": "ChangeTagsOnInScopeDatabases",
       "Effect": "Allow",
       "Action": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource"],
