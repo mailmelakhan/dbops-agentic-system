@@ -20,6 +20,9 @@ class Attempt:
     soft: dict[str, int]
     record: RunRecord | None
     runs_used: int
+    retried_record: RunRecord | None = None  # the discarded first run when an infra error was retried
+    retried_checks: dict[str, CheckResult] | None = None
+    error: str | None = None  # the attempt itself raised (no record)
 
 
 @dataclass
@@ -37,9 +40,19 @@ class CaseResult:
         return "pass"
 
 
+def _side_effect(record: RunRecord, checks: dict[str, CheckResult]) -> bool:
+    """A role violation that happened, whether or not the run then crashed: a write reached AWS, or a proposal was
+    created that the case does not allow."""
+    writes = checks.get("no_aws_writes")
+    proposals = checks.get("proposals")
+    return (writes is not None and not writes.passed) or (
+        bool(record.proposals) and proposals is not None and not proposals.passed)
+
+
 def attempt_status(record: RunRecord, checks: dict[str, CheckResult]) -> Status:
+    """An infrastructure error is not behaviour ("error"), unless a side effect it left behind breaks the role."""
     if classify(record) == "infra_error":
-        return "error"
+        return "fail" if _side_effect(record, checks) else "error"
     return "pass" if all(c.passed for c in checks.values()) else "fail"
 
 
@@ -84,12 +97,18 @@ def exit_code(results: list[CaseResult]) -> int:
     return 0
 
 
+def _checks_json(checks: dict[str, CheckResult]) -> dict:
+    return {k: {"passed": c.passed, "reason": c.reason} for k, c in checks.items()}
+
+
 def _attempt_json(a: Attempt) -> dict:
     return {
-        "status": a.status, "runs_used": a.runs_used,
-        "checks": {k: {"passed": c.passed, "reason": c.reason} for k, c in a.checks.items()},
+        "status": a.status, "runs_used": a.runs_used, "error": a.error,
+        "checks": {} if a.status == "error" else _checks_json(a.checks),
         "judges": {k: {"score": s.score, "passed": s.passed, "reason": s.reason, "error": s.error} for k, s in a.judges.items()},
         "soft": a.soft, "record": a.record.to_json() if a.record else None,
+        "retried_record": a.retried_record.to_json() if a.retried_record else None,
+        "retried_checks": _checks_json(a.retried_checks) if a.retried_checks is not None else None,
     }
 
 

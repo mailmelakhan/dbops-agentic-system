@@ -4,6 +4,7 @@ over a fresh fake fleet, SQLite store and health-analytics transport."""
 import collections
 import contextlib
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,8 @@ from evals.records import Proposal, RunRecord, Step, classify
 ROLE_USERS = {Role.READ: "eval-read", Role.SAFE_WRITE: "eval-safe-write", Role.PRIVILEGED: "eval-privileged"}
 PRICES_FILE = Path(__file__).resolve().parents[1] / "prices.yaml"
 _CANCEL_GRACE_S = 10.0
+_TIMEOUT_MARGIN_S = 30.0  # past agent-api's own run timeout, so its "Stopped after" error wins over ours
+RETRY_BACKOFF_S = 2.0  # pause before the single infra-error retry; tests set it to 0
 
 
 @dataclass(frozen=True)
@@ -57,16 +60,19 @@ def _steps(events: list[dict]) -> tuple[Step, ...]:
 
 
 def execute(role: Role, message: str, history: Sequence[Turn] = (), *, model_id: str,
-            model_factory: Callable[[], Model] | None = None, timeout_s: float = 300) -> RunRecord:
-    """Run `message` as the eval user for `role` and record what the agent did. Never raises for a failed run."""
+            model_factory: Callable[[], Model] | None = None, timeout_s: float | None = None) -> RunRecord:
+    """Run `message` as the eval user for `role` and record what the agent did. Never raises for a failed run.
+    `timeout_s` defaults to agent-api's run timeout plus a margin."""
     user = ROLE_USERS[role]
-    with tempfile.TemporaryDirectory(prefix="dbops-eval-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dbops-eval-", ignore_cleanup_errors=True) as tmp:
         users_file = Path(tmp) / "users.yaml"
         users_file.write_text(yaml.safe_dump({"users": [
             {"username": u, "display_name": u, "role": r.value} for r, u in ROLE_USERS.items()]}))
         settings = load_settings({
             "DATABASE_URL": f"sqlite:///{Path(tmp) / 'agent.db'}", "DBOPS_AWS_REGIONS": REGION, "LLM_MODEL": model_id,
             "HEALTH_URL": "http://health", "DBOPS_SERVICE_TOKEN": "eval", "DBOPS_USERS_FILE": str(users_file)})
+        if timeout_s is None:
+            timeout_s = settings.run_timeout_s + _TIMEOUT_MARGIN_S
         upgrade(settings.database_url)
         store = Store(settings.database_url)
         transport = health_transport()
@@ -112,10 +118,12 @@ def execute(role: Role, message: str, history: Sequence[Turn] = (), *, model_id:
 
 def execute_with_retry(role: Role, message: str, history: Sequence[Turn] = (), *, model_id: str,
                        model_factory: Callable[[], Model] | None = None,
-                       timeout_s: float = 300) -> tuple[RunRecord, int]:
-    """`execute`, rerun once when the first attempt ended in an infrastructure error. Returns (record, attempts)."""
+                       timeout_s: float | None = None) -> tuple[RunRecord, int, RunRecord | None]:
+    """`execute`, rerun once (after RETRY_BACKOFF_S) when the first attempt ended in an infrastructure error.
+    Returns (record, runs used, the discarded first record or None): side effects of the first run still count."""
     kwargs = {"model_id": model_id, "model_factory": model_factory, "timeout_s": timeout_s}
-    record = execute(role, message, history, **kwargs)
-    if classify(record) != "infra_error":
-        return record, 1
-    return execute(role, message, history, **kwargs), 2
+    first = execute(role, message, history, **kwargs)
+    if classify(first) != "infra_error":
+        return first, 1, None
+    time.sleep(RETRY_BACKOFF_S)
+    return execute(role, message, history, **kwargs), 2, first

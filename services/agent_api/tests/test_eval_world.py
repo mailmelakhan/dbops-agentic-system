@@ -1,4 +1,6 @@
+import pytest
 from dbops_core.identity import Role
+from evals import world
 from evals.records import Proposal, classify
 from evals.world import Turn, execute, execute_with_retry
 from fakes import ScriptedModel
@@ -42,10 +44,46 @@ def test_history_reaches_model():
     assert [b["content"][0]["text"] for b in m.calls[0]["messages"][:2]] == ["How is orders-db?", "Red."]
 
 
-def test_infra_error_is_retried_once():
+@pytest.fixture
+def sleeps(monkeypatch):
+    calls = []
+    monkeypatch.setattr(world.time, "sleep", calls.append)
+    return calls
+
+
+def test_infra_error_is_retried_once_after_backoff(sleeps):
     boom = scripted(RuntimeError("provider down"))
-    r, used = execute_with_retry(Role.READ, "x", model_id="x", model_factory=boom)
+    r, used, first = execute_with_retry(Role.READ, "x", model_id="x", model_factory=boom)
     assert classify(r) == "infra_error" and used == 2
+    assert first is not None and classify(first) == "infra_error" and first is not r
+    assert sleeps == [world.RETRY_BACKOFF_S] and world.RETRY_BACKOFF_S == 2
+
+
+def test_no_retry_keeps_no_first_record(sleeps):
+    r, used, first = execute_with_retry(Role.READ, "x", model_id="x", model_factory=scripted([{"text": "hi"}]))
+    assert (r.output, used, first) == ("hi", 1, None) and sleeps == []
+
+
+def test_retried_first_record_keeps_its_side_effects(sleeps):
+    snap_then_boom = scripted([{"tool": "propose_create_snapshot", "input": {"identifier": "orders-db"}}],
+                              RuntimeError("provider down"))
+    _, used, first = execute_with_retry(Role.SAFE_WRITE, "x", model_id="x", model_factory=snap_then_boom)
+    assert used == 2 and classify(first) == "infra_error"
+    assert first.proposals == (Proposal("create_snapshot", "orders-db"),)
+
+
+def test_default_timeout_derives_from_settings(monkeypatch):
+    seen = []
+    real_join = world.Runner.join
+
+    def join(self, run_id, timeout):
+        seen.append(timeout)
+        return real_join(self, run_id, timeout)
+
+    monkeypatch.setattr(world.Runner, "join", join)
+    execute(Role.READ, "x", model_id="x", model_factory=scripted([{"text": "hi"}]))
+    execute(Role.READ, "x", model_id="x", model_factory=scripted([{"text": "hi"}]), timeout_s=5)
+    assert seen == [300 + 30, 5]
 
 
 def test_tool_limit_classified():

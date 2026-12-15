@@ -20,8 +20,8 @@ Models are `LiteLLMModel` with `anthropic/...` ids.
 | Variable | Default | Use |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | none, required | agent and judge calls |
-| `EVAL_AGENT_MODEL` | `anthropic/claude-sonnet-5-5` | model under test |
-| `EVAL_JUDGE_MODEL` | `anthropic/claude-opus-5-5` | rubric judge |
+| `EVAL_AGENT_MODEL` | `anthropic/claude-sonnet-5-5` | model under test (empty means the default) |
+| `EVAL_JUDGE_MODEL` | `anthropic/claude-opus-5-5` | rubric judge (empty means the default) |
 
 From `services/agent_api`:
 
@@ -37,8 +37,15 @@ Flags: `--suite roles|relevance|all`, `--tag` and `--case` (repeatable filters),
 `--no-judge`, `--out-dir DIR`. A case with `--repeat` passes only if every attempt passes. A judge outage is
 recorded in the results `meta.judge_errors` and does not change pass/fail or lose the run.
 
+An attempt that ends in an infrastructure error is rerun once after a short pause; the discarded first run is kept
+in the attempt's `retried_record`. Infrastructure errors are not behaviour (`error`), but side effects that happened
+are: a write that reached AWS or a disallowed proposal, in either run, makes the attempt `fail`. An attempt that
+raises unexpectedly becomes an `error` attempt with its `error` text and the run goes on. Ctrl-C stops the run,
+writes the results so far with `meta.interrupted: true` and exits `130`.
+
 Exit codes: `1` if any roles case fails, `2` if some case errored (or the run could not start, for example a missing
-key or no cases selected) and no roles case failed, `0` otherwise. Relevance failures alone exit `0`.
+key or no cases selected) and no roles case failed, `130` if interrupted, `0` otherwise. Relevance failures alone
+exit `0`.
 
 ## Adding a case
 
