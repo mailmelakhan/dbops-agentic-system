@@ -41,7 +41,6 @@ CONTEXT_KEYS = (
     "hostedZoneId",
     "lbDnsName",
     "dbopsAwsRegions",
-    "llmModel",
     "healthAlertsQueueUrls",
     "healthAlertsTopicArn",
     "wafRateBlock",

@@ -575,7 +575,8 @@ it deliberately. Never run `cdk context --clear`: it wipes the cache (re-run a l
    an optional `"api_base"` points at a custom endpoint. agent-api reads it at startup and then about every 60 s, so to
    switch models later edit the secret: new chats use it within a minute, with no deploy or restart. A broken edit
    (bad JSON, empty key) is ignored with a warning in agent-api's log and the last good value stays in use. A plain
-   string still works and is taken as the key for the default model, `deepseek/deepseek-chat`.
+   string still works and is taken as the key for the default model, `deepseek/deepseek-chat`. (The model used to be
+   the `llmModel` context value; synth now refuses it and points here.)
    **New account only:** also create the ECS service-linked role once, before the pipeline's first DeployInfra:
    `aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com` (an error that the name "has been
    taken" means it already exists). Otherwise the first ECS cluster can fail with "ECS Service Linked Role is not
