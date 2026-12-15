@@ -472,7 +472,8 @@ def test_reboot_aurora_writer_and_reader(proposer, aws, mock):
     describe_cluster(aws[1], "aur-1", [("aur-1-w", True), ("aur-1-r", False)])
     proposer.reboot_instance(PRIV, None, "aur-1-w")
     proposer.reboot_instance(PRIV, None, "aur-1-r")
-    assert mock.bodies[0]["impact"] == "Writer instance: writes pause for about a minute while it restarts"
+    assert mock.bodies[0]["impact"] == ("Writer instance: writes pause for about a minute while it restarts; "
+                                        "its readers may restart too")
     assert mock.bodies[1]["impact"] == "Reader instance: reads on this instance pause while it restarts"
 
 

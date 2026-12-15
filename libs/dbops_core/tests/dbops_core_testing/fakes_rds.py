@@ -71,6 +71,10 @@ class FakeRds:
                     self.tags.pop(self._arn_of(item), None)
                     del table[key]
                     continue
+                if item[status_key] == "rebooting":  # RDS logs the restart once the instance is back
+                    self.events.append({"SourceIdentifier": key, "SourceType": "db-instance",
+                                        "Date": self.event_time(), "Message": "DB instance restarted",
+                                        "EventCategories": ["availability"]})
                 if item[status_key] in ("creating", "modifying", "rebooting"):
                     pending = item.pop("PendingModifiedValues", None) or {}
                     item.update(pending)
@@ -486,7 +490,7 @@ class FakeRds:
         return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
 
     def reboot_db_instance(self, **kw) -> dict:
-        """`rebooting` until advance(); records RDS's restart event. ForceFailover needs a Multi-AZ instance."""
+        """`rebooting` until advance(), which records RDS's restart event. ForceFailover needs a Multi-AZ instance."""
         self._enter("reboot_db_instance", kw)
         ident = kw["DBInstanceIdentifier"].lower()
         inst = self.instances.get(ident)
@@ -501,8 +505,6 @@ class FakeRds:
         for group in inst.get("DBParameterGroups", []):
             if group.get("ParameterApplyStatus") == "pending-reboot":
                 group["ParameterApplyStatus"] = "in-sync"
-        self.events.append({"SourceIdentifier": ident, "SourceType": "db-instance", "Date": self.event_time(),
-                            "Message": "DB instance restarted", "EventCategories": ["availability"]})
         return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def modify_db_instance(self, **kw) -> dict:

@@ -280,7 +280,7 @@ class Proposer:
         if force_failover and not inst.get("MultiAZ"):
             raise ProposalError(f"{db.identifier} isn't Multi-AZ, so it has no standby to fail over to")
         if aurora:
-            impact = ("Writer instance: writes pause for about a minute while it restarts"
+            impact = ("Writer instance: writes pause for about a minute while it restarts; its readers may restart too"
                       if self._is_cluster_writer(rds, db) else
                       "Reader instance: reads on this instance pause while it restarts")
         elif force_failover:

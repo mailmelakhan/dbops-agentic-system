@@ -28,7 +28,7 @@ def iso(ts):
 def run(engine, fake, settings):
     view = RdsView(lambda region: fake)
     clock = {"now": T0}
-    fake.event_time = lambda: clock["now"]
+    fake.event_time = lambda: clock["now"] + timedelta(seconds=30)  # RDS logs the restart after the call
 
     def go(advance=0):
         clock["now"] += timedelta(seconds=advance)
@@ -221,3 +221,54 @@ def test_approve_refuses_an_instance_that_isnt_available(aws_client, engine, fak
     cr = add_cr(engine, reboot_fields(database=db("pg-1")))
     r = _approve(aws_client, cr["id"])
     assert r.status_code == 409 and r.json()["error"]["code"] == "drifted"
+
+
+# --- final review fixes ----------------------------------------------------------------------------------------
+
+
+def _event(fake, at, message="DB instance restarted"):
+    fake.events.append({"SourceIdentifier": "pg-1", "SourceType": "db-instance", "Date": at, "Message": message,
+                        "EventCategories": ["availability"]})
+
+
+def _accepted_but_silent(fake, monkeypatch, then=None):
+    """AWS accepts the reboot but the instance still reads `available` and no restart event appears."""
+    real = fake.reboot_db_instance
+
+    def call(**kw):
+        resp = real(**kw)
+        fake.instances["pg-1"]["DBInstanceStatus"] = "available"
+        if then:
+            then()
+        return resp
+
+    monkeypatch.setattr(fake, "reboot_db_instance", call)
+
+
+def test_a_restart_just_before_approval_does_not_stand_in_for_this_one(engine, fake, run):
+    pg1(fake)
+    cr_id = start(engine)
+    _event(fake, T0 + timedelta(seconds=60))  # dated exactly when the first tick (and the step) starts
+    drive(run, fake)
+    assert len(reboots(fake)) == 1
+    assert cr_row(engine, cr_id)["status"] == "succeeded"
+
+
+def test_a_refused_failover_notice_is_not_taken_as_the_restart(engine, fake, run, monkeypatch):
+    pg1(fake, MultiAZ=True)
+    cr_id = start(engine, force_failover=True)
+    _accepted_but_silent(fake, monkeypatch, then=lambda: _event(
+        fake, run.clock["now"] + timedelta(seconds=1), "Amazon RDS is not attempting a requested failover because "
+        "a failover recently occurred on the DB instance."))
+    drive(run, fake, n=4, aws=False)
+    assert cr_row(engine, cr_id)["status"] == "executing"
+
+
+def test_no_sign_of_the_restart_for_an_hour_fails_and_frees_the_database(engine, fake, run, monkeypatch):
+    pg1(fake)
+    cr_id = start(engine)
+    _accepted_but_silent(fake, monkeypatch)
+    drive(run, fake, n=70, aws=False)
+    row = cr_row(engine, cr_id)
+    assert row["status"] == "failed" and row["lock_key"] is None
+    assert row["status_reason"] == "AWS may still be restarting pg-1; check the console"
