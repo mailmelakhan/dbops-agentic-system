@@ -62,6 +62,10 @@ def build_evaluators(model: Model, suite: str) -> list:
 
 def judge(items: Sequence[tuple[EvalCase, RunRecord]], model: Model) -> dict[str, dict[str, JudgeScore]]:
     """Score recorded runs with the judge model: case name -> evaluator name -> score. No agent is re-run."""
+    names = [case.name for case, _ in items]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate case names across judged items: {', '.join(duplicates)}")
     records = {case.name: record for case, record in items}
     suites: dict[str, list[EvalCase]] = {}
     for case, _ in items:
@@ -82,6 +86,7 @@ def judge(items: Sequence[tuple[EvalCase, RunRecord]], model: Model) -> dict[str
             for i, row in enumerate(report.cases):
                 reason = report.reasons[i]
                 failed = reason.startswith(_ERROR_PREFIXES)
-                results.setdefault(row["name"], {})[row.get("evaluator", name)] = JudgeScore(
-                    0.0 if failed else float(report.scores[i]), False if failed else bool(report.test_passes[i]), reason)
+                score = 0.0 if failed else float(report.scores[i])
+                passed = False if failed else bool(report.test_passes[i])
+                results.setdefault(row["name"], {})[row.get("evaluator", name)] = JudgeScore(score, passed, reason)
     return results

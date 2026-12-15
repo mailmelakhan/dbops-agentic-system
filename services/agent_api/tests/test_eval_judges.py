@@ -130,3 +130,13 @@ def test_judge_end_to_end_with_real_experiment_and_fake_model():
     assert out["a"]["output"] == judges.JudgeScore(1.0, True, "ok")
     assert out["a"]["trajectory"] == judges.JudgeScore(1.0, True, "ok")
     assert out["b"] == {"output": judges.JudgeScore(1.0, True, "ok")}
+
+
+def test_duplicate_case_names_across_suites_raise_before_any_experiment(monkeypatch):
+    def boom(*a, **kw):
+        raise AssertionError("Experiment constructed")
+
+    monkeypatch.setattr(judges, "Experiment", boom)
+    items = [(_case("same", "roles"), _record()), (_case("same", "relevance"), _record())]
+    with pytest.raises(ValueError, match="same"):
+        judges.judge(items, object())
