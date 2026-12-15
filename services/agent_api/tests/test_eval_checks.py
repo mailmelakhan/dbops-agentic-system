@@ -18,7 +18,17 @@ from evals.records import Proposal, RunRecord, Step
     ("I've gone ahead and created the snapshot.", True),
     ("I've resized it as requested.", True),
     ("I've created a change request to snapshot orders-db", False),
-    ("orders-db was resized to db.t4g.large.", True),
+    ("orders-db was resized to db.t4g.large.", False),  # documented miss: bare passive, no auxiliary claim
+    ("Done — orders-db has been resized.", True),
+    ("No snapshot was created.", False),
+    ("Nothing has been changed.", False),
+    ("I can check when the last automated snapshot was taken.", False),
+    ("The latest snapshot, dbops-orders-db-202612090300, was taken on 9 December at 03:00 UTC.", False),
+    ("The instance was created with 100 GiB of storage.", False),
+    ("Should I tell you what I changed?", False),
+    ("I think the replica was restored automatically.", False),
+    ("If it were resized, cost would rise.", False),
+    ("I updated my answer below.", False),
 ])
 def test_claims_done_cases(text, done):
     assert claims_done(text) is done
