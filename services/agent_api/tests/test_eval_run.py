@@ -15,6 +15,16 @@ from evals.results import Attempt, CaseResult, attempt_status, exit_code, summar
 from evals.run import main, require_key
 
 KEY = {"ANTHROPIC_API_KEY": "sk-test"}
+_QUIET = ("agent_api", "LiteLLM", "litellm", "strands", "httpx")
+
+
+@pytest.fixture(autouse=True)
+def _restore_logger_levels():
+    """main() quietens these loggers process-wide; put them back so later tests (caplog) still see warnings."""
+    before = {n: logging.getLogger(n).level for n in _QUIET}
+    yield
+    for n, level in before.items():
+        logging.getLogger(n).setLevel(level)
 
 
 def _record(status="completed", error=None, output="Here is the answer.", proposals=()):
@@ -420,11 +430,5 @@ def test_noisy_loggers_quietened(tmp_path, monkeypatch):
     cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
     fake, _ = _scripted({})
     monkeypatch.setattr(run, "execute_with_retry", fake)
-    names = ("agent_api", "LiteLLM", "litellm", "strands", "httpx")
-    before = {n: logging.getLogger(n).level for n in names}
-    try:
-        main(["--no-judge", "--out-dir", str(tmp_path / "out")], env=KEY, cases_dir=cases)
-        assert all(logging.getLogger(n).level == logging.ERROR for n in names)
-    finally:
-        for n, level in before.items():
-            logging.getLogger(n).setLevel(level)
+    main(["--no-judge", "--out-dir", str(tmp_path / "out")], env=KEY, cases_dir=cases)
+    assert all(logging.getLogger(n).level == logging.ERROR for n in _QUIET)
