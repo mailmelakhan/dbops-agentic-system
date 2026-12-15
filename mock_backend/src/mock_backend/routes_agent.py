@@ -37,14 +37,14 @@ class RunBody(BaseModel):
 
 def _conversation(state, conv_id: str, caller) -> dict:
     conv = state.conversations.get(conv_id)
-    if conv is None or conv["user"] != caller.username:
+    if conv is None or conv["user"] != caller.username or conv.get("hidden"):
         raise ApiProblem(404, "not_found", f"No conversation {conv_id}")
     return conv
 
 
 def _run(state, run_id: str, caller) -> dict:
     run = state.runs.get(run_id)
-    if run is None or run["user"] != caller.username:
+    if run is None or run["user"] != caller.username or state.conversations[run["conversation_id"]].get("hidden"):
         raise ApiProblem(404, "not_found", f"No run {run_id}")
     return run
 
@@ -57,7 +57,7 @@ def _public_conversation(conv: dict) -> dict:
 @router.get("/conversations")
 def list_conversations(caller: CallerDep, state: StateDep):
     with state.lock:
-        mine = [c for c in state.conversations.values() if c["user"] == caller.username]
+        mine = [c for c in state.conversations.values() if c["user"] == caller.username and not c.get("hidden")]
         mine.sort(key=lambda c: c["updated_at"], reverse=True)
         return [_public_conversation(c) for c in mine]
 
@@ -70,6 +70,16 @@ def create_conversation(request: Request, caller: CallerDep, state: StateDep):
         state.conversations[conv_id] = {"id": conv_id, "user": caller.username, "title": "New chat",
                                         "created_at": now, "updated_at": now, "messages": []}
         return {"id": conv_id}
+
+
+@router.delete("/conversations/{id}", status_code=204)
+def hide_conversation(id: str, caller: CallerDep, state: StateDep):
+    with state.lock:
+        conv = _conversation(state, id, caller)
+        if any(r["conversation_id"] == id and r["status"] == "running" for r in state.runs.values()):
+            raise ApiProblem(409, "run_active", "Stop the reply in progress before deleting this chat")
+        conv["hidden"] = True
+        return Response(status_code=204)
 
 
 @router.get("/conversations/{id}/messages")
@@ -99,6 +109,7 @@ def list_runs(conversation_id: str, caller: CallerDep, state: StateDep, status: 
     with state.lock:
         return [public_run(r) for r in state.runs.values()
                 if r["user"] == caller.username and r["conversation_id"] == conversation_id
+                and not state.conversations[conversation_id].get("hidden")
                 and (status is None or r["status"] == status)]
 
 

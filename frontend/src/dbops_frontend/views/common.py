@@ -8,6 +8,12 @@ _STYLES = """<style>
 [data-testid="stMetricValue"], [data-testid="stTable"], [data-testid="stMarkdownContainer"] table {
   font-variant-numeric: tabular-nums;
 }
+/* The chat's scrolling history (views/chat.py) fills the window above the pinned input, like other chat apps.
+   Streamlit puts the fixed height on a wrapper (as its flex-basis) that the area flexes to fill. */
+div:has(> .st-key-chat_history) {
+  flex: 0 0 auto !important;
+  height: max(320px, calc(100vh - 310px)) !important;
+}
 </style>"""
 
 

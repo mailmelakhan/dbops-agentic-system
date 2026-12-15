@@ -8,7 +8,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
     "agent-api": {
-        ("get", "/conversations"), ("post", "/conversations"),
+        ("get", "/conversations"), ("post", "/conversations"), ("delete", "/conversations/{id}"),
         ("get", "/conversations/{id}/messages"), ("post", "/conversations/{id}/runs"),
         ("get", "/runs"), ("get", "/runs/{run_id}/events"), ("post", "/runs/{run_id}/cancel"),
         ("get", "/change-requests"), ("get", "/change-requests/{id}"),
@@ -44,7 +44,7 @@ def test_contract_is_valid_openapi_31(name):
 @pytest.mark.parametrize("name", EXPECTED)
 def test_contract_paths_match_spec(name):
     doc = load(name)
-    ops = {(m, p) for p, item in doc["paths"].items() for m in item if m in {"get", "post"}}
+    ops = {(m, p) for p, item in doc["paths"].items() for m in item if m in {"get", "post", "delete"}}
     assert ops == EXPECTED[name]
 
 

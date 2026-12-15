@@ -15,7 +15,14 @@ from dbops_frontend.session import ends_session_on_401
 from dbops_frontend.views.common import api_error_banner, service_banner, switch_to
 
 UNREACHABLE = "agent-api unreachable, retrying…"
+DELETE_WHILE_RUNNING = "Stop the reply in progress before deleting this chat."
+CONFIRM_KEY = "chat_confirm_delete"
 RUN_GONE = {400, 401, 403, 404, 422}  # the run is not ours or no longer exists: stop polling it
+# The history and the live reply scroll inside one area that sticks to its bottom as content arrives, so the newest
+# message and a streaming reply stay in view. Streamlit needs a fixed pixel height for that; common._STYLES stretches
+# it to the window height, and this value is the fallback.
+HISTORY_KEY = "chat_history"
+HISTORY_HEIGHT_PX = 560
 
 
 def _runs() -> dict[str, ActiveRun]:
@@ -61,13 +68,51 @@ def _sidebar(agent) -> None:
         current = st.session_state.get("chat_conv_id")
         for conv in conversations:
             kind = "primary" if conv["id"] == current else "secondary"
-            if st.button(conv["title"], key=f"chat_conv_{conv['id']}", type=kind, width="stretch"):
+            title, trash = st.columns([5, 1], gap="small", vertical_alignment="center")
+            if title.button(conv["title"], key=f"chat_conv_{conv['id']}", type=kind, width="stretch"):
                 st.session_state["chat_conv_id"] = conv["id"]
                 try:
                     _adopt_running(agent, conv["id"])
                 except (ServiceUnavailable, ApiError):
                     pass  # history and polling show the problem on the rerun
                 st.rerun()
+            if trash.button("🗑", key=f"chat_del_{conv['id']}", help="Delete this chat", type="tertiary"):
+                st.session_state[CONFIRM_KEY] = conv["id"]
+                st.rerun()
+            if st.session_state.get(CONFIRM_KEY) == conv["id"]:
+                _confirm_delete(agent, conv["id"])
+
+
+def _confirm_delete(agent, conv_id: str) -> None:
+    st.caption("Delete this chat? It disappears from your list.")
+    yes, no = st.columns(2)
+    if no.button("Cancel", key="chat_del_no", width="stretch"):
+        st.session_state.pop(CONFIRM_KEY, None)
+        st.rerun()
+    if not yes.button("Delete", key="chat_del_yes", type="primary", width="stretch"):
+        return
+    st.session_state.pop(CONFIRM_KEY, None)
+    try:
+        agent.delete_conversation(conv_id)
+    except ServiceUnavailable:
+        st.warning(UNREACHABLE)
+        return
+    except ApiError as err:
+        st.warning(DELETE_WHILE_RUNNING if err.code == "run_active" else plain_error(err))
+        return
+    if st.session_state.get("chat_conv_id") == conv_id:
+        try:
+            remaining = agent.list_conversations()
+        except (ServiceUnavailable, ApiError):
+            remaining = []
+        st.session_state["chat_conv_id"] = remaining[0]["id"] if remaining else None
+        if remaining:
+            try:
+                _adopt_running(agent, remaining[0]["id"])
+            except (ServiceUnavailable, ApiError):
+                pass
+    _runs().pop(conv_id, None)
+    st.rerun()
 
 
 def _proposal(agent, proposal: dict, key_prefix: str) -> None:
@@ -181,20 +226,21 @@ def render() -> None:
 
     conv_id = st.session_state.get("chat_conv_id")
     active = _runs().get(conv_id) if conv_id else None
-    if conv_id:
-        try:
-            for i, msg in enumerate(agent.get_messages(conv_id)):
-                render_turn(agent, turn_from_message(msg), key_prefix=f"h{i}")
-        except ServiceUnavailable:
-            if active is None:
-                service_banner("agent-api")
-                return
-        except ApiError as err:
-            st.warning(plain_error(err))
-    else:
+    if not conv_id:
         st.caption("Ask a question about your databases to start a conversation.")
-    if active is not None:
-        _live_turn(conv_id)
+    else:
+        with st.container(height=HISTORY_HEIGHT_PX, autoscroll=True, key=HISTORY_KEY, border=False):
+            try:
+                for i, msg in enumerate(agent.get_messages(conv_id)):
+                    render_turn(agent, turn_from_message(msg), key_prefix=f"h{i}")
+            except ServiceUnavailable:
+                if active is None:
+                    service_banner("agent-api")
+                    return
+            except ApiError as err:
+                st.warning(plain_error(err))
+            if active is not None:
+                _live_turn(conv_id)
 
     prompt = st.bottom.chat_input(  # st.bottom: pinned to the window bottom, outside the page/panel split
         "Ask about your databases", disabled=active is not None, key="chat_input")

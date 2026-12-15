@@ -18,6 +18,7 @@ conversations = sa.Table(
     sa.Column("title", sa.String, nullable=False),
     sa.Column("created_at", TS, nullable=False),
     sa.Column("updated_at", TS, nullable=False),
+    sa.Column("deleted_at", TS, nullable=True),  # hidden by its owner; the rows stay (hide-chat design)
 )
 messages = sa.Table(
     "messages", metadata,

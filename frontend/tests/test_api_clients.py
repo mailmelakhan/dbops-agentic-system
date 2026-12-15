@@ -69,6 +69,8 @@ def test_conversation_and_run_round_trip(api):
     assert a.running_runs(conv) == []
     assert [m["role"] for m in a.get_messages(conv)] == ["user", "assistant"]
     assert conv in {c["id"] for c in a.list_conversations()}
+    a.delete_conversation(conv)
+    assert conv not in {c["id"] for c in a.list_conversations()}
 
 
 def test_executor_actions(api):

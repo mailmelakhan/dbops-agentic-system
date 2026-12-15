@@ -108,3 +108,92 @@ def test_failed_run_shows_error(chat_view):
     assert any("⛔" in x.value and "Bedrock throttled the request" in x.value for x in at.markdown) or any(
         "Bedrock throttled the request" in x.value for x in at.error)
     assert shown
+
+
+def _blocks(node):
+    for child in getattr(node, "children", {}).values():
+        yield child
+        yield from _blocks(child)
+
+
+def test_history_and_live_turn_scroll_in_an_autoscrolling_area(chat_view):
+    """Like any chat app: the newest messages, and the reply as it streams in, stay in view."""
+    at = chat_view(logged_in="lakhan")
+    at.run()
+    at.chat_input[0].set_value("how is prod-orders-db?").run()
+    at.run()
+    areas = [b for b in _blocks(at.main) if getattr(b.proto, "id", "").endswith("-chat_history")]
+    assert len(areas) == 1
+    area = areas[0]
+    assert area.proto.autoscroll and area.proto.height_config.pixel_height > 0
+    inside = [b for b in _blocks(area) if type(b).__name__ == "ChatMessage"]
+    everywhere = [b for b in _blocks(at.main) if type(b).__name__ == "ChatMessage"]
+    assert everywhere and len(inside) == len(everywhere)
+# --------------------------------------------------------------------------- delete (hide) a chat
+
+
+def _two_chats(url):
+    agent = AgentApi(url, "geeta", "test-token")
+    older = agent.create_conversation()
+    agent.start_run(older, "older question")
+    newer = agent.create_conversation()
+    agent.start_run(newer, "newer question")
+    return agent, older, newer
+
+
+def _ids(agent):
+    return [c["id"] for c in agent.list_conversations()]
+
+
+def test_delete_open_chat_after_confirm_moves_to_the_next(chat_view, mock_server):
+    url = mock_server()
+    agent, older, newer = _two_chats(url)
+    at = chat_view(logged_in="geeta", base_url=url)
+    at.run()
+    assert at.session_state["chat_conv_id"] == newer
+    at.sidebar.button(key=f"chat_del_{newer}").click().run()
+    assert set(_ids(agent)) == {newer, older}  # nothing is deleted before the confirm
+    at.sidebar.button(key="chat_del_yes").click().run()
+    assert not at.exception
+    assert _ids(agent) == [older]
+    assert at.session_state["chat_conv_id"] == older
+    assert any("older question" in m.value for m in at.markdown)
+    assert not any(b.key == f"chat_conv_{newer}" for b in at.sidebar.button)
+
+
+def test_delete_cancel_keeps_the_chat(chat_view, mock_server):
+    url = mock_server()
+    agent, older, newer = _two_chats(url)
+    at = chat_view(logged_in="geeta", base_url=url)
+    at.run()
+    at.sidebar.button(key=f"chat_del_{older}").click().run()
+    at.sidebar.button(key="chat_del_no").click().run()
+    assert set(_ids(agent)) == {older, newer}
+    assert not any(b.key == "chat_del_yes" for b in at.sidebar.button)
+    assert at.session_state["chat_conv_id"] == newer
+
+
+def test_deleting_the_last_chat_shows_the_empty_page(chat_view, mock_server):
+    url = mock_server()
+    agent = AgentApi(url, "geeta", "test-token")
+    only = agent.create_conversation()
+    at = chat_view(logged_in="geeta", base_url=url)
+    at.run()
+    at.sidebar.button(key=f"chat_del_{only}").click().run()
+    at.sidebar.button(key="chat_del_yes").click().run()
+    assert not at.exception and _ids(agent) == []
+    assert at.session_state["chat_conv_id"] is None
+    assert any("start a conversation" in c.value for c in at.caption)
+
+
+def test_delete_while_a_reply_runs_is_refused_with_a_warning(chat_view, mock_server):
+    url = mock_server(time_scale=1.0)
+    at = chat_view(logged_in="lakhan", base_url=url)
+    at.run()
+    at.chat_input[0].set_value("how is the fleet?").run()
+    conv = at.session_state["chat_conv_id"]
+    at.sidebar.button(key=f"chat_del_{conv}").click().run()
+    at.sidebar.button(key="chat_del_yes").click().run()
+    assert not at.exception
+    assert any(w.value == "Stop the reply in progress before deleting this chat." for w in at.warning)
+    assert conv in _ids(AgentApi(url, "lakhan", "test-token"))

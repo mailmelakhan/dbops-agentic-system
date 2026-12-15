@@ -68,5 +68,8 @@ class ServiceClient:
     def _post(self, path: str, json: Any = None) -> Any:
         return self._send("POST", path, json=json).json()
 
+    def _delete(self, path: str) -> None:
+        self._send("DELETE", path)
+
     def _get_bytes(self, path: str, params: dict | None = None) -> bytes:
         return self._send("GET", path, params=params).content

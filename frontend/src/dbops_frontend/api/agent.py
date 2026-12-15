@@ -10,6 +10,10 @@ class AgentApi(ServiceClient):
     def create_conversation(self) -> str:
         return self._post("/conversations")["id"]
 
+    def delete_conversation(self, conv_id: str) -> None:
+        """Hides the chat from its owner (agent-api keeps the rows)."""
+        self._delete(f"/conversations/{conv_id}")
+
     def get_messages(self, conv_id: str) -> list[dict]:
         return self._get(f"/conversations/{conv_id}/messages")
 
