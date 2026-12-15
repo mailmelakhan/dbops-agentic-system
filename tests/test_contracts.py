@@ -99,6 +99,9 @@ def test_agent_iam_policy_read_only():
     for stmt in policy["Statement"]:
         assert stmt["Effect"] == "Allow"
         acts = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
+        if acts == ["secretsmanager:GetSecretValue"]:  # its own LLM config, that one secret only
+            assert stmt["Resource"] == "arn:aws:secretsmanager:HOME_REGION:ACCOUNT_ID:secret:dbops/llm-api-key-??????"
+            continue
         actions += acts
     assert actions
     for action in actions:

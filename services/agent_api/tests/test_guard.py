@@ -103,6 +103,9 @@ def test_guard_allows(command):
      "operation not allowed: rds add-tags-to-resource"),
     ("aws s3 ls", "operation not allowed: s3 ls"),
     ("aws sts get-caller-identity", "operation not allowed: sts get-caller-identity"),
+    # the task role can read the LLM config secret; the agent's own call_aws must never reach it
+    ("aws secretsmanager get-secret-value --secret-id dbops/llm-api-key",
+     "operation not allowed: secretsmanager get-secret-value"),
 ])
 def test_guard_refuses_writes(command, reason):
     assert check(command) == reason

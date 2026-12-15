@@ -43,6 +43,7 @@ from .network import Network, import_network
 from .policies import cognito_admin_document, policy_document
 from .services import (
     CALLERS,
+    LLM_SECRET_NAME,
     NAMESPACE,
     SERVICE_PORT,
     SMOKE_PROBE,
@@ -52,7 +53,6 @@ from .services import (
     environment,
 )
 
-LLM_SECRET_NAME = "dbops/llm-api-key"  # entered once by the operator; imported by name
 INTERNAL_TOKEN_SECRET_NAME = "dbops/internal-token"
 MIGRATE_FAMILY = "dbops-migrate"
 SMOKE_FAMILY = "dbops-smoke"
@@ -103,7 +103,6 @@ class DbOpsApp(cdk.Stack):
         )
 
         # ---------------------------------------------------------------- secrets
-        llm_key = secretsmanager.Secret.from_secret_name_v2(self, "LlmApiKey", LLM_SECRET_NAME)
         self.internal_token = secretsmanager.Secret(
             self,
             "InternalToken",
@@ -112,7 +111,6 @@ class DbOpsApp(cdk.Stack):
             generate_secret_string=secretsmanager.SecretStringGenerator(exclude_punctuation=True, password_length=48),
         )
         secret_table = {
-            "LLM_API_KEY": ecs.Secret.from_secrets_manager(llm_key),
             "DBOPS_INTERNAL_TOKEN": ecs.Secret.from_secrets_manager(self.internal_token),
         }
         db_secrets = {
@@ -149,6 +147,14 @@ class DbOpsApp(cdk.Stack):
                 data.allow_from(sg)
 
             role = self._task_role(spec, auth)
+            execution_role = self._one_off_role(f"{_camel(spec.name)}ExecutionRole", f"{spec.family}-exec",
+                                                f"DB Ops {spec.name} task execution role")
+            if spec.name == "agent-api":
+                # Transitional, remove in the next release: the revision before LLM_SECRET_ID injected LLM_API_KEY
+                # from this secret through this shared execution role, and a rollback to it, or a task replacement
+                # between DeployInfra and DeployServices, still has to start.
+                secretsmanager.Secret.from_secret_name_v2(
+                    self, "LegacyLlmApiKey", LLM_SECRET_NAME).grant_read(execution_role)
             secrets = {name: secret_table[name] for name in spec.secrets}
             if spec.db:
                 secrets |= db_secrets
@@ -158,8 +164,7 @@ class DbOpsApp(cdk.Stack):
                 cpu=spec.cpu,
                 memory=spec.memory,
                 role=role,
-                execution_role=self._one_off_role(f"{_camel(spec.name)}ExecutionRole", f"{spec.family}-exec",
-                                                  f"DB Ops {spec.name} task execution role"),
+                execution_role=execution_role,
                 image=ecs.ContainerImage.from_ecr_repository(ecr.repos[spec.name], tag=ctx.image_tag),
                 environment=environment(spec, ctx, cognito=cognito_env, db=db_env),
                 secrets=secrets,

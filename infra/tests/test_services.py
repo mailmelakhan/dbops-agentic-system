@@ -247,6 +247,7 @@ def test_cognito_actions_exact_on_pool_arn(built, template):
 # --------------------------------------------------------------------------- environment and secrets
 
 SECRET_NAMES = {"LLM_API_KEY", "DB_USER", "DB_PASSWORD", "DBOPS_INTERNAL_TOKEN"}
+LLM_SECRET = "dbops/llm-api-key"
 
 
 def test_secrets_are_ecs_secrets_not_env(template):
@@ -256,7 +257,8 @@ def test_secrets_are_ecs_secrets_not_env(template):
         assert not [k for k in env if "PASSWORD" in k or "TOKEN" in k or k.endswith("API_KEY")], service
     expected = {
         "frontend": set(),
-        "agent-api": {"DB_USER", "DB_PASSWORD", "LLM_API_KEY", "DBOPS_INTERNAL_TOKEN"},
+        # the LLM config secret is read live by agent-api's task role, not injected (LLM config secret design)
+        "agent-api": {"DB_USER", "DB_PASSWORD", "DBOPS_INTERNAL_TOKEN"},
         "executor": {"DB_USER", "DB_PASSWORD"},
         "health-analytics": {"DB_USER", "DB_PASSWORD", "DBOPS_INTERNAL_TOKEN"},
         "migrate": {"DB_USER", "DB_PASSWORD"},
@@ -267,7 +269,6 @@ def test_secrets_are_ecs_secrets_not_env(template):
         if names:
             assert json.dumps(secrets["DB_USER"]).endswith(':username::"]]}')
             assert json.dumps(secrets["DB_PASSWORD"]).endswith(':password::"]]}')
-    assert "dbops/llm-api-key" in json.dumps(_secrets(template, "agent-api")["LLM_API_KEY"])
     # one generated internal token, shared by agent-api and health-analytics only
     assert _secrets(template, "agent-api")["DBOPS_INTERNAL_TOKEN"] == \
         _secrets(template, "health-analytics")["DBOPS_INTERNAL_TOKEN"]
@@ -286,7 +287,9 @@ def test_execution_roles_read_only_their_own_secrets(built, template):
         exec_lid = _task_def(template, service)["ExecutionRoleArn"]["Fn::GetAtt"][0]
         text = json.dumps(_policies_on_role(template, exec_lid))
         assert (token_lid in text) == (service in ("agent-api", "health-analytics")), service
-        assert ("dbops/llm-api-key" in text) == (service == "agent-api"), service
+        # agent-api's execution role keeps its read for one release: the revision a rollback or a task replacement
+        # before DeployServices starts still injects LLM_API_KEY from the secret (remove in the next release)
+        assert (LLM_SECRET in text) == (service == "agent-api"), service
         # the RDS secret (a weak cross-stack reference to DbOpsData's secret): DB clients only, never the frontend
         assert (db_secret_lid in text) == (service != "frontend"), service
 
@@ -321,7 +324,8 @@ def test_auth_mode_cognito_everywhere(built, template):
 def test_service_environment(template):
     agent = _env(template, "agent-api")
     assert agent["HEALTH_URL"] == "http://health-analytics:8000"
-    assert agent["LLM_MODEL"] == "deepseek/deepseek-chat"
+    assert agent["LLM_SECRET_ID"] == LLM_SECRET
+    assert "LLM_MODEL" not in agent
     assert agent["DBOPS_AWS_REGIONS"] == REGION
     health = _env(template, "health-analytics")
     assert health["HEALTH_ALERTS_QUEUE_URLS"] == f"{REGION}={QUEUE_URL}"
@@ -597,3 +601,20 @@ def test_service_roles_have_fixed_names(template):
         exec_role = roles[td["ExecutionRoleArn"]["Fn::GetAtt"][0]]["Properties"]
         assert task_role["RoleName"] == f"dbops-{service}-task"
         assert exec_role["RoleName"] == f"dbops-{service}-exec"
+
+
+def test_agent_api_task_role_reads_only_the_llm_secret(template):
+    statements = _policies_on_role(template, _role_logical_id(template, "agent-api"))
+    reads = [st for st in statements if "secretsmanager:GetSecretValue" in _as_list(st["Action"])]
+    assert len(reads) == 1 and _as_list(reads[0]["Action"]) == ["secretsmanager:GetSecretValue"]
+    assert reads[0]["Resource"] == f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:{LLM_SECRET}-??????"
+    for service in BACKENDS:
+        if service != "agent-api":
+            text = json.dumps(_policies_on_role(template, _role_logical_id(template, service)))
+            assert "secretsmanager" not in text, service
+
+
+def test_llm_model_context_now_points_at_the_secret():
+    app = make_app(llmModel="anthropic/claude-sonnet-5-5")
+    with pytest.raises(ValueError, match=f"llmModel.*{LLM_SECRET}"):
+        build_stacks(app, DbOpsContext.from_app(app))

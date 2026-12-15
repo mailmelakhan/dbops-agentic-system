@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from .context import DbOpsContext
 
+LLM_SECRET_NAME = "dbops/llm-api-key"  # entered once by the operator: {"model": ..., "api_key": ...}
+
 SERVICE_PORT = 8000
 FRONTEND_PORT = 8501
 NAMESPACE = "dbops"
@@ -48,7 +50,7 @@ class ServiceSpec:
 FRONTEND = ServiceSpec("frontend", desired=2, cpu=512, memory=1024, port=FRONTEND_PORT,
                        health_path="/_stcore/health", service_connect_server=False)
 AGENT_API = ServiceSpec("agent-api", desired=1, cpu=1024, memory=2048, port=SERVICE_PORT, health_path="/healthz",
-                        secrets=("LLM_API_KEY", "DBOPS_INTERNAL_TOKEN"), db=True)
+                        secrets=("DBOPS_INTERNAL_TOKEN",), db=True)
 # Exactly one executor: ECS stops the old task before starting the new one. Until the new task holds the
 # singleton advisory lock it answers /healthz with 503, so the start period covers the old task's lock release.
 EXECUTOR = ServiceSpec("executor", desired=1, cpu=512, memory=1024, port=SERVICE_PORT, health_path="/healthz",
@@ -119,7 +121,8 @@ def environment(spec: ServiceSpec, ctx: DbOpsContext, *, cognito: dict[str, str]
                 "HEALTH_URL": url("health-analytics")}
     elif spec.name == "agent-api":
         env |= scope | {
-            "LLM_MODEL": ctx.llm_model,
+            # model, key and endpoint are read live from this secret (services/agent_api/iam-policy.json grants it)
+            "LLM_SECRET_ID": LLM_SECRET_NAME,
             "AWS_MCP_ENDPOINT": AWS_MCP_ENDPOINT,
             "AWS_MCP_MODE": "self-hosted",
             "HEALTH_URL": url("health-analytics"),
