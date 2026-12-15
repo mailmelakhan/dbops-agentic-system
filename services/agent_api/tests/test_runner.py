@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,8 @@ class AuditRows:
 class World:
     """One runner over the Task 2 store, a fake scope, a fake mock and a scripted model."""
 
-    def __init__(self, settings, store, turns, *, scope=None, responses=DESCRIBE, on_turn=None, health_transport=None):
+    def __init__(self, settings, store, turns, *, scope=None, responses=DESCRIBE, on_turn=None, health_transport=None,
+                 clock=None):
         self.store = store
         self.scope = scope or FakeScope()
         self.mock = AuditRows(store.engine)
@@ -74,7 +76,8 @@ class World:
             yield [self.aws]
 
         self.runner = Runner(settings, store, self.scope, proposer, AuditSink(store.engine), provider,
-                             model_factory=lambda: self.model, health_transport=health_transport)
+                             model_factory=lambda: self.model, health_transport=health_transport,
+                             **({'clock': clock} if clock else {}))
         self.conversation_id = store.create_conversation("lakhan")["id"]
 
     def run(self, message="How is prod-a?", user="lakhan", conversation_id=None):
@@ -525,3 +528,14 @@ def test_region_injected_when_absent(world, command, sent):
     finished = next(e for e in w.events(w.run()) if e["type"] == "tool_call_finished")
     assert finished["status"] == "ok"
     assert w.aws.commands == [sent]
+
+
+FIXED = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+def test_clock_reaches_prompt_and_time_range(world):
+    w = world([[{"tool": "get_time_range", "input": {"lookback_hours": 72}}], [{"text": "ok"}]], clock=lambda: FIXED)
+    run_id = w.run()
+    assert "2026-12-10T12:00:00Z" in w.model.calls[0]["system_prompt"]
+    finished = next(e for e in w.events(run_id) if e["type"] == "tool_call_finished")
+    assert finished["result"]["start_time"] == "2026-12-07T12:00:00Z"
