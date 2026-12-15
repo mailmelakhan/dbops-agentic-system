@@ -3,7 +3,7 @@ from dbops_core.identity import CallerDep
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
-from agent_api.store import RunActive, Store
+from agent_api.store import ConversationGone, RunActive, Store
 
 router = APIRouter()
 TITLE_LENGTH = 60
@@ -72,6 +72,8 @@ def start_run(id: str, body: RunBody, request: Request, caller: CallerDep):
         run_id = store.start_run(id, caller.username, body.message, body.message.strip()[:TITLE_LENGTH])
     except RunActive:
         raise ApiProblem(409, "run_active", "This conversation already has a run in progress") from None
+    except ConversationGone:
+        raise ApiProblem(404, "not_found", f"No conversation {id}") from None
     request.app.state.runner.start(run_id, caller, id, body.message)
     return {"run_id": run_id}
 

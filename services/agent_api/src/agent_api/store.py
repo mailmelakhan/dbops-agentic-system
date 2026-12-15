@@ -14,6 +14,10 @@ class RunActive(Exception):
     """The conversation already has a running run."""
 
 
+class ConversationGone(Exception):
+    """Not the user's conversation, or hidden (possibly between the route's check and the write)."""
+
+
 # A hidden (deleted) conversation, its messages and runs act as if they didn't exist (hide-chat design).
 _VISIBLE = conversations.c.deleted_at.is_(None)
 _VISIBLE_IDS = sa.select(conversations.c.id).where(_VISIBLE)
@@ -92,9 +96,13 @@ class Store:
         try:
             with self.engine.begin() as c:
                 # Write first: takes the write lock (sqlite) or the conversation row lock (Postgres),
-                # so concurrent starts on one conversation serialise.
-                c.execute(conversations.update().where(conversations.c.id == conversation_id)
-                          .values(updated_at=now))
+                # so concurrent starts, and a start and a hide, on one conversation serialise. The write
+                # re-checks owner and visibility, so a hide that commits first stops the run.
+                touched = c.execute(conversations.update().where(
+                    conversations.c.id == conversation_id, conversations.c.username == user, _VISIBLE,
+                ).values(updated_at=now)).rowcount
+                if not touched:
+                    raise ConversationGone(conversation_id)
                 first = c.execute(sa.select(sa.func.count()).select_from(messages)
                                   .where(messages.c.conversation_id == conversation_id)).scalar_one() == 0
                 if first:
