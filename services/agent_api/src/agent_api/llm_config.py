@@ -41,7 +41,7 @@ def parse_secret(text: str, fallback_model: str) -> LlmConfig:
     except ValueError:
         raise ValueError("the LLM secret looks like JSON but doesn't parse") from None
     if not isinstance(value, dict):
-        raise ValueError("the LLM secret must be a JSON object or a plain key")
+        raise ValueError("the LLM secret must be a JSON object or a plain key")  # noqa: TRY004 - parse_secret's contract is ValueError
     fields = {}
     for name, required in (("model", False), ("api_key", True), ("api_base", False)):
         v = value.get(name)
