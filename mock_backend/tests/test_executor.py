@@ -127,3 +127,34 @@ def test_actions_write_audit_rows(app, client):
     client("lakhan").post("/change-requests/CR-0140/reject", json={"reason": "no"})
     rows = [r for r in app.state.mock.audit if r["change_request_id"] == "CR-0140"]
     assert any(r["action"] == "change.rejected" and r["user"] == "lakhan" for r in rows)
+
+
+def _reboot(app, clock, identifier="prod-orders-db"):
+    state = app.state.mock
+    with state.lock:
+        return new_change_request(state, change_type="reboot_instance", database=state_db(state, identifier),
+                                  requested_by="ankit", params={"force_failover": False},
+                                  diff=[{"field": "reboot", "before": None, "after": "restart"}],
+                                  summary=f"Restart {identifier}", now=clock.now())
+
+
+def test_reboot_is_high_with_restart_impact_and_no_rollback(app, clock):
+    cr = _reboot(app, clock)
+    assert cr["risk_tier"] == "HIGH" and cr["maintenance_window"]["required"] is True
+    assert [p["step"] for p in cr["progress"]] == ["rebooting", "available"]
+    assert "downtime" in cr["impact"] and cr["rollback_plan"] == ["None: a restart can't be undone"]
+
+
+def test_reboot_runs_now_with_a_reason(app, client, clock):
+    cr = _reboot(app, clock)
+    r = approve(client("lakhan"), cr["id"], override_reason="planned restart")
+    assert (r.status_code, r.json()) == (202, {"status": "executing"})
+    clock.advance(5)
+    assert client("lakhan").get(f"/change-requests/{cr['id']}").json()["status"] == "succeeded"
+
+
+def test_reboot_cannot_be_scheduled_for_the_window(app, client, clock):
+    cr = _reboot(app, clock)
+    r = client("lakhan").post(f"/change-requests/{cr['id']}/approve", json={"mode": "next_window"})
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "reboot_now_only")
+    assert client("lakhan").get(f"/change-requests/{cr['id']}").json()["status"] == "pending"

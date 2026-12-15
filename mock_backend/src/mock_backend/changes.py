@@ -18,6 +18,7 @@ RISK_TIER = {
     "delete_snapshot": "LOW",
     "restore_test": "MEDIUM",
     "modify_instance_class": "HIGH",
+    "reboot_instance": "HIGH",
 }
 STEPS = {
     "modify_tags": ["applying", "done"],
@@ -25,6 +26,7 @@ STEPS = {
     "delete_snapshot": ["deleting", "deleted"],
     "restore_test": ["restoring", "available", "verified", "cleaned_up"],
     "modify_instance_class": ["pre_snapshot", "modifying", "available"],
+    "reboot_instance": ["rebooting", "available"],
 }
 NEXT_WINDOW_STEPS = ["pre_snapshot", "scheduled", "applied"]
 STEP_SECONDS = 2.0
@@ -73,6 +75,10 @@ def _impact_and_rollback(cr_id: str, change_type: str, params: dict) -> tuple[st
         case "modify_instance_class":
             return ("~5–10 min downtime (Multi-AZ failover)",
                     [f"Snapshot pre-{cr_id} taken automatically", f"Modify back to {params.get('from_class')}"])
+        case "reboot_instance":
+            if params.get("force_failover"):
+                return "~1–2 min while it fails over to the standby", ["None: a restart can't be undone"]
+            return "~1–5 min downtime while it restarts", ["None: a restart can't be undone"]
     raise ValueError(change_type)
 
 
@@ -146,6 +152,9 @@ def approve(state: MockState, cr_id: str, caller: Caller, now: datetime, mode: s
     cr = get_cr(state, cr_id)
     _require_status(cr, "pending")
     _check_decider(state, cr, caller, now, "change.approve_denied")
+    if cr["change_type"] == "reboot_instance" and mode == "next_window":
+        raise ApiProblem(422, "reboot_now_only",
+                         "A restart can't be scheduled for the maintenance window; approve it to run now")
     high = cr["risk_tier"] == "HIGH"
     reason = (override_reason or "").strip() or None
     if high and mode == "now" and not cr["maintenance_window"]["inside_now"] and reason is None:

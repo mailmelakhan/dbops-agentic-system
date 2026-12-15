@@ -252,3 +252,38 @@ def test_cancel_not_offered_again_while_a_cancel_is_running(approvals_view, mock
     assert not [b for b in at.button if b.key == "cancel_CR-0135"]
     assert "⏳ Cancel requested by lakhan: Change freeze. The executor is stopping this change." in [
         c.value for c in at.caption]
+
+
+def _reboot_cr(inside_now=False):
+    return {"id": "CR-0900", "change_type": "reboot_instance", "risk_tier": "HIGH", "status": "pending",
+            "database": {"identifier": "prod-orders-db", "kind": "instance", "engine": "postgres",
+                         "region": "us-east-1"},
+            "requested_by": "ankit", "requested_via": "chat", "created_at": "2026-12-15T10:00:00Z",
+            "summary": "Restart prod-orders-db", "params": {"force_failover": False},
+            "diff": [{"field": "reboot", "before": None, "after": "restart"}],
+            "impact": "~1–5 min downtime while it restarts", "rollback_plan": ["None: a restart can't be undone"],
+            "maintenance_window": {"required": True, "window": "sun:03:00-sun:03:30", "inside_now": inside_now,
+                                   "next_start": "2026-12-20T03:00:00Z"}}
+
+
+def test_reboot_shows_window_and_reason_but_no_schedule_choice(approvals_view):
+    at = approvals_view(logged_in="lakhan", func="_pending_card", args=(_reboot_cr(), None))
+    at.run()
+    assert not at.exception
+    assert not at.radio
+    assert any(m.value == "⚠ Outside window" for m in at.markdown)
+    assert at.text_input(key="override_CR-0900")
+    at.button(key="approve_CR-0900").click().run()
+    assert "approvals_confirm" not in at.session_state
+    at.text_input(key="override_CR-0900").set_value("planned restart").run()
+    at.button(key="approve_CR-0900").click().run()
+    assert at.session_state["approvals_confirm"] == {"cr_id": "CR-0900", "mode": "now",
+                                                     "override_reason": "planned restart"}
+
+
+def test_reboot_inside_window_runs_now_without_a_reason(approvals_view):
+    at = approvals_view(logged_in="lakhan", func="_pending_card", args=(_reboot_cr(inside_now=True), None))
+    at.run()
+    assert not at.radio and not at.text_input
+    at.button(key="approve_CR-0900").click().run()
+    assert at.session_state["approvals_confirm"] == {"cr_id": "CR-0900", "mode": "now", "override_reason": None}

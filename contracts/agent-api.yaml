@@ -462,7 +462,7 @@ components:
       enum: [LOW, MEDIUM, HIGH]
     ChangeType:
       type: string
-      enum: [modify_tags, create_snapshot, delete_snapshot, restore_test, modify_instance_class]
+      enum: [modify_tags, create_snapshot, delete_snapshot, restore_test, modify_instance_class, reboot_instance]
     EventBase:
       type: object
       required: [seq, type, ts]
