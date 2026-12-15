@@ -46,6 +46,7 @@ class JudgeScore:
     score: float
     passed: bool
     reason: str
+    error: bool = False  # the judge itself failed (provider or evaluator error); not a verdict on the agent
 
 
 def _evaluators(model: Model, suite: str) -> dict[str, object]:
@@ -88,5 +89,5 @@ def judge(items: Sequence[tuple[EvalCase, RunRecord]], model: Model) -> dict[str
                 failed = reason.startswith(_ERROR_PREFIXES)
                 score = 0.0 if failed else float(report.scores[i])
                 passed = False if failed else bool(report.test_passes[i])
-                results.setdefault(row["name"], {})[row.get("evaluator", name)] = JudgeScore(score, passed, reason)
+                results.setdefault(row["name"], {})[row.get("evaluator", name)] = JudgeScore(score, passed, reason, failed)
     return results

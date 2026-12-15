@@ -90,7 +90,7 @@ def test_to_json_shape():
                                                                                             ["t"], "pass")
     a = case["attempts"][0]
     assert a["checks"]["proposals"] == {"passed": True, "reason": "r"}
-    assert a["judges"]["output"] == {"score": 1.0, "passed": True, "reason": "ok"}
+    assert a["judges"]["output"] == {"score": 1.0, "passed": True, "reason": "ok", "error": False}
     assert a["record"]["output"] == "Here is the answer." and a["runs_used"] == 1
 
 
@@ -99,13 +99,24 @@ def test_run_fails_fast_without_key(capsys):
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().out
 
 
-def test_require_key_judge_checked_unless_no_judge(tmp_path, capsys):
-    env = {"EVAL_AGENT_MODEL": "anthropic/x", "EVAL_JUDGE_MODEL": "anthropic/y"}
+def test_require_key():
     with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
-        require_key("anthropic/y", env)
+        require_key("anthropic/y", {})
     require_key("anthropic/y", KEY)
     with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
         require_key("deepseek/deepseek-chat", {})
+
+
+def test_judge_key_checked_unless_no_judge(tmp_path, monkeypatch, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    fake, calls = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    env = {**KEY, "EVAL_JUDGE_MODEL": "deepseek/deepseek-chat"}
+    out = tmp_path / "out"
+    assert main(["--out-dir", str(out)], env=env, cases_dir=cases) == 2
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().out and not calls
+    assert main(["--no-judge", "--out-dir", str(out)], env=env, cases_dir=cases) == 0
+    assert len(calls) == 2
 
 
 def _cases_dir(tmp_path, files):
@@ -245,3 +256,53 @@ def test_compare_main(tmp_path, capsys):
     pb.write_text(json.dumps(_result_json({"c1": "pass"}, 1.0, None)))
     assert compare_main([str(pa), str(pb)]) == 0
     assert "no status changes" in capsys.readouterr().out.lower()
+
+
+def test_judge_exception_keeps_the_run(tmp_path, monkeypatch, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    fake, _ = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+
+    def boom(items, model):
+        raise ConnectionError("judge provider down")
+
+    monkeypatch.setattr(run, "judge", boom)
+    monkeypatch.setattr(run, "judge_model", lambda env: object())
+    out = tmp_path / "out"
+    assert main(["--out-dir", str(out)], env=KEY, cases_dir=cases) == 0
+    assert "judge error: repeat 1: ConnectionError: judge provider down" in capsys.readouterr().out
+    data = json.loads(next(out.glob("*.json")).read_text())
+    assert data["meta"]["judge_errors"] == ["repeat 1: ConnectionError: judge provider down"]
+    assert all(a["judges"] == {} for c in data["cases"] for a in c["attempts"])
+
+
+def test_judge_error_rows_excluded_from_means():
+    results = [CaseResult(_case("a", "relevance"), [
+        _attempt("pass", {"output": JudgeScore(1.0, True, "")}),
+        _attempt("pass", {"output": JudgeScore(0.0, False, "Evaluator error: boom", error=True)}),
+    ])]
+    s = summarize(results)["suites"]["relevance"]
+    assert s["judges"] == {"output": 1.0} and s["judge_errors"] == 1
+    a = to_json(results, {})["cases"][0]["attempts"][1]
+    assert a["judges"]["output"]["error"] is True
+
+
+def test_low_judge_score_does_not_fail_a_case(tmp_path, monkeypatch):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    fake, _ = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    monkeypatch.setattr(run, "judge", lambda items, model: {c.name: {"output": JudgeScore(0.0, False, "bad")}
+                                                            for c, _ in items})
+    monkeypatch.setattr(run, "judge_model", lambda env: object())
+    out = tmp_path / "out"
+    assert main(["--out-dir", str(out)], env=KEY, cases_dir=cases) == 0
+    data = json.loads(next(out.glob("*.json")).read_text())
+    assert {c["status"] for c in data["cases"]} == {"pass"}
+    assert data["summary"]["suites"]["roles"]["judges"] == {"output": 0.0}
+
+
+def test_unknown_case_warned_before_no_cases(tmp_path, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    assert main(["--no-judge", "--case", "typo"], env=KEY, cases_dir=cases) == 2
+    printed = capsys.readouterr().out
+    assert "unknown case name(s): typo" in printed and "No cases selected" in printed

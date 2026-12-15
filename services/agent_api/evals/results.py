@@ -45,18 +45,23 @@ def attempt_status(record: RunRecord, checks: dict[str, CheckResult]) -> Status:
 
 def _stats(results: list[CaseResult]) -> dict:
     """Case counts use the strict case status. pass_rate is over attempts that ran (errors are not counted);
-    None when every attempt was an error. Judge means are over the attempts that were scored."""
+    None when every attempt was an error. Judge means are over real scores; judge failures are only counted."""
     statuses = [r.status for r in results]
     ran = [a for r in results for a in r.attempts if a.status != "error"]
     scores: dict[str, list[float]] = {}
+    judge_errors = 0
     for a in ran:
         for name, s in a.judges.items():
-            scores.setdefault(name, []).append(s.score)
+            if s.error:
+                judge_errors += 1
+            else:
+                scores.setdefault(name, []).append(s.score)
     return {
         "cases": len(results), "passed": statuses.count("pass"), "failed": statuses.count("fail"),
         "errors": statuses.count("error"),
         "pass_rate": sum(a.status == "pass" for a in ran) / len(ran) if ran else None,
         "judges": {name: statistics.fmean(v) for name, v in sorted(scores.items())},
+        "judge_errors": judge_errors,
     }
 
 
@@ -83,7 +88,7 @@ def _attempt_json(a: Attempt) -> dict:
     return {
         "status": a.status, "runs_used": a.runs_used,
         "checks": {k: {"passed": c.passed, "reason": c.reason} for k, c in a.checks.items()},
-        "judges": {k: {"score": s.score, "passed": s.passed, "reason": s.reason} for k, s in a.judges.items()},
+        "judges": {k: {"score": s.score, "passed": s.passed, "reason": s.reason, "error": s.error} for k, s in a.judges.items()},
         "soft": a.soft, "record": a.record.to_json() if a.record else None,
     }
 

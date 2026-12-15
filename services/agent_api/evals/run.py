@@ -100,12 +100,13 @@ def _fmt(v: float | None) -> str:
 
 def format_summary(summary: dict) -> str:
     judges = sorted({j for group in summary.values() for s in group.values() for j in s["judges"]})
-    header = ["group", "cases", "passed", "failed", "errors", "pass_rate", *judges]
+    header = ["group", "cases", "passed", "failed", "errors", "pass_rate", *judges, "judge_errors"]
     rows = [header]
     for kind in ("suites", "tags"):
         for name, s in summary[kind].items():
             rows.append([f"{kind[:-1]} {name}", str(s["cases"]), str(s["passed"]), str(s["failed"]), str(s["errors"]),
-                         _fmt(s["pass_rate"]), *(_fmt(s["judges"].get(j)) for j in judges)])
+                         _fmt(s["pass_rate"]), *(_fmt(s["judges"].get(j)) for j in judges),
+                         str(s.get("judge_errors", 0))])
     widths = [max(len(r[i]) for r in rows) for i in range(len(header))]
     return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(r, widths, strict=True)).rstrip() for r in rows)
 
@@ -126,17 +127,18 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] = os.environ, *, 
         for name, suites in sorted(dups.items()):
             _say(f"error: case name {name!r} is used more than once (suites: {', '.join(suites)})")
         return 2
+    if unknown := sorted(set(args.case) - {c.name for c in all_cases}):
+        _say(f"warning: unknown case name(s): {', '.join(unknown)}")
     cases = _select(all_cases, args)
     if not cases:
         _say(f"No cases selected (suite={args.suite}, tags={args.tag or '-'}, cases={args.case or '-'}); "
              "nothing to run.")
         return 2
-    if unknown := sorted(set(args.case) - {c.name for c in all_cases}):
-        _say(f"warning: unknown case name(s): {', '.join(unknown)}")
 
     started = datetime.now(UTC)
     meta = {"label": args.label, "agent_model": agent_model, "judge_model": None if args.no_judge else judge_id,
-            "git_commit": git_commit(), "started_at": started.isoformat(timespec="seconds"), "repeat": args.repeat}
+            "git_commit": git_commit(), "started_at": started.isoformat(timespec="seconds"), "repeat": args.repeat,
+            "judge_errors": []}
     _say(f"Running {len(cases)} case(s) x {args.repeat} with {agent_model}"
          + ("" if args.no_judge else f", judged by {judge_id}"))
     results = [CaseResult(c, []) for c in cases]
@@ -152,7 +154,13 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] = os.environ, *, 
             scored = [(r.case, r.attempts[rep]) for r in results if r.attempts[rep].status != "error"]
             if scored:
                 _say(f"Judging {len(scored)} attempt(s)...")
-                scores = judge([(c, a.record) for c, a in scored], model)
+                try:
+                    scores = judge([(c, a.record) for c, a in scored], model)
+                except Exception as e:  # noqa: BLE001 - a judge outage must not lose the run; attempts stay unscored
+                    msg = f"repeat {rep + 1}: {type(e).__name__}: {str(e)[:200]}"
+                    _say(f"judge error: {msg}")
+                    meta["judge_errors"].append(msg)
+                    continue
                 for c, a in scored:
                     a.judges = scores.get(c.name, {})
 

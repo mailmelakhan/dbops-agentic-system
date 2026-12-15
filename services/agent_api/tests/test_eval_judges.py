@@ -105,7 +105,7 @@ def test_relevance_suite_adds_trajectory_for_all_items(monkeypatch):
 def test_error_rows_become_zero_failed_scores(monkeypatch, prefix):
     _fake_experiment(monkeypatch, lambda ev, names: [(n, ev, 1.0, True, f"{prefix} boom") for n in names], [])
     out = judges.judge([(_case("a", "roles"), _record())], object())
-    assert out["a"]["output"] == judges.JudgeScore(0.0, False, f"{prefix} boom")
+    assert out["a"]["output"] == judges.JudgeScore(0.0, False, f"{prefix} boom", error=True)
 
 
 class _JudgeModel(ScriptedModel):
