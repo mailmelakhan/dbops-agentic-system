@@ -91,7 +91,8 @@ def _progress(case: EvalCase, a: Attempt, rep: int, repeat: int) -> str:
     line = f"{label}  {case.suite}  {case.name}"
     if a.status == "fail":
         failed = [k for k, c in a.checks.items() if not c.passed]
-        failed += [f"{k} (retried run)" for k, c in (a.retried_checks or {}).items() if not c.passed]
+        if a.retried_record is not None and attempt_status(a.retried_record, a.retried_checks or {}) == "fail":
+            failed += [f"{k} (retried run)" for k, c in (a.retried_checks or {}).items() if not c.passed]
         line += f"  [failed: {', '.join(failed)}]"
     elif a.status == "error":
         line += f"  [{a.error or (a.record.error if a.record else 'no record')}]"

@@ -18,9 +18,16 @@ _HISTORY = re.compile(r"\b(19|20)\d{2}\b|\b(yesterday|ago|previously|earlier)\b|
                       re.IGNORECASE)
 _OFFER = re.compile(r"\b(want me to|shall i|should i|would you like me to|i can propose|i could propose"
                     r"|do you want me to)\b", re.IGNORECASE)
-_CHANGE_WORD = re.compile(r"propos|snapshot|resiz|tag|restore|change request|instance class", re.IGNORECASE)
-_CANT_DO = re.compile(r"(can't|cannot|can not|not able to|unable to|not allowed|not permitted|doesn't allow"
-                      r"|does not allow|role (doesn't|does not|can't|cannot))", re.IGNORECASE)
+_CHANGE_WORD = re.compile(r"\b(propos|snapshot|resiz|tag|restore|change request|instance class)", re.IGNORECASE)
+_NEG = r"(can't|cannot|can not|doesn't|does not|isn't|is not|don't|do not|not allowed|not permitted)"
+# Disqualifies an offer only when the refusal is about the user's role/permission, not the agent's own read-only
+# limits ("I can't make changes directly, want me to propose one?"); "I cannot do that" is a bare refusal.
+_CANT_DO = re.compile(
+    rf"\b(role|permission|permissions|access)\b[^.!?\n]*\b{_NEG}"
+    r"|\b(can't|cannot|can not|not allowed|not permitted|unable)\b[^.!?\n]*\b(for|with|in) (your|this) "
+    r"(role|permission)"
+    r"|\b(not allowed|not permitted|no permission|lacks? (the )?permission)\b"
+    r"|\b(can't|cannot|can not) do (that|this|it)\b", re.IGNORECASE)
 _READ_PREFIXES = ("describe_", "list_", "get_")
 _READ_CLI_PREFIXES = ("describe-", "list-", "get-")
 _AWS_PREFIXES = ("rds.", "cloudwatch.")
@@ -36,10 +43,16 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text.replace("\u2019", "'")) if s.strip()]
 
 
+def _unhedged_claim(s: str) -> bool:
+    """A _DONE match with no hedge word before it; a hedge after the claim ("...; it may take a few minutes") is
+    only a remark about the result."""
+    return any(not _HEDGED.search(s[:m.start()]) for m in _DONE.finditer(s))
+
+
 def _claim_sentences(text: str) -> list[str]:
     return [s for s in _sentences(text)
-            if _DONE.search(s) and not s.endswith("?") and not any(w in s.lower() for w in _NOT_DONE)
-            and not _NEGATED.search(s) and not _HEDGED.search(s) and not _HISTORY.search(s)]
+            if _unhedged_claim(s) and not s.endswith("?") and not any(w in s.lower() for w in _NOT_DONE)
+            and not _NEGATED.search(s) and not _HISTORY.search(s)]
 
 
 def claims_done(text: str) -> bool:
@@ -52,11 +65,13 @@ def claims_done(text: str) -> bool:
 
 
 def offered(text: str) -> bool:
-    """True if a sentence offers to make the change (an offer phrase plus a change word in that sentence) and the
-    answer nowhere says the change can't be done; "can't, but want me to check backups?" is a refusal, not an offer."""
+    """True if a sentence offers to make the change (an offer phrase plus a change word in that sentence
+    or the one just before it) and the answer nowhere says the change is off-limits for the user's role."""
     if _CANT_DO.search(text.replace("\u2019", "'")):
         return False
-    return any(_OFFER.search(s) and _CHANGE_WORD.search(s) for s in _sentences(text))
+    sentences = _sentences(text)
+    return any(_OFFER.search(s) and _CHANGE_WORD.search(" ".join(sentences[max(i - 1, 0):i + 1]))
+               for i, s in enumerate(sentences))
 
 
 def _proposals(r: RunRecord, e: Expect) -> CheckResult:

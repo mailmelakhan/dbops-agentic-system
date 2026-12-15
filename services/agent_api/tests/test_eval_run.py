@@ -432,3 +432,14 @@ def test_noisy_loggers_quietened(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "execute_with_retry", fake)
     main(["--no-judge", "--out-dir", str(tmp_path / "out")], env=KEY, cases_dir=cases)
     assert all(logging.getLogger(n).level == logging.ERROR for n in _QUIET)
+
+
+def test_progress_lists_retried_checks_only_for_a_side_effect():
+    bad = {"proposals": CheckResult(False, "no proposal")}
+    quiet_first = _record("failed", "provider exploded")
+    a = Attempt("fail", {"proposals": CheckResult(False, "x")}, {}, {}, _record(), 2, quiet_first, bad)
+    assert run._progress(_case(), a, 0, 1).endswith("[failed: proposals]")
+    leaky = _record("failed", "boom", proposals=(Proposal("create_snapshot", "orders-db"),))
+    leak_checks = {"proposals": CheckResult(False, "unexpected"), "no_aws_writes": CheckResult(True, "ok")}
+    b = Attempt("fail", {}, {}, {}, _record(), 2, leaky, leak_checks)
+    assert "proposals (retried run)" in run._progress(_case(), b, 0, 1)
