@@ -108,3 +108,24 @@ def test_failed_run_shows_error(chat_view):
     assert any("⛔" in x.value and "Bedrock throttled the request" in x.value for x in at.markdown) or any(
         "Bedrock throttled the request" in x.value for x in at.error)
     assert shown
+
+
+def _blocks(node):
+    for child in getattr(node, "children", {}).values():
+        yield child
+        yield from _blocks(child)
+
+
+def test_history_and_live_turn_scroll_in_an_autoscrolling_area(chat_view):
+    """Like any chat app: the newest messages, and the reply as it streams in, stay in view."""
+    at = chat_view(logged_in="lakhan")
+    at.run()
+    at.chat_input[0].set_value("how is prod-orders-db?").run()
+    at.run()
+    areas = [b for b in _blocks(at.main) if getattr(b.proto, "id", "").endswith("-chat_history")]
+    assert len(areas) == 1
+    area = areas[0]
+    assert area.proto.autoscroll and area.proto.height_config.pixel_height > 0
+    inside = [b for b in _blocks(area) if type(b).__name__ == "ChatMessage"]
+    everywhere = [b for b in _blocks(at.main) if type(b).__name__ == "ChatMessage"]
+    assert everywhere and len(inside) == len(everywhere)

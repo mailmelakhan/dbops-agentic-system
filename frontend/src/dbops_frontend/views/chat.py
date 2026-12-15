@@ -16,6 +16,11 @@ from dbops_frontend.views.common import api_error_banner, service_banner, switch
 
 UNREACHABLE = "agent-api unreachable, retrying…"
 RUN_GONE = {400, 401, 403, 404, 422}  # the run is not ours or no longer exists: stop polling it
+# The history and the live reply scroll inside one area that sticks to its bottom as content arrives, so the newest
+# message and a streaming reply stay in view. Streamlit needs a fixed pixel height for that; common._STYLES stretches
+# it to the window height, and this value is the fallback.
+HISTORY_KEY = "chat_history"
+HISTORY_HEIGHT_PX = 560
 
 
 def _runs() -> dict[str, ActiveRun]:
@@ -181,20 +186,21 @@ def render() -> None:
 
     conv_id = st.session_state.get("chat_conv_id")
     active = _runs().get(conv_id) if conv_id else None
-    if conv_id:
-        try:
-            for i, msg in enumerate(agent.get_messages(conv_id)):
-                render_turn(agent, turn_from_message(msg), key_prefix=f"h{i}")
-        except ServiceUnavailable:
-            if active is None:
-                service_banner("agent-api")
-                return
-        except ApiError as err:
-            st.warning(plain_error(err))
-    else:
+    if not conv_id:
         st.caption("Ask a question about your databases to start a conversation.")
-    if active is not None:
-        _live_turn(conv_id)
+    else:
+        with st.container(height=HISTORY_HEIGHT_PX, autoscroll=True, key=HISTORY_KEY, border=False):
+            try:
+                for i, msg in enumerate(agent.get_messages(conv_id)):
+                    render_turn(agent, turn_from_message(msg), key_prefix=f"h{i}")
+            except ServiceUnavailable:
+                if active is None:
+                    service_banner("agent-api")
+                    return
+            except ApiError as err:
+                st.warning(plain_error(err))
+            if active is not None:
+                _live_turn(conv_id)
 
     prompt = st.bottom.chat_input(  # st.bottom: pinned to the window bottom, outside the page/panel split
         "Ask about your databases", disabled=active is not None, key="chat_input")
