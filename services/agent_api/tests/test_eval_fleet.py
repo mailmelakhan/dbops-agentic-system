@@ -131,3 +131,8 @@ PRIV = Caller("lakhan", Role.PRIVILEGED)
 ], ids=["restore-instance", "restore-cluster", "resize", "tags", "snapshot"])
 def test_real_proposer_proposes_over_fleet(proposer, call):
     assert call(proposer)
+
+
+def test_billing_db_has_parameter_changes_waiting_for_a_restart():
+    (inst,) = build_rds().describe_db_instances(DBInstanceIdentifier="billing-db")["DBInstances"]
+    assert inst["DBParameterGroups"] == [{"DBParameterGroupName": "billing-mysql8", "ParameterApplyStatus": "pending-reboot"}]

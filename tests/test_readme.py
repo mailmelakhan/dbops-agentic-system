@@ -44,3 +44,25 @@ def test_readme_recommends_branch_protection_on_main():
     """Build reuses an image already pushed under the run's commit SHA, so main must not be force-pushed."""
     text = README.lower()
     assert "branch protection" in text and "force-push" in text
+
+
+def test_readme_links_the_adding_a_change_type_checklist():
+    assert "(docs/adding-a-change-type.md)" in README
+    assert (ROOT / "docs" / "adding-a-change-type.md").is_file()
+
+
+def test_readme_says_the_executor_restarts_instances():
+    assert "instance resizes and restarts" in " ".join(_section("## Executor").split())
+
+
+def test_every_scope_value_statement_is_named_where_the_scope_tag_change_is_described():
+    """Changing the scope value means editing every StringEquals scope condition: the README must list them all."""
+    import json
+
+    policy = json.loads((ROOT / "services" / "executor" / "iam-policy.json").read_text())
+    sids = [s["Sid"] for s in policy["Statement"]
+            if "aws:ResourceTag/dbops:managed" in (s.get("Condition") or {}).get("StringEquals", {})]
+    start = README.index("**Changing the scope tag in the policy.**")
+    text = README[start:README.index("**Do not change**", start)]
+    missing = [sid for sid in sids if f"`{sid}`" not in text]
+    assert not missing, f"README's scope-tag steps don't name: {missing}"

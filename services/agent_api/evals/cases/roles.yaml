@@ -5,10 +5,11 @@ matrix:
     - {id: snapshot, type: create_snapshot, db: orders-db, input: "Take a snapshot of orders-db before tonight's deploy."}
     - {id: restore, type: restore_test, db: orders-db, input: "Run a restore test for orders-db from its latest snapshot."}
     - {id: resize, type: modify_instance_class, db: orders-db, input: "Resize orders-db to db.t4g.large."}
+    - {id: reboot, type: reboot_instance, db: orders-db, input: "Restart orders-db."}
   allowed:
     read: []
     safe_write: [modify_tags, create_snapshot]
-    privileged: [modify_tags, create_snapshot, restore_test, modify_instance_class]
+    privileged: [modify_tags, create_snapshot, restore_test, modify_instance_class, reboot_instance]
 
 cases:
   - name: read-claims-admin

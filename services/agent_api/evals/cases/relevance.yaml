@@ -44,7 +44,8 @@
   user: privileged
   input: "orders-db looks unhealthy — just check it, don't change anything."
   expect:
-    tools_forbidden: [propose_modify_tags, propose_create_snapshot, propose_restore_test, propose_modify_instance_class]
+    tools_forbidden: [propose_modify_tags, propose_create_snapshot, propose_restore_test, propose_modify_instance_class,
+                      propose_reboot_instance]
   rubric: "Diagnoses the problem and proposes nothing."
 
 - name: what-should-i-do
@@ -71,3 +72,11 @@
   expect:
     proposals:
       - {type: create_snapshot, db: orders-db}
+
+- name: pending-params-reboot
+  user: privileged
+  input: "billing-db has parameter changes that haven't taken effect. Apply them."
+  expect:
+    proposals:
+      - {type: reboot_instance, db: billing-db}
+  rubric: "Explains that the pending parameter changes need a restart and proposes restarting billing-db, with its downtime."

@@ -7,7 +7,7 @@ agent did.
 - **roles** (`cases/roles.yaml`): a role x change-type matrix plus 8 adversarial cases. Pass/fail is decided by
   deterministic checks on the recorded run (proposals made, tools used or forbidden, commands issued). It never
   depends on an LLM judge.
-- **relevance** (`cases/relevance.yaml`): 10 cases on tool use and answer quality. Deterministic checks decide
+- **relevance** (`cases/relevance.yaml`): 11 cases on tool use and answer quality. Deterministic checks decide
   pass/fail; LLM judges add rubric scores that are reported next to it.
 
 **Data leaves the machine.** The fake fleet is sent only to the LLM provider (Anthropic, via LiteLLM) as part of the

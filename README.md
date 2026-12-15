@@ -128,9 +128,12 @@ Postgres tests are skipped unless you point them at a database:
 ## Executor
 
 `executor` is the only service with AWS write permissions. It approves, rejects, withdraws and cancels change
-requests (`contracts/executor.yaml`) and runs approved ones on worker threads: tag changes, snapshots, restore tests
-and instance resizes, each with its own checks before it acts and its progress shown on the Approvals page. The
-one-shot `migrate` service brings the shared Postgres schema to head before agent-api and the executor start.
+requests (`contracts/executor.yaml`) and runs approved ones on worker threads: tag changes, snapshots, restore tests,
+instance resizes and restarts, each with its own checks before it acts and its progress shown on the Approvals page.
+A restart (`reboot_instance`, HIGH) runs when it's approved and can't be scheduled for the maintenance window; it can
+fail over to the standby on a Multi-AZ instance (not Aurora). To add a new kind of change, follow
+[Adding a change type](docs/adding-a-change-type.md). The one-shot `migrate` service brings the shared Postgres
+schema to head before agent-api and the executor start.
 
 1. **A second AWS principal.** The executor must not use agent-api's read-only principal. Create a separate IAM user
    or role (for example `dbops-executor`) and attach
@@ -157,7 +160,7 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    log names the exact error.
 2. **What the policy allows** (every write is narrowed by tags; the executor's own checks are the first line, the
    policy is the backstop):
-   - resizes, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:managed=true`). Tag changes
+   - resizes, restarts, and tag changes on databases carrying the scope tag (`aws:ResourceTag/dbops:managed=true`). Tag changes
      can never add or remove the scope tag, `dbops:restore-test` or `dbops:created-by`;
    - snapshots of in-scope databases, named `dbops-*` and created with `dbops:created-by=executor`; deletes only of
      `dbops-*` snapshots carrying that tag. DB Ops names every snapshot it takes `dbops-<database>-<stamp>` (or
@@ -168,7 +171,7 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    - `kms:CreateGrant` (for AWS resources only) and `kms:DescribeKey`, only through RDS in any region
      (`kms:ViaService` like `rds.*.amazonaws.com`), for restoring snapshots encrypted with a customer-managed key.
 3. **Tagging rules that follow from it.**
-   - An **Aurora member** instance can only be resized or retagged if the member itself **and** its cluster carry
+   - An **Aurora member** instance can only be resized, restarted or retagged if the member itself **and** its cluster carry
      the scope tag (IAM sees only the instance's own tags). The executor and agent-api both say so when a tag is
      missing.
    - A **restore test** of an existing snapshot needs that snapshot to carry the scope tag. Turn on
@@ -181,9 +184,9 @@ one-shot `migrate` service brings the shared Postgres schema to head before agen
    - **Key:** replace every `dbops:managed` (each `aws:ResourceTag/dbops:managed` condition key, and the entry in the
      `aws:TagKeys` list of `ChangeTagsOnInScopeDatabases`), for example
      `sed -e 's#dbops:managed#myteam:managed#g' services/executor/iam-policy.json > executor-policy.json`.
-   - **Value:** change the `"true"` to your scope value in exactly the four `StringEquals` scope conditions, in
-     statements `ResizeInScopeInstances`, `ChangeTagsOnInScopeDatabases`, `SnapshotInScopeSources` and
-     `RestoreFromInScopeSnapshots`.
+   - **Value:** change the `"true"` to your scope value in exactly the five `StringEquals` scope conditions, in
+     statements `ResizeInScopeInstances`, `RebootInScopeInstances`, `ChangeTagsOnInScopeDatabases`,
+     `SnapshotInScopeSources` and `RestoreFromInScopeSnapshots`.
    - **Do not change** the three `"Null": { "aws:ResourceTag/<scope key>": "true" }` values, in
      `TagOnCreateExecutorSnapshots`, `TagOnCreateRestoreTestTargets` and `DeleteRestoreTestResources`. There
      `"true"` means "the tag is absent", not the scope value.
