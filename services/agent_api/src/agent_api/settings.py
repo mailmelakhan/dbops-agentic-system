@@ -21,6 +21,8 @@ class Settings:
     llm_model: str
     llm_api_key: str
     llm_api_base: str
+    llm_secret_id: str
+    llm_secret_ttl_s: float
     scope_tag_key: str
     scope_tag_value: str
     aws_regions: tuple[str, ...]
@@ -47,6 +49,10 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         llm_model=env.get("LLM_MODEL", "deepseek/deepseek-chat").strip(),
         llm_api_key=env.get("LLM_API_KEY", ""),
         llm_api_base=env.get("LLM_API_BASE", ""),
+        # When set, model, key and endpoint come live from this Secrets Manager secret (llm_config.py) and the
+        # LLM_* values above are only the fallback model; unset keeps the env-only setup (local, compose, evals).
+        llm_secret_id=env.get("LLM_SECRET_ID", "").strip(),
+        llm_secret_ttl_s=float(env.get("LLM_SECRET_TTL_S", "60")),
         scope_tag_key=env.get("DBOPS_SCOPE_TAG_KEY", "dbops:managed"),
         scope_tag_value=env.get("DBOPS_SCOPE_TAG_VALUE", "true"),
         aws_regions=_csv(env.get("DBOPS_AWS_REGIONS", "us-east-2")),
