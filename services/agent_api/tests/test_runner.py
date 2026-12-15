@@ -177,7 +177,7 @@ def test_aws_tool_input_must_be_one_command(world):
     ("amit", set()),
     ("geeta", {"propose_modify_tags", "propose_create_snapshot"}),
     ("lakhan", {"propose_modify_tags", "propose_create_snapshot", "propose_restore_test",
-                "propose_modify_instance_class"}),
+                "propose_modify_instance_class", "propose_reboot_instance"}),
 ])
 def test_read_user_has_no_propose_tools(world, store, user, extra):
     w = world([[{"text": "Hi."}]])

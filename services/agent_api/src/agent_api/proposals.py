@@ -12,6 +12,7 @@ from dbops_core.scope import OutOfScope, ScopedDb, change_scope
 from dbops_core.validate import (
     RESERVED_TAG_KEYS,
     InvalidRequest,
+    reboot_label,
     restorable_source,
     restore_identifier,
     restore_source_guidance,
@@ -23,7 +24,8 @@ from dbops_core.window import window_state as _window_state
 
 log = logging.getLogger(__name__)
 _PREFERRED_CLASSES = ("db.t4g.micro", "db.t4g.small", "db.t4g.medium", "db.t3.micro")
-_TIER = {t: crs.RISK_TIER[t] for t in ("modify_tags", "create_snapshot", "restore_test", "modify_instance_class")}
+_TIER = {t: crs.RISK_TIER[t] for t in ("modify_tags", "create_snapshot", "restore_test", "modify_instance_class",
+                                       "reboot_instance")}
 NO_WINDOW = {"required": False, "window": None, "inside_now": None, "next_start": None}
 
 
@@ -254,6 +256,51 @@ class Proposer:
             summary=f"Resize {db.identifier} from {from_class} to {to_class}", params=params,
             diff=[{"field": "instance_class", "before": from_class, "after": to_class}], impact=impact,
             rollback=["Snapshot taken automatically before the change", f"Modify back to {from_class}"],
+            window={"required": True, "window": pmw, "inside_now": inside, "next_start": next_start})
+
+    # ---- restart
+    def reboot_instance(self, caller: Caller, conversation_id: str | None, identifier: str,
+                        force_failover: bool = False) -> dict:
+        self._check_role(caller, "reboot_instance")
+        db = self._resolve(identifier, instance_only=True)
+        if db.kind == "cluster":
+            members = ", ".join(
+                f"{m} ({'writer' if w else 'reader'}, {self._member_class(m, db)})" for m, w in db.members)
+            raise ProposalError(f"{db.identifier} is an Aurora cluster; restart one instance: {members}")
+        rds = self._factory(db.region)
+        inst = _aws_read(f"instance {db.identifier}", lambda: rds.describe_db_instances(
+            DBInstanceIdentifier=db.identifier))["DBInstances"][0]
+        status = inst.get("DBInstanceStatus", "")
+        if status != "available":
+            raise ProposalError(f"{db.identifier} is {status or 'in an unknown state'}; it can be restarted once "
+                                "it's available")
+        aurora = bool(db.cluster)
+        if force_failover and aurora:
+            raise ProposalError("Aurora instances can't restart with failover; restart without it")
+        if force_failover and not inst.get("MultiAZ"):
+            raise ProposalError(f"{db.identifier} isn't Multi-AZ, so it has no standby to fail over to")
+        if aurora:
+            impact = ("Writer instance: writes pause for about a minute while it restarts"
+                      if self._is_cluster_writer(rds, db) else
+                      "Reader instance: reads on this instance pause while it restarts")
+        elif force_failover:
+            impact = "~1–2 min while it fails over to the standby"
+        elif inst.get("MultiAZ"):
+            impact = "~1–5 min downtime while it restarts (no failover)"
+        else:
+            impact = "~1–5 min downtime while it restarts"
+        pending = [g["DBParameterGroupName"] for g in inst.get("DBParameterGroups", [])
+                   if g.get("ParameterApplyStatus") == "pending-reboot"]
+        if pending:
+            impact += f"; also applies pending parameter changes in {', '.join(pending)}"
+        pmw = inst["PreferredMaintenanceWindow"]
+        inside, next_start = window_state(pmw, self._clock())
+        return self._submit(
+            caller, conversation_id, "reboot_instance", db,
+            summary=f"Restart {db.identifier}" + (" with failover to its standby" if force_failover else ""),
+            params={"force_failover": force_failover},
+            diff=[{"field": "reboot", "before": None, "after": reboot_label(force_failover)}], impact=impact,
+            rollback=["None: a restart can't be undone"],
             window={"required": True, "window": pmw, "inside_now": inside, "next_start": next_start})
 
     def _is_cluster_writer(self, rds: Any, db: ScopedDb) -> bool:

@@ -130,7 +130,19 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
         """
         return propose(lambda: proposer.modify_instance_class(caller, conversation_id, identifier, to_class))
 
+    @tool
+    def propose_reboot_instance(identifier: str, force_failover: bool = False) -> dict:
+        """Propose restarting (rebooting) one DB instance. For an Aurora cluster, name one member. A restart applies
+        parameter changes waiting for a reboot.
+
+        Args:
+            identifier: The DB instance identifier.
+            force_failover: Restart by failing over to the standby (Multi-AZ, non-Aurora instances only).
+        """
+        return propose(lambda: proposer.reboot_instance(caller, conversation_id, identifier, force_failover))
+
     safe_write = [propose_modify_tags, propose_create_snapshot]
     by_role = {Role.READ: [], Role.SAFE_WRITE: safe_write,
-               Role.PRIVILEGED: [*safe_write, propose_restore_test, propose_modify_instance_class]}
+               Role.PRIVILEGED: [*safe_write, propose_restore_test, propose_modify_instance_class,
+                                 propose_reboot_instance]}
     return [list_managed_databases, get_database_health, get_time_range, *by_role[caller.role]]

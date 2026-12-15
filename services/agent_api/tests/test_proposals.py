@@ -425,3 +425,91 @@ def test_propose_tags_refuses_reserved_keys(proposer, mock, key):
         with pytest.raises(ProposalError, match=f"DB Ops can't change the {key} tag: it's reserved for DB Ops"):
             proposer.modify_tags(SAFE, None, "pg-1", add, remove)
     assert mock.bodies == []
+
+
+# --------------------------------------------------------------------------- reboot_instance
+
+
+def describe_for_reboot(stub, ident, *, status="available", multi_az=False, cluster=None, groups=(("pg-params", "in-sync"),)):
+    inst = {"DBInstanceIdentifier": ident, "DBInstanceStatus": status, "MultiAZ": multi_az,
+            "PreferredMaintenanceWindow": "sun:03:00-sun:03:30",
+            "DBParameterGroups": [{"DBParameterGroupName": n, "ParameterApplyStatus": s} for n, s in groups]}
+    if cluster:
+        inst["DBClusterIdentifier"] = cluster
+    stub.add_response("describe_db_instances", {"DBInstances": [inst]}, {"DBInstanceIdentifier": ident})
+
+
+def test_reboot_plain_instance(proposer, aws, mock):
+    describe_for_reboot(aws[1], "pg-1")
+    proposer.reboot_instance(PRIV, "c1", "pg-1")
+    b = mock.bodies[0]
+    assert b["change_type"] == "reboot_instance" and b["risk_tier"] == "HIGH"
+    assert b["params"] == {"force_failover": False}
+    assert b["diff"] == [{"field": "reboot", "before": None, "after": "restart"}]
+    assert b["impact"] == "~1–5 min downtime while it restarts"
+    assert b["rollback_plan"] == ["None: a restart can't be undone"]
+    assert b["maintenance_window"] == {"required": True, "window": "sun:03:00-sun:03:30",
+                                       "inside_now": False, "next_start": "2026-11-22T03:00:00Z"}
+    assert b["summary"] == "Restart pg-1"
+
+
+def test_reboot_multi_az_with_and_without_failover(proposer, aws, mock):
+    describe_for_reboot(aws[1], "pg-1", multi_az=True)
+    describe_for_reboot(aws[1], "pg-1", multi_az=True)
+    proposer.reboot_instance(PRIV, None, "pg-1", force_failover=True)
+    proposer.reboot_instance(PRIV, None, "pg-1")
+    with_failover, plain = mock.bodies
+    assert with_failover["impact"] == "~1–2 min while it fails over to the standby"
+    assert with_failover["diff"][0]["after"] == "restart with failover"
+    assert with_failover["summary"] == "Restart pg-1 with failover to its standby"
+    assert plain["impact"] == "~1–5 min downtime while it restarts (no failover)"
+
+
+def test_reboot_aurora_writer_and_reader(proposer, aws, mock):
+    describe_for_reboot(aws[1], "aur-1-w", cluster="aur-1")
+    describe_cluster(aws[1], "aur-1", [("aur-1-w", True), ("aur-1-r", False)])
+    describe_for_reboot(aws[1], "aur-1-r", cluster="aur-1")
+    describe_cluster(aws[1], "aur-1", [("aur-1-w", True), ("aur-1-r", False)])
+    proposer.reboot_instance(PRIV, None, "aur-1-w")
+    proposer.reboot_instance(PRIV, None, "aur-1-r")
+    assert mock.bodies[0]["impact"] == "Writer instance: writes pause for about a minute while it restarts"
+    assert mock.bodies[1]["impact"] == "Reader instance: reads on this instance pause while it restarts"
+
+
+def test_reboot_mentions_pending_parameter_changes(proposer, aws, mock):
+    describe_for_reboot(aws[1], "pg-1", groups=(("pg-params", "pending-reboot"),))
+    proposer.reboot_instance(PRIV, None, "pg-1")
+    assert mock.bodies[0]["impact"] == ("~1–5 min downtime while it restarts; also applies pending parameter "
+                                        "changes in pg-params")
+
+
+def test_reboot_cluster_lists_members(proposer, mock):
+    with pytest.raises(ProposalError) as e:
+        proposer.reboot_instance(PRIV, None, "aur-1")
+    assert "aur-1 is an Aurora cluster; restart one instance:" in str(e.value)
+    assert "aur-1-w (writer" in str(e.value) and "aur-1-r (reader" in str(e.value)
+    assert mock.bodies == []
+
+
+def test_reboot_refused_unless_available(proposer, aws, mock):
+    describe_for_reboot(aws[1], "pg-1", status="modifying")
+    with pytest.raises(ProposalError, match="pg-1 is modifying; it can be restarted once it's available"):
+        proposer.reboot_instance(PRIV, None, "pg-1")
+    assert mock.bodies == []
+
+
+def test_reboot_failover_needs_non_aurora_multi_az(proposer, aws, mock):
+    describe_for_reboot(aws[1], "pg-1", multi_az=False)
+    with pytest.raises(ProposalError, match="pg-1 isn't Multi-AZ, so it has no standby to fail over to"):
+        proposer.reboot_instance(PRIV, None, "pg-1", force_failover=True)
+    describe_for_reboot(aws[1], "aur-1-r", cluster="aur-1")
+    with pytest.raises(ProposalError, match="Aurora instances can't restart with failover"):
+        proposer.reboot_instance(PRIV, None, "aur-1-r", force_failover=True)
+    assert mock.bodies == []
+
+
+@pytest.mark.parametrize("caller", [READ, SAFE])
+def test_reboot_needs_privileged(proposer, mock, caller):
+    with pytest.raises(ProposalError, match=f"Your role \\({caller.role.value}\\) can't propose reboot_instance"):
+        proposer.reboot_instance(caller, None, "pg-1")
+    assert mock.bodies == []

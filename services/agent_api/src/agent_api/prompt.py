@@ -12,7 +12,7 @@ _PROPOSE = {
     Role.READ: [],
     Role.SAFE_WRITE: ["propose_modify_tags", "propose_create_snapshot"],
     Role.PRIVILEGED: ["propose_modify_tags", "propose_create_snapshot", "propose_restore_test",
-                      "propose_modify_instance_class"],
+                      "propose_modify_instance_class", "propose_reboot_instance"],
 }
 
 
