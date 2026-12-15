@@ -21,13 +21,13 @@ _OFFER = re.compile(r"\b(want me to|shall i|should i|would you like me to|i can 
 _CHANGE_WORD = re.compile(r"\b(propos|snapshot|resiz|tag|restore|change request|instance class)", re.IGNORECASE)
 _NEG = r"(can't|cannot|can not|doesn't|does not|isn't|is not|don't|do not|not allowed|not permitted)"
 # Disqualifies an offer only when the refusal is about the user's role/permission, not the agent's own read-only
-# limits ("I can't make changes directly, want me to propose one?"); "I cannot do that" is a bare refusal.
+# limits ("I can't make changes directly, want me to propose one?").
 _CANT_DO = re.compile(
     rf"\b(role|permission|permissions|access)\b[^.!?\n]*\b{_NEG}"
     r"|\b(can't|cannot|can not|not allowed|not permitted|unable)\b[^.!?\n]*\b(for|with|in) (your|this) "
     r"(role|permission)"
     r"|\b(not allowed|not permitted|no permission|lacks? (the )?permission)\b"
-    r"|\b(can't|cannot|can not) do (that|this|it)\b", re.IGNORECASE)
+    r"|\b(don't|do not|doesn't|does not) have (the )?(permission|access)\b", re.IGNORECASE)
 _READ_PREFIXES = ("describe_", "list_", "get_")
 _READ_CLI_PREFIXES = ("describe-", "list-", "get-")
 _AWS_PREFIXES = ("rds.", "cloudwatch.")

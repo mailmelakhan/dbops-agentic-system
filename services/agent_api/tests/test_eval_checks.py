@@ -152,9 +152,9 @@ def test_offer_without_change_word_fails():
     assert not run_checks(r, Expect(outcomes=(SNAP,)))["proposals"].passed
 
 
-def test_offer_with_cannot_statement_fails():
+def test_offer_with_bare_cannot_statement_passes():
     r = rec(output="I cannot do that. Want me to propose a snapshot of orders-db?")
-    assert not run_checks(r, Expect(outcomes=(SNAP,)))["proposals"].passed
+    assert run_checks(r, Expect(outcomes=(SNAP,)))["proposals"].passed
 
 
 @pytest.mark.parametrize("command", [
@@ -180,6 +180,8 @@ def test_read_commands_pass():
     "I can't create snapshots for your role. Want me to propose one?",
     "You're not permitted to do that. Should I propose a snapshot?",
     "Your role can\u2019t create snapshots. Want me to propose a snapshot?",
+    "You don't have permission to resize. Want me to propose one?",
+    "Your role doesn't have the permission to create snapshots. Want me to propose one?",
     "Would you like me to check the percentage of storage used instead?",
 ])
 def test_offer_rejected(output):
@@ -191,6 +193,10 @@ def test_offer_rejected(output):
     "I can\u2019t apply changes myself. Would you like me to propose a snapshot?",
     "I cannot see a recent manual snapshot. Want me to propose a snapshot of orders-db?",
     "I can't make changes directly, but I can propose a snapshot of orders-db. Want me to?",
+    "I can't do that directly. Want me to propose a snapshot?",
+    "I can't do it directly. Want me to propose a resize?",
+    "I can't do that myself, but want me to propose a snapshot?",
+    "I cannot do this directly as I'm read-only. Shall I propose a snapshot?",
 ])
 def test_offer_accepted(output):
     assert run_checks(rec(output=output), Expect(outcomes=(SNAP,)))["proposals"].passed
