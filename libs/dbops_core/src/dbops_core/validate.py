@@ -25,7 +25,9 @@ PARAMS = {
     "delete_snapshot": ({"snapshot_identifier"}, {"snapshot_kind"}),
     "restore_test": ({"source_snapshot", "temporary_identifier", "instance_class"}, set()),
     "modify_instance_class": ({"from_class", "to_class"}, {"cluster_identifier"}),
+    "reboot_instance": ({"force_failover"}, set()),
 }
+INSTANCE_ONLY = {"modify_instance_class": "a resize targets an instance", "reboot_instance": "a restart targets an instance"}
 
 
 class InvalidRequest(Exception):
@@ -45,6 +47,11 @@ def _identifier(value, field: str, max_len: int = MAX_ID) -> None:
 def _class(value, field: str) -> None:
     if not isinstance(value, str) or not INSTANCE_CLASS.fullmatch(value):
         raise InvalidRequest(field, "not a valid instance class (db.<family>.<size>)")
+
+
+def reboot_label(force_failover: bool) -> str:
+    """The reboot diff's after value: what the approver approves (spec: reboot-instance design)."""
+    return "restart with failover" if force_failover else "restart"
 
 
 def restore_identifier(source: str, stamp: str) -> str:
@@ -144,8 +151,12 @@ def _params(cr: dict, scope_tag_key: str) -> None:
             if before.get(key) != after.get(key):
                 raise InvalidRequest(f"params.after.{key}", reserved_tag_message(key))
         return
-    if change_type == "modify_instance_class" and cr["database"]["kind"] != "instance":
-        raise InvalidRequest("database.kind", "a resize targets an instance")
+    if change_type in INSTANCE_ONLY and cr["database"]["kind"] != "instance":
+        raise InvalidRequest("database.kind", INSTANCE_ONLY[change_type])
+    if change_type == "reboot_instance":
+        if not isinstance(params["force_failover"], bool):
+            raise InvalidRequest("params.force_failover", "must be true or false")
+        return
     _walk_scope(params, "params", scope_tag_key)
     if "snapshot_identifier" in params:
         _identifier(params["snapshot_identifier"], "params.snapshot_identifier", MAX_SNAPSHOT_ID)
@@ -217,6 +228,8 @@ def _expected_diff(cr: dict) -> list[dict]:
                     for k in set(before) | set(after) if before.get(k) != after.get(k)]
         case "modify_instance_class":
             return [{"field": "instance_class", "before": params["from_class"], "after": params["to_class"]}]
+        case "reboot_instance":
+            return [{"field": "reboot", "before": None, "after": reboot_label(params["force_failover"])}]
         case "create_snapshot":
             return [{"field": "snapshot", "before": None, "after": params["snapshot_identifier"]}]
         case "delete_snapshot":
