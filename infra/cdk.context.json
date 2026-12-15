@@ -6,7 +6,6 @@
   "dbopsAwsRegions": [
     "us-east-2"
   ],
-  "llmModel": "deepseek/deepseek-chat",
   "healthAlertsQueueUrls": {
     "us-east-2": "https://sqs.us-east-2.amazonaws.com/277057415256/dbops-health-alerts"
   },

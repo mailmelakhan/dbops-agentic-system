@@ -17,6 +17,12 @@
         "cloudwatch:DescribeAlarms"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ReadLlmConfigSecret",
+      "Effect": "Allow",
+      "Action": ["secretsmanager:GetSecretValue"],
+      "Resource": "arn:aws:secretsmanager:HOME_REGION:ACCOUNT_ID:secret:dbops/llm-api-key-??????"
     }
   ]
 }

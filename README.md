@@ -549,7 +549,6 @@ Operator values live in `infra/cdk.context.json` (copy `infra/cdk.context.exampl
 | `domainName`, `hostedZoneId` | The public host; CDK then issues its own certificate and, with `hostedZoneId`, the DNS records |
 | `lbDnsName` | The load balancer's DNS name; needed with `certificateArn` and no `domainName` so Cognito can send users back |
 | `dbopsAwsRegions` | Regions DB Ops manages RDS in (default: `region`, i.e. `us-east-2`) |
-| `llmModel` | LiteLLM model name (default `deepseek/deepseek-chat`) |
 | `healthAlertsQueueUrls`, `healthAlertsTopicArn` | Outputs of `infra/health-alerts.yaml` per region: region -> SQS URL map, and the SNS topic |
 | `wafRateBlock` | `true` makes the WAF rate rule block; it counts only until then |
 | `dbBackupRetentionDays` | Days of automated backups for DB Ops' database, 1-35 (default 7, or 1 with `freePlan`) |
@@ -571,7 +570,12 @@ it deliberately. Never run `cdk context --clear`: it wipes the cache (re-run a l
    resets them to zero tasks.
 3. **Authorise the GitHub connection**: in the console, Developer Tools > Connections, open the pending connection created
    by `DbOpsPipeline` and complete the GitHub handshake. Then release the pipeline's failed first run.
-4. **LLM key**: put your provider key in Secrets Manager under `dbops/llm-api-key` (plain string).
+4. **LLM model and key**: create the Secrets Manager secret `dbops/llm-api-key` (plain text) holding
+   `{"model": "anthropic/claude-sonnet-5-5", "api_key": "<provider key>"}`. `model` is any LiteLLM model string, and
+   an optional `"api_base"` points at a custom endpoint. agent-api reads it at startup and then about every 60 s, so to
+   switch models later edit the secret: new chats use it within a minute, with no deploy or restart. A broken edit
+   (bad JSON, empty key) is ignored with a warning in agent-api's log and the last good value stays in use. A plain
+   string still works and is taken as the key for the default model, `deepseek/deepseek-chat`.
    **New account only:** also create the ECS service-linked role once, before the pipeline's first DeployInfra:
    `aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com` (an error that the name "has been
    taken" means it already exists). Otherwise the first ECS cluster can fail with "ECS Service Linked Role is not
@@ -661,7 +665,7 @@ The password for every test user is `dbops-local`. Change the hashes in `config/
 |---|---|---|
 | `AGENT_API_URL`, `EXECUTOR_URL`, `HEALTH_URL` | frontend | Base URLs of agent-api, the executor and health-analytics |
 | `HEALTH_URL` | agent-api | health-analytics, for the `get_database_health` chat tool |
-| `LLM_MODEL`, `LLM_API_KEY`, `LLM_API_BASE`, `DEEPSEEK_API_KEY` (or another provider's key), `AWS_PROFILE`, `AWS_MCP_MODE`, `AWS_MCP_ENDPOINT`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE`, `DBOPS_AWS_REGIONS` | agent-api | See Part 2 and `.env.example` |
+| `LLM_MODEL`, `LLM_API_KEY`, `LLM_API_BASE`, `DEEPSEEK_API_KEY` (or another provider's key), `LLM_SECRET_ID` and `LLM_SECRET_TTL_S` (read model and key live from a secret; set in AWS), `AWS_PROFILE`, `AWS_MCP_MODE`, `AWS_MCP_ENDPOINT`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE`, `DBOPS_AWS_REGIONS` | agent-api | See Part 2 and `.env.example` |
 | `DBOPS_SERVICE_TOKEN` | all | Shared secret sent as `X-DBOps-Service-Token` |
 | `DBOPS_USERS_FILE` | all | Path to `users.yaml` (default `/config/users.yaml`) |
 | `EXECUTOR_AWS_PROFILE`, `EXECUTOR_WORKERS`, `RESTORE_TEST_TIMEOUT_MINUTES`, `SNAPSHOT_TIMEOUT_HOURS`, `MODIFY_TIMEOUT_HOURS` | executor | See Part 3 and `.env.example`; the executor also reads `DATABASE_URL`, `DBOPS_SCOPE_TAG_KEY`, `DBOPS_SCOPE_TAG_VALUE` and `DBOPS_AWS_REGIONS` |

@@ -16,7 +16,6 @@ from typing import Any
 import aws_cdk as cdk
 from constructs import Construct
 
-DEFAULT_LLM_MODEL = "deepseek/deepseek-chat"
 DEFAULT_REGION = "us-east-2"
 DEFAULT_DB_BACKUP_RETENTION_DAYS = 7  # RDS allows 1-35; AWS free-plan accounts allow less
 FREE_PLAN_DB_BACKUP_RETENTION_DAYS = 1
@@ -92,7 +91,6 @@ class DbOpsContext:
     # the Cognito callback host when certificateArn is set and domainName is not.
     lb_dns_name: str | None = None
     dbops_aws_regions: tuple[str, ...] = ()
-    llm_model: str = DEFAULT_LLM_MODEL
     health_alerts_queue_urls: dict[str, str] = field(default_factory=dict)
     health_alerts_topic_arn: str | None = None
     waf_rate_block: bool = False
@@ -180,7 +178,9 @@ class DbOpsContext:
                                                                "the load balancer's DNS name (no scheme or path)",
                                                                required=False))
         regions = check("dbopsAwsRegions", _regions)
-        llm_model = check("llmModel", lambda k, v: _string(k, v) or DEFAULT_LLM_MODEL)
+        if get("llmModel") is not None:
+            problems.append('llmModel: no longer a context value; set the model in the dbops/llm-api-key secret '
+                            '({"model": ..., "api_key": ...}), which agent-api reads live')
         queue_urls = check("healthAlertsQueueUrls", _queue_urls)
         topic_arn = check("healthAlertsTopicArn", lambda k, v: _pattern(k, v, _SNS_ARN, "an SNS topic ARN",
                                                                         required=False))
@@ -227,7 +227,6 @@ class DbOpsContext:
             hosted_zone_id=hosted_zone_id,
             lb_dns_name=lb_dns_name,
             dbops_aws_regions=regions or (region,),
-            llm_model=llm_model,
             health_alerts_queue_urls=queue_urls or {},
             health_alerts_topic_arn=topic_arn,
             waf_rate_block=waf_rate_block,
@@ -252,14 +251,6 @@ def _vpc_cidr(key: str, value: Any) -> str:
     if net.prefixlen > MAX_VPC_PREFIX:
         raise ValueError(f"{key}: {value} is too small; use /{MAX_VPC_PREFIX} or larger (e.g. /16)")
     return str(net)
-
-
-def _string(key: str, value: Any) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{key}: expected a string, got {value!r}")  # noqa: TRY004 - from_app's contract is ValueError naming the key
-    return value
 
 
 def _pattern(key: str, value: Any, pattern: re.Pattern, what: str, *, required: bool = True) -> str | None:

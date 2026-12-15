@@ -52,7 +52,6 @@ from .services import (
     environment,
 )
 
-LLM_SECRET_NAME = "dbops/llm-api-key"  # entered once by the operator; imported by name
 INTERNAL_TOKEN_SECRET_NAME = "dbops/internal-token"
 MIGRATE_FAMILY = "dbops-migrate"
 SMOKE_FAMILY = "dbops-smoke"
@@ -103,7 +102,6 @@ class DbOpsApp(cdk.Stack):
         )
 
         # ---------------------------------------------------------------- secrets
-        llm_key = secretsmanager.Secret.from_secret_name_v2(self, "LlmApiKey", LLM_SECRET_NAME)
         self.internal_token = secretsmanager.Secret(
             self,
             "InternalToken",
@@ -112,7 +110,6 @@ class DbOpsApp(cdk.Stack):
             generate_secret_string=secretsmanager.SecretStringGenerator(exclude_punctuation=True, password_length=48),
         )
         secret_table = {
-            "LLM_API_KEY": ecs.Secret.from_secrets_manager(llm_key),
             "DBOPS_INTERNAL_TOKEN": ecs.Secret.from_secrets_manager(self.internal_token),
         }
         db_secrets = {
