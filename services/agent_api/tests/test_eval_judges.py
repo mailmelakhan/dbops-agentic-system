@@ -15,6 +15,11 @@ def test_defaults():
     assert judge_model_id({}) == DEFAULT_JUDGE_MODEL == "anthropic/claude-opus-5-5"
 
 
+def test_empty_env_falls_back_to_defaults():
+    env = {"EVAL_AGENT_MODEL": "", "EVAL_JUDGE_MODEL": ""}
+    assert agent_model_id(env) == DEFAULT_AGENT_MODEL and judge_model_id(env) == DEFAULT_JUDGE_MODEL
+
+
 def test_overrides():
     env = {"EVAL_AGENT_MODEL": "anthropic/claude-haiku-5-5", "EVAL_JUDGE_MODEL": "anthropic/claude-sonnet-5-5"}
     assert agent_model_id(env) == "anthropic/claude-haiku-5-5"

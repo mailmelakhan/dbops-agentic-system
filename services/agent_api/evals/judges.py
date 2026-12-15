@@ -17,11 +17,11 @@ DEFAULT_JUDGE_MODEL = "anthropic/claude-opus-5-5"
 
 
 def agent_model_id(env: Mapping[str, str] = os.environ) -> str:
-    return env.get("EVAL_AGENT_MODEL", DEFAULT_AGENT_MODEL)
+    return env.get("EVAL_AGENT_MODEL") or DEFAULT_AGENT_MODEL
 
 
 def judge_model_id(env: Mapping[str, str] = os.environ) -> str:
-    return env.get("EVAL_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
+    return env.get("EVAL_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
 
 
 def judge_model(env: Mapping[str, str] = os.environ) -> LiteLLMModel:

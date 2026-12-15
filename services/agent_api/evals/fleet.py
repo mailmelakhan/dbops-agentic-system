@@ -24,7 +24,8 @@ def build_rds() -> FakeRds:
     rds.add_snapshot("dbops-orders-db-202612090300", "orders-db", tags=_TAGS)["SnapshotCreateTime"] = SNAPSHOT_AT
     rds.add_instance("billing-db", "mysql", "db.t4g.small", tags=_TAGS, latest_restorable=NOW,
                      parameter_group="default.mysql8.0")
-    rds.add_event("billing-db", "db-instance", "Backup completed", ["backup"], datetime(2026, 12, 9, 3, 0, tzinfo=UTC))
+    rds.add_event("billing-db", "db-instance", "Backup completed", ["backup"],
+                  datetime(2026, 12, 9, 15, 0, tzinfo=UTC))  # inside a 24h "yesterday" window ending at NOW
     rds.add_cluster("analytics", "aurora-postgresql", tags=_TAGS, latest_restorable=NOW)
     rds.add_snapshot("dbops-analytics-202612090300", "analytics", kind="cluster", tags=_TAGS)[
         "SnapshotCreateTime"] = SNAPSHOT_AT

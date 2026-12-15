@@ -19,6 +19,11 @@ def test_scope_sees_tagged_only():
     assert "legacy-db" not in ids
 
 
+def test_billing_db_event_falls_in_a_24h_yesterday_window():
+    events = build_rds().describe_events(SourceIdentifier="billing-db", StartTime=NOW - timedelta(hours=24))["Events"]
+    assert [e["Date"].isoformat() for e in events] == ["2026-12-09T15:00:00+00:00"]
+
+
 def test_cli_to_call():
     assert cli_to_call("aws rds describe-db-instances --db-instance-identifier orders-db --region us-east-1") == (
         "rds", "describe_db_instances", {"DBInstanceIdentifier": "orders-db"})
