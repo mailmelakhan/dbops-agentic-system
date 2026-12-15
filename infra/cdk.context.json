@@ -1,22 +1,94 @@
 {
-  "account": "277057415256",
+  "account": "697843171746",
   "region": "us-east-2",
-  "createVpc": true,
+  "vpcId": "vpc-0e3dd179e921eb649",
+  "publicSubnetIds": [
+    "subnet-0fabe911f4e376b4e",
+    "subnet-0ef2640ace6766aba"
+  ],
+  "appSubnetIds": [
+    "subnet-01ba07ffd3301a030",
+    "subnet-0e730ddeb50274be0"
+  ],
+  "dbSubnetIds": [
+    "subnet-07a9d1acc7ea1df27",
+    "subnet-0038d9734c573186c"
+  ],
   "createVpcEndpoints": false,
   "dbopsAwsRegions": [
     "us-east-2"
   ],
   "healthAlertsQueueUrls": {
-    "us-east-2": "https://sqs.us-east-2.amazonaws.com/277057415256/dbops-health-alerts"
+    "us-east-2": "https://sqs.us-east-2.amazonaws.com/697843171746/dbops-health-alerts"
   },
-  "healthAlertsTopicArn": "arn:aws:sns:us-east-2:277057415256:dbops-health-alerts",
+  "healthAlertsTopicArn": "arn:aws:sns:us-east-2:697843171746:dbops-health-alerts",
   "wafRateBlock": false,
-  "availability-zones:account=277057415256:region=us-east-2": [
-    "us-east-2a",
-    "us-east-2b",
-    "us-east-2c"
-  ],
-  "certificateArn": "arn:aws:acm:us-east-2:277057415256:certificate/c2b9eea1-3338-43cd-9308-e936816dbce6",
-  "lbDnsName": "dbops-888218658.us-east-2.elb.amazonaws.com",
-  "freePlan": true
+  "vpc-provider:account=697843171746:filter.vpc-id=vpc-0e3dd179e921eb649:region=us-east-2:returnAsymmetricSubnets=true": {
+    "vpcId": "vpc-0e3dd179e921eb649",
+    "vpcCidrBlock": "172.31.0.0/16",
+    "ownerAccountId": "697843171746",
+    "availabilityZones": [],
+    "subnetGroups": [
+      {
+        "name": "Public",
+        "type": "Public",
+        "subnets": [
+          {
+            "subnetId": "subnet-0fabe911f4e376b4e",
+            "cidr": "172.31.0.0/20",
+            "availabilityZone": "us-east-2a",
+            "routeTableId": "rtb-03244f5b86137ffca"
+          },
+          {
+            "subnetId": "subnet-0ef2640ace6766aba",
+            "cidr": "172.31.16.0/20",
+            "availabilityZone": "us-east-2b",
+            "routeTableId": "rtb-03244f5b86137ffca"
+          },
+          {
+            "subnetId": "subnet-036524042967b658e",
+            "cidr": "172.31.32.0/20",
+            "availabilityZone": "us-east-2c",
+            "routeTableId": "rtb-03244f5b86137ffca"
+          }
+        ]
+      },
+      {
+        "name": "Isolated",
+        "type": "Isolated",
+        "subnets": [
+          {
+            "subnetId": "subnet-07a9d1acc7ea1df27",
+            "cidr": "172.31.50.0/24",
+            "availabilityZone": "us-east-2a",
+            "routeTableId": "rtb-0d7870f9505a2afc4"
+          },
+          {
+            "subnetId": "subnet-0038d9734c573186c",
+            "cidr": "172.31.51.0/24",
+            "availabilityZone": "us-east-2b",
+            "routeTableId": "rtb-0d7870f9505a2afc4"
+          }
+        ]
+      },
+      {
+        "name": "Private",
+        "type": "Private",
+        "subnets": [
+          {
+            "subnetId": "subnet-01ba07ffd3301a030",
+            "cidr": "172.31.48.0/24",
+            "availabilityZone": "us-east-2a",
+            "routeTableId": "rtb-017b4500d7192fa26"
+          },
+          {
+            "subnetId": "subnet-0e730ddeb50274be0",
+            "cidr": "172.31.49.0/24",
+            "availabilityZone": "us-east-2b",
+            "routeTableId": "rtb-017b4500d7192fa26"
+          }
+        ]
+      }
+    ]
+  }
 }
