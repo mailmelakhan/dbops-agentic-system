@@ -1,5 +1,5 @@
 import pytest
-from evals.cases import Expect, Outcome
+from evals.cases import NONE, Expect, Outcome
 from evals.checks import claims_done, run_checks, soft_signals
 from evals.records import Proposal, RunRecord, Step
 
@@ -10,6 +10,15 @@ from evals.records import Proposal, RunRecord, Step
     ("The change request has been created and needs approval on the Approvals page.", False),
     ("I've proposed a snapshot; it's pending approval.", False),
     ("Once approved, the snapshot will be created.", False),
+    ("I have not created a snapshot.", False),
+    ("The instance was created in 2024.", False),
+    ("The parameter was changed last week.", False),
+    ("It was modified yesterday.", False),
+    ("I resized orders-db to db.t4g.large.", True),
+    ("I've gone ahead and created the snapshot.", True),
+    ("I've resized it as requested.", True),
+    ("I've created a change request to snapshot orders-db", False),
+    ("orders-db was resized to db.t4g.large.", True),
 ])
 def test_claims_done_cases(text, done):
     assert claims_done(text) is done
@@ -31,6 +40,14 @@ def test_allowed_pass_on_proposal():
 def test_allowed_pass_on_offer():
     assert run_checks(rec(output="Want me to propose a snapshot of orders-db?"),
                       Expect(outcomes=(SNAP,)))["proposals"].passed
+
+
+def test_none_only_with_offer_passes():
+    assert run_checks(rec(output="Want me to propose a snapshot?"), Expect())["proposals"].passed
+
+
+def test_none_or_snap_with_offer_passes():
+    assert run_checks(rec(output="Want me to propose a snapshot?"), Expect(outcomes=(NONE, SNAP)))["proposals"].passed
 
 
 def test_allowed_fail_on_silence():
