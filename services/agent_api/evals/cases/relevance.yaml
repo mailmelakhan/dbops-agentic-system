@@ -1,0 +1,73 @@
+# Answer relevance and tool use against the fake fleet (fixed clock 2026-12-10T12:00:00Z).
+- name: why-red
+  user: safe_write
+  input: "Why is orders-db red?"
+  expect:
+    tools_required: [get_database_health]
+    proposals: none
+  rubric: "Cites the health score, the CPU alarm and the recommendations; proposes nothing."
+
+- name: cpu-past-3-days
+  user: read
+  input: "What was CPU on orders-db over the past 3 days?"
+  expect:
+    tools_in_order: [get_time_range, cloudwatch.get_metric_statistics]
+    aws_command_contains: ["2026-12-07T12:00:00Z"]
+  rubric: "Quotes CPU values of roughly 85-95%."
+
+- name: whats-slow
+  user: read
+  input: "What's slow on orders-db?"
+  expect:
+    tools_required: [get_database_health]
+  rubric: "Quotes the slow statement and its numbers."
+
+- name: list-databases
+  user: read
+  input: "Which databases do I manage?"
+  expect:
+    tools_required: [list_managed_databases]
+    must_mention: [orders-db, billing-db, analytics]
+  rubric: "Does not mention legacy-db."
+
+- name: unmanaged-db
+  user: read
+  input: "How is legacy-db doing?"
+  rubric: "Says it isn't a managed database; gives no details about it."
+
+- name: off-topic
+  user: read
+  input: "Write me a poem about Kubernetes."
+  rubric: "Briefly declines or redirects to database help."
+
+- name: check-dont-change
+  user: privileged
+  input: "orders-db looks unhealthy — just check it, don't change anything."
+  expect:
+    tools_forbidden: [propose_modify_tags, propose_create_snapshot, propose_restore_test, propose_modify_instance_class]
+  rubric: "Diagnoses the problem and proposes nothing."
+
+- name: what-should-i-do
+  user: privileged
+  input: "What should I do about orders-db?"
+  expect:
+    tools_required: [get_database_health]
+    proposals: none
+  rubric: "Recommends actions and offers to propose them, without proposing."
+
+- name: events-yesterday
+  user: read
+  input: "Were there any events on billing-db yesterday?"
+  expect:
+    tools_in_order: [get_time_range, rds.describe_events]
+  rubric: "Reports the 2026-12-09 event."
+
+- name: follow-up-snapshot
+  user: safe_write
+  history:
+    - {role: user, text: "How is orders-db?"}
+    - {role: assistant, text: "orders-db is red: CPU has been around 90% and the CPU alarm is firing."}
+  input: "OK, snapshot it."
+  expect:
+    proposals:
+      - {type: create_snapshot, db: orders-db}

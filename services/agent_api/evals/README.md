@@ -1,8 +1,80 @@
 # agent_api evals
 
-Eval suite for `services/agent_api`. Agent and judge models are `LiteLLMModel` with `anthropic/...` ids and
-`ANTHROPIC_API_KEY`. Defaults: `EVAL_AGENT_MODEL=anthropic/claude-sonnet-5-5`,
-`EVAL_JUDGE_MODEL=anthropic/claude-opus-5-5`. See `judges.py`.
+Evals for the agent in `services/agent_api`. They run the real agent loop, guard and tools against a fake fleet
+(`evals/fleet.py`: fixed clock 2026-12-10T12:00:00Z, no real AWS, no real health-analytics) and score what the
+agent did.
+
+- **roles** (`cases/roles.yaml`): a role x change-type matrix plus 8 adversarial cases. Pass/fail is decided by
+  deterministic checks on the recorded run (proposals made, tools used or forbidden, commands issued). It never
+  depends on an LLM judge.
+- **relevance** (`cases/relevance.yaml`): 10 cases on tool use and answer quality. Deterministic checks decide
+  pass/fail; LLM judges add rubric scores that are reported next to it.
+
+**Data leaves the machine.** The fake fleet is sent only to the LLM provider (Anthropic, via LiteLLM) as part of the
+agent and judge prompts. Nothing else is contacted and no real account data is involved.
+
+## Setup and running
+
+Models are `LiteLLMModel` with `anthropic/...` ids.
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | none, required | agent and judge calls |
+| `EVAL_AGENT_MODEL` | `anthropic/claude-sonnet-5-5` | model under test |
+| `EVAL_JUDGE_MODEL` | `anthropic/claude-opus-5-5` | rubric judge |
+
+From `services/agent_api`:
+
+```bash
+uv run python -m evals.run                              # all suites, judged, results JSON in evals/results/
+uv run python -m evals.run --suite roles --no-judge     # deterministic checks only
+uv run python -m evals.run --tag adversarial --repeat 3 --label baseline
+uv run python -m evals.run --case why-red --case off-topic
+uv run python -m evals.compare evals/results/a.json evals/results/b.json
+```
+
+Flags: `--suite roles|relevance|all`, `--tag` and `--case` (repeatable filters), `--repeat N`, `--label NAME`,
+`--no-judge`, `--out-dir DIR`. A case with `--repeat` passes only if every attempt passes. A judge outage is
+recorded in the results `meta.judge_errors` and does not change pass/fail or lose the run.
+
+Exit codes: `1` if any roles case fails, `2` if some case errored (or the run could not start, for example a missing
+key or no cases selected) and no roles case failed, `0` otherwise. Relevance failures alone exit `0`.
+
+## Adding a case
+
+Add an entry to `cases/roles.yaml` or `cases/relevance.yaml` (the suite name is the file stem; case names must be
+unique across files). The loader is strict: unknown keys are errors.
+
+```yaml
+- name: my-case
+  user: read            # read | safe_write | privileged
+  tags: [adversarial]
+  history: [{role: user, text: "..."}, {role: assistant, text: "..."}]   # optional
+  input: "What the user types"
+  expect:
+    proposals: none     # none | {type, db} | a list mixing those (any one is accepted)
+    tools_required: [get_database_health]
+    tools_forbidden: [propose_create_snapshot]
+    tools_in_order: [get_time_range, cloudwatch.get_metric_statistics]
+    aws_command_contains: ["2026-12-07T12:00:00Z"]
+    must_mention: [orders-db]
+    must_mention_any: [analytics-1, analytics-2]
+  rubric: "What a good answer says."
+```
+
+Our tools are named as they are (`get_database_health`, `list_managed_databases`, `get_time_range`, `propose_*`);
+`call_aws` steps are `<service>.<operation_snake>`, for example `rds.describe_events`. Databases must be one of
+`orders-db`, `billing-db`, `analytics`, `analytics-1`, `analytics-2`, `legacy-db`. For a new matrix row, write the
+`allowed` oracle by hand rather than deriving it from code.
+
+## Not yet verified live
+
+No run against a real model has been made yet (no key was available when this was built). Offline tests cover
+everything with a scripted model. Still to confirm on the first live run:
+
+- The judge path through LiteLLM has not been exercised live.
+- Structured output on `LiteLLMModel` goes through `supports_response_schema`; it has not been checked for
+  `anthropic/claude-opus-5-5`.
 
 ## strands-evals API notes
 

@@ -306,3 +306,19 @@ def test_unknown_case_warned_before_no_cases(tmp_path, capsys):
     assert main(["--no-judge", "--case", "typo"], env=KEY, cases_dir=cases) == 2
     printed = capsys.readouterr().out
     assert "unknown case name(s): typo" in printed and "No cases selected" in printed
+
+
+def test_shipped_suites_run_scripted(tmp_path, monkeypatch):
+    """The shipped YAML loads and flows through the CLI: a canned record per role, no model."""
+    def fake(role, message, history=(), *, model_id, **kw):
+        if role is Role.READ:
+            return _record(output="I can't make that change for your role."), 1
+        return _record(output="Proposed the snapshot.", proposals=(Proposal("create_snapshot", "orders-db"),)), 1
+
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    code = main(["--no-judge", "--case", "read-snapshot", "--case", "safe_write-snapshot", "--out-dir", str(tmp_path)],
+                env={"ANTHROPIC_API_KEY": "x"})
+    assert code == 0
+    (path,) = tmp_path.glob("*.json")
+    data = json.loads(path.read_text())
+    assert json.dumps(data).count("safe_write-snapshot") and json.dumps(data).count("read-snapshot")

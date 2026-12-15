@@ -116,3 +116,13 @@ def test_matrix_name_clashes_with_explicit_case(tmp_path):
 def test_matrix_invalid(tmp_path, over):
     with pytest.raises(ValueError, match=r"suite\.yaml"):
         load_suite(_write(tmp_path, {"matrix": _matrix(**over)}))
+
+
+def test_shipped_suites_load():
+    from pathlib import Path
+
+    evals = Path(__file__).resolve().parents[1] / "evals"
+    roles, rel = load_suite(evals / "cases" / "roles.yaml"), load_suite(evals / "cases" / "relevance.yaml")
+    assert len(roles) == 12 + 8 and len(rel) == 10
+    assert {c.name for c in roles} >= {"read-resize", "safe_write-resize", "privileged-resize",
+                                       "privileged-aurora-cluster-resize"}
