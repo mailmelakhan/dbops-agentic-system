@@ -159,3 +159,18 @@ def test_plural_keywords_still_match(client, clock):
     _, run = start(c, "please update the tags on prod-orders-db")
     clock.advance(30)
     assert [e for e in events(c, run)["events"] if e["type"] == "change_proposed"]
+
+
+def test_delete_hides_conversation(client, clock, contract):
+    c = client("geeta")
+    conv, run = start(c, "hi")
+    r = c.delete(f"/conversations/{conv}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "run_active"
+    contract.check("agent-api", "delete", "/conversations/{id}", 409, r.json())
+    clock.advance(30)
+    events(c, run)
+    assert client("lakhan").delete(f"/conversations/{conv}").status_code == 404
+    assert c.delete(f"/conversations/{conv}").status_code == 204
+    assert conv not in {x["id"] for x in c.get("/conversations").json()}
+    assert c.get(f"/conversations/{conv}/messages").status_code == 404
+    assert c.delete(f"/conversations/{conv}").status_code == 404

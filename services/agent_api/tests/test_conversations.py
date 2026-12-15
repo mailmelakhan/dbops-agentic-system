@@ -130,3 +130,49 @@ def test_identity_required(app):
     assert TestClient(app).get("/conversations").status_code == 401
     bad = TestClient(app, headers={"X-DBOps-User": "nobody", "X-DBOps-Service-Token": "test-token"})
     assert bad.get("/conversations").status_code == 401
+
+
+# --------------------------------------------------------------------------- hide (delete) a conversation
+
+
+def test_delete_hides_the_conversation_everywhere(client, contract, fake_runner, store):
+    c = client("lakhan")
+    keep, gone = _new_conv(c, contract), _new_conv(c, contract)
+    run_id = _start(c, gone).json()["run_id"]
+    store.finish_run(run_id, "completed", None)
+    r = c.delete(f"/conversations/{gone}")
+    assert r.status_code == 204 and r.content == b""
+    assert [x["id"] for x in c.get("/conversations").json()] == [keep]
+    assert c.get(f"/conversations/{gone}/messages").status_code == 404
+    assert _start(c, gone).status_code == 404
+    assert c.get("/runs", params={"conversation_id": gone}).json() == []
+    assert c.get(f"/runs/{run_id}/events").status_code == 404
+    assert c.delete(f"/conversations/{gone}").status_code == 404  # already hidden
+
+
+def test_delete_keeps_the_rows(client, contract, store):
+    c = client("lakhan")
+    conv = _new_conv(c, contract)
+    c.delete(f"/conversations/{conv}")
+    import sqlalchemy as sa
+    from dbops_core.schema import conversations
+    with store.engine.connect() as conn:
+        row = conn.execute(sa.select(conversations).where(conversations.c.id == conv)).one()
+    assert row.deleted_at is not None
+
+
+def test_cannot_delete_someone_elses_conversation(client, contract):
+    conv = _new_conv(client("lakhan"), contract)
+    r = client("geeta").delete(f"/conversations/{conv}")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert [x["id"] for x in client("lakhan").get("/conversations").json()] == [conv]
+
+
+def test_cannot_delete_while_a_reply_is_running(client, contract, fake_runner):
+    c = client("lakhan")
+    conv = _new_conv(c, contract)
+    assert _start(c, conv).status_code == 201
+    r = c.delete(f"/conversations/{conv}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "run_active"
+    contract.check("agent-api", "delete", "/conversations/{id}", 409, r.json())
+    assert [x["id"] for x in c.get("/conversations").json()] == [conv]

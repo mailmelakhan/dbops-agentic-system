@@ -14,6 +14,11 @@ class RunActive(Exception):
     """The conversation already has a running run."""
 
 
+# A hidden (deleted) conversation, its messages and runs act as if they didn't exist (hide-chat design).
+_VISIBLE = conversations.c.deleted_at.is_(None)
+_VISIBLE_IDS = sa.select(conversations.c.id).where(_VISIBLE)
+
+
 def _conversation(row) -> dict:
     return {"id": row.id, "title": row.title, "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at)}
@@ -39,15 +44,26 @@ class Store:
 
     def list_conversations(self, user: str) -> list[dict]:
         with self.engine.connect() as c:
-            rows = c.execute(sa.select(conversations).where(conversations.c.username == user)
+            rows = c.execute(sa.select(conversations).where(conversations.c.username == user, _VISIBLE)
                              .order_by(conversations.c.updated_at.desc(), conversations.c.id)).all()
         return [_conversation(r) for r in rows]
 
     def get_conversation(self, id: str, user: str) -> dict | None:
         with self.engine.connect() as c:
             row = c.execute(sa.select(conversations).where(conversations.c.id == id,
-                                                           conversations.c.username == user)).first()
+                                                           conversations.c.username == user, _VISIBLE)).first()
         return _conversation(row) if row else None
+
+    def hide_conversation(self, id: str, user: str) -> bool:
+        """False if it isn't the user's or is already hidden; RunActive while one of its runs is running."""
+        with self.engine.begin() as c:
+            # Write first, as start_run does, so a concurrent start and hide on one conversation serialise.
+            hidden = c.execute(conversations.update().where(conversations.c.id == id, conversations.c.username == user,
+                                                            _VISIBLE).values(deleted_at=_now())).rowcount
+            if hidden and c.execute(sa.select(runs.c.run_id).where(runs.c.conversation_id == id,
+                                                                   runs.c.status == "running")).first():
+                raise RunActive  # rolls the hide back
+        return bool(hidden)
 
     def add_message(self, conversation_id: str, msg: dict) -> None:
         with self.engine.begin() as c:
@@ -116,11 +132,13 @@ class Store:
 
     def get_run(self, run_id: str, user: str) -> dict | None:
         with self.engine.connect() as c:
-            row = c.execute(sa.select(runs).where(runs.c.run_id == run_id, runs.c.username == user)).first()
+            row = c.execute(sa.select(runs).where(runs.c.run_id == run_id, runs.c.username == user,
+                                                  runs.c.conversation_id.in_(_VISIBLE_IDS))).first()
         return _run(row) if row else None
 
     def list_runs(self, conversation_id: str, user: str, status: str | None = None) -> list[dict]:
-        q = sa.select(runs).where(runs.c.conversation_id == conversation_id, runs.c.username == user)
+        q = sa.select(runs).where(runs.c.conversation_id == conversation_id, runs.c.username == user,
+                                  runs.c.conversation_id.in_(_VISIBLE_IDS))
         if status is not None:
             q = q.where(runs.c.status == status)
         with self.engine.connect() as c:

@@ -207,6 +207,14 @@ def test_auth_revocations_table_exists(url):
     engine.dispose()
 
 
+def test_conversations_can_be_hidden(url):
+    upgrade(url)
+    engine = make_engine(url)
+    cols = {c["name"]: c for c in sa.inspect(engine).get_columns("conversations")}
+    assert "deleted_at" in cols and cols["deleted_at"]["nullable"]
+    engine.dispose()
+
+
 MIGRATE_LOCK = "SELECT pg_advisory_lock(hashtext('dbops-migrate'))"
 MIGRATE_UNLOCK = "SELECT pg_advisory_unlock(hashtext('dbops-migrate'))"
 

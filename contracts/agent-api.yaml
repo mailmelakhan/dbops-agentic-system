@@ -38,6 +38,24 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/AuthUnavailable" }
+  /conversations/{id}:
+    delete:
+      summary: Delete (hide) one of the caller's conversations; its rows stay
+      operationId: deleteConversation
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Hidden; it no longer appears anywhere for its owner
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/AuthUnavailable" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "run_active: a reply is still being written; stop it first"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /conversations/{id}/messages:
     get:
       summary: Past turns, for rebuilding the chat after a refresh

@@ -1,6 +1,6 @@
 from dbops_core.errors import ApiProblem
 from dbops_core.identity import CallerDep
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
 from agent_api.store import RunActive, Store
@@ -43,6 +43,18 @@ def list_conversations(request: Request, caller: CallerDep):
 @router.post("/conversations", status_code=201)
 def create_conversation(request: Request, caller: CallerDep):
     return {"id": _store(request).create_conversation(caller.username)["id"]}
+
+
+@router.delete("/conversations/{id}", status_code=204)
+def hide_conversation(id: str, request: Request, caller: CallerDep):
+    """Hides it from its owner; its rows, change requests and audit entries stay (hide-chat design)."""
+    try:
+        hidden = _store(request).hide_conversation(id, caller.username)
+    except RunActive:
+        raise ApiProblem(409, "run_active", "Stop the reply in progress before deleting this chat") from None
+    if not hidden:
+        raise ApiProblem(404, "not_found", f"No conversation {id}")
+    return Response(status_code=204)
 
 
 @router.get("/conversations/{id}/messages")
