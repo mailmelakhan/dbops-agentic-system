@@ -287,7 +287,9 @@ def test_execution_roles_read_only_their_own_secrets(built, template):
         exec_lid = _task_def(template, service)["ExecutionRoleArn"]["Fn::GetAtt"][0]
         text = json.dumps(_policies_on_role(template, exec_lid))
         assert (token_lid in text) == (service in ("agent-api", "health-analytics")), service
-        assert LLM_SECRET not in text, service
+        # agent-api's execution role keeps its read for one release: the revision a rollback or a task replacement
+        # before DeployServices starts still injects LLM_API_KEY from the secret (remove in the next release)
+        assert (LLM_SECRET in text) == (service == "agent-api"), service
         # the RDS secret (a weak cross-stack reference to DbOpsData's secret): DB clients only, never the frontend
         assert (db_secret_lid in text) == (service != "frontend"), service
 

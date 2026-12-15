@@ -29,15 +29,19 @@ class LlmConfig:
 
 def parse_secret(text: str, fallback_model: str) -> LlmConfig:
     """Raises ValueError, never naming the key, when the value can't be used."""
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("the LLM secret is empty")
+    if stripped[0] not in '{["':  # a plain string is the key itself (the pre-JSON secret)
+        return LlmConfig(fallback_model, stripped)
+    # Anything that looks like JSON must be a valid object: a typo in a hand-edited secret must never become the key
+    # for the default model (which would send the real key to another provider).
     try:
-        value = json.loads(text)
+        value = json.loads(stripped)
     except ValueError:
-        value = None
-    if not isinstance(value, dict):  # a plain string (or a bare JSON scalar) is the key itself
-        key = text.strip()
-        if not key:
-            raise ValueError("the LLM secret is empty")
-        return LlmConfig(fallback_model, key)
+        raise ValueError("the LLM secret looks like JSON but doesn't parse") from None
+    if not isinstance(value, dict):
+        raise ValueError("the LLM secret must be a JSON object or a plain key")
     fields = {}
     for name, required in (("model", False), ("api_key", True), ("api_base", False)):
         v = value.get(name)

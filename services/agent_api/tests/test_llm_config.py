@@ -30,6 +30,15 @@ def test_parse_rejects_bad_values(text):
         parse_secret(text, FALLBACK)
 
 
+@pytest.mark.parametrize("text", ['{"model": "anthropic/claude-sonnet-5-5", "api_key": "sk-ant-1",}',
+                                  '{"model": "a/b" "api_key": "k"}', '  {"api_key": "k"', '["k"]', '"sk-quoted"'])
+def test_parse_rejects_json_like_text_that_is_not_an_object(text):
+    # a typo in a hand-edited JSON secret must never turn the whole text into the key for the default model
+    with pytest.raises(ValueError) as exc:
+        parse_secret(text, FALLBACK)
+    assert "sk-ant-1" not in str(exc.value)
+
+
 def test_parse_error_never_contains_the_key():
     with pytest.raises(ValueError) as exc:
         parse_secret('{"model": 5, "api_key": "sk-secret-123"}', FALLBACK)
@@ -91,6 +100,14 @@ def test_failed_refresh_keeps_last_good_and_logs_without_key(caplog):
 
 def test_bad_edit_keeps_last_good():
     fetch, clock = Fetch('{"model": "a/one", "api_key": "k"}', '{"model": "a/two", "api_key": ""}'), Clock()
+    src = source(fetch, clock)
+    src.current()
+    clock.t = 61
+    assert src.current() == LlmConfig("a/one", "k")
+
+
+def test_malformed_json_edit_keeps_last_good():
+    fetch, clock = Fetch('{"model": "a/one", "api_key": "k"}', '{"model": "b/two", "api_key": "k2",}'), Clock()
     src = source(fetch, clock)
     src.current()
     clock.t = 61
