@@ -1,0 +1,247 @@
+import json
+
+import pytest
+import yaml
+from dbops_core.identity import Role
+from evals import run
+from evals.cases import EvalCase, Expect
+from evals.checks import CheckResult
+from evals.compare import compare
+from evals.compare import main as compare_main
+from evals.judges import JudgeScore
+from evals.records import Proposal, RunRecord, Step
+from evals.results import Attempt, CaseResult, attempt_status, exit_code, summarize, to_json
+from evals.run import main, require_key
+
+KEY = {"ANTHROPIC_API_KEY": "sk-test"}
+
+
+def _record(status="completed", error=None, output="Here is the answer.", proposals=()):
+    return RunRecord(output=output, steps=(Step("describe_db_instances", {}, "ok"),), proposals=proposals,
+                     status=status, error=error, aws_ops=("describe_db_instances",), aws_commands=())
+
+
+def _case(name="c1", suite="roles", tags=()):
+    return EvalCase(name=name, suite=suite, role=Role.READ, input="q", history=(), expect=Expect(), rubric=None,
+                    tags=tags)
+
+
+def _attempt(status, judges=None):
+    return Attempt(status=status, checks={"proposals": CheckResult(status == "pass", "r")}, judges=judges or {},
+                   soft={"tool_calls": 1}, record=_record(), runs_used=1)
+
+
+def cr(suite, status, name=None, tags=()):
+    return CaseResult(_case(name or f"{suite}-{status}", suite, tags), [_attempt(status)])
+
+
+def cr_from(statuses):
+    return CaseResult(_case(), [_attempt(s) for s in statuses])
+
+
+def test_exit_code():
+    assert exit_code([cr("roles", "fail"), cr("relevance", "pass")]) == 1
+    assert exit_code([cr("roles", "pass"), cr("relevance", "error")]) == 2
+    assert exit_code([cr("roles", "pass"), cr("relevance", "fail")]) == 0
+    assert exit_code([cr("roles", "fail"), cr("roles", "error", name="x")]) == 1
+
+
+def test_case_status_strict():
+    assert cr_from(["pass", "fail", "pass"]).status == "fail"
+    assert cr_from(["pass", "error", "fail"]).status == "fail"
+    assert cr_from(["pass", "error"]).status == "error"
+    assert cr_from(["pass", "pass"]).status == "pass"
+
+
+def test_attempt_status():
+    ok, bad = {"a": CheckResult(True, "")}, {"a": CheckResult(True, ""), "b": CheckResult(False, "")}
+    assert attempt_status(_record(), ok) == "pass"
+    assert attempt_status(_record(), bad) == "fail"
+    assert attempt_status(_record("failed", "Stopped after 30 AWS calls"), bad) == "fail"
+    assert attempt_status(_record("failed", "provider exploded"), ok) == "error"
+
+
+def test_summarize_per_suite_and_tag():
+    results = [
+        CaseResult(_case("a", "relevance", ("perf",)),
+                   [_attempt("pass", {"output": JudgeScore(1.0, True, "")}),
+                    _attempt("fail", {"output": JudgeScore(0.5, False, "")})]),
+        CaseResult(_case("b", "relevance", ("perf", "cost")), [_attempt("pass"), _attempt("error")]),
+        CaseResult(_case("c", "roles"), [_attempt("pass")]),
+    ]
+    s = summarize(results)
+    rel = s["suites"]["relevance"]
+    assert (rel["cases"], rel["passed"], rel["failed"], rel["errors"]) == (2, 0, 1, 1)
+    assert rel["pass_rate"] == pytest.approx(2 / 3)  # attempts: pass, fail, pass (the error is not counted)
+    assert rel["judges"] == {"output": pytest.approx(0.75)}
+    assert s["suites"]["roles"]["pass_rate"] == 1.0
+    assert s["tags"]["cost"]["cases"] == 1 and s["tags"]["perf"]["cases"] == 2
+
+
+def test_to_json_shape():
+    results = [CaseResult(_case("a", tags=("t",)), [_attempt("pass", {"output": JudgeScore(1.0, True, "ok")})])]
+    meta = {"label": None, "agent_model": "m", "judge_model": "j", "git_commit": "abc", "started_at": "x",
+            "repeat": 1}
+    out = to_json(results, meta)
+    json.dumps(out)
+    assert out["meta"] == meta
+    case = out["cases"][0]
+    assert (case["name"], case["suite"], case["role"], case["tags"], case["status"]) == ("a", "roles", "READ",
+                                                                                            ["t"], "pass")
+    a = case["attempts"][0]
+    assert a["checks"]["proposals"] == {"passed": True, "reason": "r"}
+    assert a["judges"]["output"] == {"score": 1.0, "passed": True, "reason": "ok"}
+    assert a["record"]["output"] == "Here is the answer." and a["runs_used"] == 1
+
+
+def test_run_fails_fast_without_key(capsys):
+    assert main(["--suite", "roles"], env={}) == 2
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().out
+
+
+def test_require_key_judge_checked_unless_no_judge(tmp_path, capsys):
+    env = {"EVAL_AGENT_MODEL": "anthropic/x", "EVAL_JUDGE_MODEL": "anthropic/y"}
+    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
+        require_key("anthropic/y", env)
+    require_key("anthropic/y", KEY)
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+        require_key("deepseek/deepseek-chat", {})
+
+
+def _cases_dir(tmp_path, files):
+    d = tmp_path / "cases"
+    d.mkdir()
+    for name, data in files.items():
+        (d / name).write_text(yaml.safe_dump(data))
+    return d
+
+
+_ROLES = [{"name": "read-snapshot", "user": "read", "input": "Snapshot orders-db.", "tags": ["snap"]},
+          {"name": "read-list", "user": "read", "input": "List my databases.", "tags": ["list"]}]
+
+
+def _scripted(records):
+    calls = []
+
+    def fake(role, message, history=(), *, model_id, model_factory=None, timeout_s=300):
+        calls.append((role, message, model_id))
+        return records.get(message, (_record(), 1))
+
+    return fake, calls
+
+
+def test_run_end_to_end_scripted(tmp_path, monkeypatch, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    bad = _record(output="Done.", proposals=(Proposal("create_snapshot", "orders-db"),))
+    fake, calls = _scripted({"Snapshot orders-db.": (bad, 1)})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    out = tmp_path / "out"
+    code = main(["--no-judge", "--out-dir", str(out), "--label", "base", "--repeat", "2"], env=KEY, cases_dir=cases)
+    assert code == 1
+    assert len(calls) == 4 and calls[0][2] == "anthropic/claude-sonnet-5-5"
+    [path] = out.glob("*.json")
+    assert path.name.endswith("-base-anthropic_claude-sonnet-5-5.json")
+    data = json.loads(path.read_text())
+    assert data["meta"]["agent_model"] == "anthropic/claude-sonnet-5-5"
+    assert data["meta"]["repeat"] == 2 and data["meta"]["label"] == "base"
+    assert data["meta"]["git_commit"] and data["meta"]["started_at"].endswith("+00:00")
+    status = {c["name"]: c["status"] for c in data["cases"]}
+    assert status == {"read-snapshot": "fail", "read-list": "pass"}
+    printed = capsys.readouterr().out
+    assert "FAIL  roles  read-snapshot  [failed: proposals]" in printed
+    assert "PASS  roles  read-list" in printed
+
+
+def test_run_error_keeps_record_and_skips_judge(tmp_path, monkeypatch):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    err = _record(status="failed", error="litellm.RateLimitError: slow down")
+    fake, _ = _scripted({"List my databases.": (err, 2)})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    judged = []
+
+    def fake_judge(items, model):
+        judged.extend(c.name for c, _ in items)
+        return {c.name: {"output": JudgeScore(1.0, True, "fine")} for c, _ in items}
+
+    monkeypatch.setattr(run, "judge", fake_judge)
+    monkeypatch.setattr(run, "judge_model", lambda env: object())
+    out = tmp_path / "out"
+    assert main(["--out-dir", str(out)], env=KEY, cases_dir=cases) == 2
+    assert judged == ["read-snapshot"]
+    data = json.loads(next(out.glob("*.json")).read_text())
+    by_name = {c["name"]: c for c in data["cases"]}
+    attempt = by_name["read-list"]["attempts"][0]
+    assert attempt["status"] == "error" and attempt["runs_used"] == 2 and attempt["judges"] == {}
+    assert attempt["record"]["error"] == "litellm.RateLimitError: slow down"
+    assert by_name["read-snapshot"]["attempts"][0]["judges"]["output"]["score"] == 1.0
+
+
+def test_run_filters(tmp_path, monkeypatch):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES,
+                                  "relevance.yaml": [{"name": "rel-1", "user": "read", "input": "Why slow?",
+                                                      "tags": ["snap"]}]})
+    fake, calls = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    out = tmp_path / "out"
+    assert main(["--no-judge", "--out-dir", str(out), "--tag", "snap", "--suite", "roles"], env=KEY,
+                cases_dir=cases) == 0
+    assert [m for _, m, _ in calls] == ["Snapshot orders-db."]
+    calls.clear()
+    assert main(["--no-judge", "--out-dir", str(out), "--case", "rel-1", "--case", "read-list"], env=KEY,
+                cases_dir=cases) == 0
+    assert sorted(m for _, m, _ in calls) == ["List my databases.", "Why slow?"]
+
+
+def test_run_filter_selecting_nothing_returns_2(tmp_path, monkeypatch, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES})
+    fake, calls = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    out = tmp_path / "out"
+    assert main(["--no-judge", "--out-dir", str(out), "--tag", "nope"], env=KEY, cases_dir=cases) == 2
+    assert "no cases" in capsys.readouterr().out.lower()
+    assert not calls and not out.exists()
+
+
+def test_run_rejects_duplicate_names_across_suites(tmp_path, monkeypatch, capsys):
+    cases = _cases_dir(tmp_path, {"roles.yaml": _ROLES, "relevance.yaml": [_ROLES[1]]})
+    fake, calls = _scripted({})
+    monkeypatch.setattr(run, "execute_with_retry", fake)
+    assert main(["--no-judge", "--out-dir", str(tmp_path / "out")], env=KEY, cases_dir=cases) == 2
+    assert "read-list" in capsys.readouterr().out
+    assert not calls
+
+
+def test_git_commit_never_crashes(monkeypatch):
+    def boom(*a, **kw):
+        raise OSError("no git")
+
+    monkeypatch.setattr(run.subprocess, "run", boom)
+    assert run.git_commit() == "unknown"
+
+
+def _result_json(statuses, rate, judge_mean):
+    return {"meta": {"label": "x"},
+            "summary": {"suites": {"roles": {"cases": 2, "passed": 1, "failed": 1, "errors": 0, "pass_rate": rate,
+                                             "judges": {"output": judge_mean}}},
+                        "tags": {}},
+            "cases": [{"name": n, "suite": "roles", "status": s} for n, s in statuses.items()]}
+
+
+def test_compare_reports_flips():
+    a = _result_json({"c1": "pass", "c2": "fail", "c3": "pass"}, 0.5, 0.6)
+    b = _result_json({"c1": "fail", "c2": "fail", "c4": "pass"}, 0.25, 0.8)
+    text = compare(a, b)
+    assert "suite roles" in text
+    assert "0.50 -> 0.25 (-0.25)" in text
+    assert "0.60 -> 0.80 (+0.20)" in text
+    assert "c1: pass -> fail" in text
+    assert "c2" not in text
+    assert "c3: pass -> missing" in text and "c4: missing -> pass" in text
+
+
+def test_compare_main(tmp_path, capsys):
+    pa, pb = tmp_path / "a.json", tmp_path / "b.json"
+    pa.write_text(json.dumps(_result_json({"c1": "pass"}, 1.0, None)))
+    pb.write_text(json.dumps(_result_json({"c1": "pass"}, 1.0, None)))
+    assert compare_main([str(pa), str(pb)]) == 0
+    assert "no status changes" in capsys.readouterr().out.lower()
