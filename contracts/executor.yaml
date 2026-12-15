@@ -31,7 +31,8 @@ paths:
         the maintenance-window rule (422 window_override_reason_required) and drift against the diff's before values
         (409 drifted), the CR's shape (409 invalid_request), the scope tag on the target (409 out_of_scope) and
         that no other change holds the database (409 database_busy). 502 aws_unavailable when AWS couldn't be
-        read, or 502 aws_credentials when the executor couldn't load its AWS credentials; nothing was changed. mode is only meaningful for HIGH changes.
+        read, or 502 aws_credentials when the executor couldn't load its AWS credentials; nothing was changed. mode is only meaningful for HIGH changes;
+        a reboot_instance runs now only (422 reboot_now_only for next_window).
       operationId: approve
       parameters:
         - $ref: "#/components/parameters/Id"

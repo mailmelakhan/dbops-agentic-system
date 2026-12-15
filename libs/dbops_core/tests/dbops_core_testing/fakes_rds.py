@@ -54,6 +54,7 @@ class FakeRds:
         self.page_size = 100  # describe_db_parameters page size
         self.calls: list[tuple[str, dict]] = []
         self.request_id: str | None = None  # fixed RequestId for write responses (default fake-req-<n>)
+        self.event_time = lambda: _NOW  # the Date of events the fake records itself (tests point it at their clock)
         self._fail: dict[str, list[str]] = {}
 
     # test hooks -------------------------------------------------------------------------------
@@ -70,7 +71,11 @@ class FakeRds:
                     self.tags.pop(self._arn_of(item), None)
                     del table[key]
                     continue
-                if item[status_key] in ("creating", "modifying"):
+                if item[status_key] == "rebooting":  # RDS logs the restart once the instance is back
+                    self.events.append({"SourceIdentifier": key, "SourceType": "db-instance",
+                                        "Date": self.event_time(), "Message": "DB instance restarted",
+                                        "EventCategories": ["availability"]})
+                if item[status_key] in ("creating", "modifying", "rebooting"):
                     pending = item.pop("PendingModifiedValues", None) or {}
                     item.update(pending)
                     item[status_key] = "available"
@@ -483,6 +488,24 @@ class FakeRds:
                             f"Cluster {cl['DBClusterIdentifier']} still has instances.")
         cl["Status"] = "deleting"
         return {"DBCluster": self._view(cl), "ResponseMetadata": self._meta()}
+
+    def reboot_db_instance(self, **kw) -> dict:
+        """`rebooting` until advance(), which records RDS's restart event. ForceFailover needs a Multi-AZ instance."""
+        self._enter("reboot_db_instance", kw)
+        ident = kw["DBInstanceIdentifier"].lower()
+        inst = self.instances.get(ident)
+        if inst is None:
+            self._fail_with("reboot_db_instance", "DBInstanceNotFound", f"DBInstance {ident} not found.")
+        if inst["DBInstanceStatus"] != "available":
+            self._fail_with("reboot_db_instance", "InvalidDBInstanceState", "DB instance is not in available state.")
+        if kw.get("ForceFailover") and not inst.get("MultiAZ"):
+            self._fail_with("reboot_db_instance", "InvalidParameterCombination",
+                            "Reboot with failover can only be used for Multi-AZ DB instances.")
+        inst["DBInstanceStatus"] = "rebooting"
+        for group in inst.get("DBParameterGroups", []):
+            if group.get("ParameterApplyStatus") == "pending-reboot":
+                group["ParameterApplyStatus"] = "in-sync"
+        return {"DBInstance": self._view(inst), "ResponseMetadata": self._meta()}
 
     def modify_db_instance(self, **kw) -> dict:
         self._enter("modify_db_instance", kw)

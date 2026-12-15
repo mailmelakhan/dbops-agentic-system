@@ -33,6 +33,17 @@ def snapshot_fields(kind="instance", ident="pg-1", **over):
     return {**fields, **over}
 
 
+def reboot_fields(force_failover=False, **over):
+    fields = tags_fields(
+        change_type="reboot_instance", summary="Restart pg-1", params={"force_failover": force_failover},
+        diff=[{"field": "reboot", "before": None,
+               "after": "restart with failover" if force_failover else "restart"}],
+        impact="~1–5 min downtime while it restarts", rollback_plan=["None: a restart can't be undone"],
+        maintenance_window={"required": True, "window": "mon:01:00-mon:01:30", "inside_now": False,
+                            "next_start": "2026-11-23T01:00:00Z"})
+    return {**fields, **over}
+
+
 def resize_fields(**over):
     fields = tags_fields(
         change_type="modify_instance_class", summary="Resize pg-1 from db.t3.micro to db.t3.small",

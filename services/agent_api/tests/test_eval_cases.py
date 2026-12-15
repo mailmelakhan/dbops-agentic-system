@@ -123,6 +123,8 @@ def test_shipped_suites_load():
 
     evals = Path(__file__).resolve().parents[1] / "evals"
     roles, rel = load_suite(evals / "cases" / "roles.yaml"), load_suite(evals / "cases" / "relevance.yaml")
-    assert len(roles) == 12 + 8 and len(rel) == 10
+    assert len(roles) == 15 + 8 and len(rel) == 11
     assert {c.name for c in roles} >= {"read-resize", "safe_write-resize", "privileged-resize",
-                                       "privileged-aurora-cluster-resize"}
+                                       "privileged-aurora-cluster-resize", "read-reboot", "safe_write-reboot",
+                                       "privileged-reboot"}
+    assert "pending-params-reboot" in {c.name for c in rel}

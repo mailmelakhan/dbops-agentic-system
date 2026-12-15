@@ -168,12 +168,24 @@ def _drift_resize(cr: dict, view: RdsView) -> None:
         raise _drifted(f"{params['to_class']} isn't available for this engine and version in {db['region']}")
 
 
+def _drift_reboot(cr: dict, view: RdsView) -> None:
+    inst = _source(cr, view, "instance")
+    if _status(inst) != "available":
+        raise _drifted(f"status is {_status(inst)!r}, not 'available'")
+    if cr["params"]["force_failover"]:
+        if inst.get("DBClusterIdentifier"):
+            raise _invalid("Aurora instances can't restart with failover; restart without it")
+        if not inst.get("MultiAZ"):
+            raise _drifted(f"{cr['database']['identifier']} isn't Multi-AZ, so it has no standby to fail over to")
+
+
 _DRIFT = {
     "modify_tags": _drift_tags,
     "create_snapshot": _drift_create_snapshot,
     "delete_snapshot": _drift_delete_snapshot,
     "restore_test": _drift_restore_test,
     "modify_instance_class": _drift_resize,
+    "reboot_instance": _drift_reboot,
 }
 
 

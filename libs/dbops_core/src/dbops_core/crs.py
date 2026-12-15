@@ -17,6 +17,7 @@ RISK_TIER = {
     "delete_snapshot": "LOW",
     "restore_test": "MEDIUM",
     "modify_instance_class": "HIGH",
+    "reboot_instance": "HIGH",
 }
 STEPS = {
     "modify_tags": ["applying", "done"],
@@ -24,6 +25,7 @@ STEPS = {
     "delete_snapshot": ["deleting", "deleted"],
     "restore_test": ["restoring", "available", "verified", "cleaned_up"],
     "modify_instance_class": ["pre_snapshot", "modifying", "available"],
+    "reboot_instance": ["rebooting", "available"],
 }
 NEXT_WINDOW_STEPS = ["pre_snapshot", "scheduled", "applied"]
 TERMINAL = {"succeeded", "failed", "rejected", "withdrawn", "cancelled"}

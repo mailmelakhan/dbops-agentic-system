@@ -15,7 +15,8 @@ from executor import admin_routes, routes
 from executor.engine import Worker, startup_consistency_check
 from executor.settings import ExecutorSettings
 from executor.singleton import SingletonLock
-from executor.steps import resize as _resize_steps  # noqa: F401  (registers the plans)
+from executor.steps import reboot as _reboot_steps  # noqa: F401  (registers the plans)
+from executor.steps import resize as _resize_steps  # noqa: F401
 from executor.steps import restore as _restore_steps  # noqa: F401
 from executor.steps import snapshot as _snapshot_steps  # noqa: F401
 from executor.steps import tags as _tag_steps  # noqa: F401

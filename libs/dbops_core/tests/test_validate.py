@@ -12,7 +12,7 @@ def base(change_type="modify_tags"):
     cr = {
         "change_type": change_type, "risk_tier": {"modify_tags": "LOW", "restore_test": "MEDIUM",
                                                   "modify_instance_class": "HIGH", "create_snapshot": "LOW",
-                                                  "delete_snapshot": "LOW"}[change_type],
+                                                  "delete_snapshot": "LOW", "reboot_instance": "HIGH"}[change_type],
         "database": {"identifier": "prod-orders-db", "kind": "instance", "engine": "postgres",
                      "region": "us-east-1"},
         "params": {"before": {"owner": "a", "dbops:managed": "true"}, "after": {"owner": "b", "dbops:managed": "true"}},
@@ -28,6 +28,9 @@ def base(change_type="modify_tags"):
     if change_type == "modify_instance_class":
         cr["params"] = {"from_class": "db.t3.medium", "to_class": "db.t3.large"}
         cr["diff"] = [{"field": "instance_class", "before": "db.t3.medium", "after": "db.t3.large"}]
+    if change_type == "reboot_instance":
+        cr["params"] = {"force_failover": False}
+        cr["diff"] = [{"field": "reboot", "before": None, "after": "restart"}]
     if change_type == "create_snapshot":
         cr["params"] = {"snapshot_identifier": "dbops-snap-ok", "snapshot_kind": "instance"}
         cr["diff"] = [{"field": "snapshot", "before": None, "after": "dbops-snap-ok"}]
@@ -65,7 +68,8 @@ def test_validate_rejects(cr, field):
     assert exc.value.field == field
 
 
-@pytest.mark.parametrize("ct", ["modify_tags", "create_snapshot", "restore_test", "modify_instance_class"])
+@pytest.mark.parametrize("ct", ["modify_tags", "create_snapshot", "restore_test", "modify_instance_class",
+                                "reboot_instance"])
 def test_validate_accepts_good(ct):
     validate_cr(copy.deepcopy(base(ct)), regions=REGIONS, scope_tag_key=KEY)
 
@@ -409,3 +413,33 @@ def test_reserved_tag_key_may_be_present_unchanged():
     cr = _tags_cr({"owner": "a", "dbops:cr": "cr-1"}, {"owner": "b", "dbops:cr": "cr-1"},
                   [{"field": "tag:owner", "before": "a", "after": "b"}])
     validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+# --------------------------------------------------------------------------- reboot_instance
+
+
+def test_reboot_is_high_with_two_steps():
+    from dbops_core import crs
+    assert crs.RISK_TIER["reboot_instance"] == "HIGH"
+    assert crs.STEPS["reboot_instance"] == ["rebooting", "available"]
+
+
+def test_reboot_with_failover_is_valid():
+    cr = mutate("reboot_instance", lambda c: (c["params"].update(force_failover=True),
+                                              c["diff"][0].update(after="restart with failover")))
+    validate_cr(cr, regions=REGIONS, scope_tag_key=KEY)
+
+
+@pytest.mark.parametrize("fn,field", [
+    (lambda c: c["database"].update(kind="cluster"), "database.kind"),
+    (lambda c: c["params"].update(force_failover="yes"), "params.force_failover"),
+    (lambda c: c["params"].pop("force_failover"), "params.force_failover"),
+    (lambda c: c["params"].update(extra=1), "params.extra"),
+    (lambda c: c["diff"][0].update(after="restart with failover"), "diff"),  # params say no failover
+    (lambda c: c.update(diff=[]), "diff"),
+    (lambda c: c.update(risk_tier="MEDIUM"), "risk_tier"),
+])
+def test_reboot_rejects(fn, field):
+    with pytest.raises(InvalidRequest) as exc:
+        validate_cr(mutate("reboot_instance", fn), regions=REGIONS, scope_tag_key=KEY)
+    assert exc.value.field == field

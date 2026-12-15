@@ -123,6 +123,9 @@ def approve(conn: sa.Connection, cr_id: str, caller: Caller, mode: str, override
     except ApiProblem as exc:
         audit_apart(conn, cr, caller, now, "change.approve_invalid", "error", exc.message)
         raise
+    if cr["change_type"] == "reboot_instance" and mode == "next_window":
+        raise ApiProblem(422, "reboot_now_only",
+                         "A restart can't be scheduled for the maintenance window; approve it to run now")
     try:
         scope_set = scope.current()
     except ScopeUnavailable as exc:

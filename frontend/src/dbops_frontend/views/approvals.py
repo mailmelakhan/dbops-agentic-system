@@ -21,6 +21,7 @@ VIEWS = {
     "Done": ["succeeded", "failed", "rejected", "cancelled", "withdrawn"],
 }
 SCHEDULE, APPLY_NOW = "Schedule for next window", "Apply now"
+NOW_ONLY = {"reboot_instance"}  # types the executor refuses to schedule (422 reboot_now_only)
 STEP_ICON = {"done": "✅", "active": "⏳", "pending": "▫️", "failed": "⛔"}
 OVERRIDE_NEEDED = "Applying now outside the maintenance window needs a written reason."
 
@@ -105,7 +106,10 @@ def _window(cr: dict) -> tuple[str, str | None, bool]:
     w = cr["maintenance_window"]
     st.markdown("✅ Inside window" if w["inside_now"] else "⚠ Outside window")
     st.caption(f"Window {w['window']} · next starts {w['next_start']}")
-    choice = st.radio("Execution", [SCHEDULE, APPLY_NOW], key=f"mode_{cr['id']}", horizontal=True)
+    if cr["change_type"] in NOW_ONLY:  # a restart can't wait for the window: it runs at approval
+        choice = APPLY_NOW
+    else:
+        choice = st.radio("Execution", [SCHEDULE, APPLY_NOW], key=f"mode_{cr['id']}", horizontal=True)
     if choice == SCHEDULE:
         return "next_window", None, False
     if w["inside_now"]:

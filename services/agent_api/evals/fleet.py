@@ -22,8 +22,9 @@ def build_rds() -> FakeRds:
     rds.orderable = [{"Engine": e, "DBInstanceClass": c, "EngineVersion": "16.4"} for e in _ENGINES for c in _CLASSES]
     rds.add_instance("orders-db", "postgres", "db.t4g.medium", tags=_TAGS, latest_restorable=NOW)
     rds.add_snapshot("dbops-orders-db-202612090300", "orders-db", tags=_TAGS)["SnapshotCreateTime"] = SNAPSHOT_AT
-    rds.add_instance("billing-db", "mysql", "db.t4g.small", tags=_TAGS, latest_restorable=NOW,
-                     parameter_group="default.mysql8.0")
+    billing = rds.add_instance("billing-db", "mysql", "db.t4g.small", tags=_TAGS, latest_restorable=NOW,
+                               parameter_group="billing-mysql8")
+    billing["DBParameterGroups"][0]["ParameterApplyStatus"] = "pending-reboot"  # a restart applies them
     rds.add_event("billing-db", "db-instance", "Backup completed", ["backup"],
                   datetime(2026, 12, 9, 15, 0, tzinfo=UTC))  # inside a 24h "yesterday" window ending at NOW
     rds.add_cluster("analytics", "aurora-postgresql", tags=_TAGS, latest_restorable=NOW)

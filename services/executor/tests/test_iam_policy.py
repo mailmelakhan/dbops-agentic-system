@@ -23,7 +23,7 @@ READS = {"rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:DescribeDBSna
 WRITES = {"rds:ModifyDBInstance", "rds:AddTagsToResource", "rds:RemoveTagsFromResource", "rds:CreateDBSnapshot",
           "rds:CreateDBClusterSnapshot", "rds:DeleteDBSnapshot", "rds:DeleteDBClusterSnapshot",
           "rds:RestoreDBInstanceFromDBSnapshot", "rds:RestoreDBClusterFromSnapshot", "rds:CreateDBInstance",
-          "rds:DeleteDBInstance", "rds:DeleteDBCluster"}
+          "rds:DeleteDBInstance", "rds:DeleteDBCluster", "rds:RebootDBInstance"}
 
 
 def _list(v):
@@ -116,6 +116,12 @@ def test_modify_instance_only_on_db_carrying_the_scope_tag_itself():
     (s,) = granting("rds:ModifyDBInstance")
     assert resources(s) == ["arn:aws:rds:*:*:db:*"]
     assert flat(s["Condition"])[f"aws:ResourceTag/{SCOPE_KEY}"] == ("StringEquals", SCOPE_VALUE)
+
+
+def test_reboot_only_on_db_carrying_the_scope_tag_itself():
+    (s,) = granting("rds:RebootDBInstance")
+    assert resources(s) == ["arn:aws:rds:*:*:db:*"]
+    assert flat(s["Condition"]) == {f"aws:ResourceTag/{SCOPE_KEY}": ("StringEquals", SCOPE_VALUE)}
 
 
 def test_remove_tags_only_in_scope_and_never_the_scope_key():
