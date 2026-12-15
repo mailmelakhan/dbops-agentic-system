@@ -1,0 +1,56 @@
+# agent_api evals
+
+Eval suite for `services/agent_api`. Agent and judge models are `LiteLLMModel` with `anthropic/...` ids and
+`ANTHROPIC_API_KEY`. Defaults: `EVAL_AGENT_MODEL=anthropic/claude-sonnet-5-5`,
+`EVAL_JUDGE_MODEL=anthropic/claude-opus-5-5`. See `judges.py`.
+
+## strands-evals API notes
+
+Installed: `strands-agents-evals==1.11.0` (`strands-agents==1.65.0` unchanged). Source root:
+`.venv/lib/python3.12/site-packages/strands_evals/` (paths below are relative to it).
+
+**VERIFICATION STATUS: every item below was verified ONLY by reading the installed source. No live run was made
+(no `ANTHROPIC_API_KEY` was available), so nothing here has been exercised against a real LiteLLM judge.** The
+imports below were additionally confirmed to import cleanly.
+
+- Import paths (`__init__.py`, `evaluators/__init__.py`, `types/__init__.py`):
+  - `from strands_evals import Case, Experiment`
+  - `from strands_evals.evaluators import OutputEvaluator, TrajectoryEvaluator, ResponseRelevanceEvaluator`
+  - `from strands_evals.types import TaskOutput` (exists; a `TypedDict, total=False` in `types/evaluation.py`)
+- Task function: `Callable[[Case], OutputT | dict]` (`experiment.py` `run_evaluations` / `_run_task_async`).
+  A plain dict is accepted and read with `.get`: keys `output`, `trajectory`, `interactions`, `environment_state`,
+  `input`. A non-dict return is taken as `actual_output`. `TaskOutput` is just a TypedDict, so a dict literal works;
+  it is not required. The task receives the `Case`. `run_evaluations` rejects `async def` tasks (use
+  `run_evaluations_async`). Sync tasks run in a worker thread.
+- Report: `Experiment.run_evaluations(task)` returns ONE `EvaluationReport` (pydantic, `types/evaluation_report.py`).
+  With a single evaluator it is that evaluator's report; with several, the per-evaluator reports are
+  concatenated (`experiment.py` end of `run_evaluations_async`). Parallel lists, one row per (case, evaluator):
+  `report.scores[i]` (float), `report.test_passes[i]` (bool), `report.reasons[i]` (str),
+  `report.cases[i]` (dict: the case dump with `name`, `input`, `actual_output`, `actual_trajectory`, ... plus
+  `evaluator` = `evaluator.get_name()` (class name unless `name=` is given) and `evaluator_type`),
+  `report.detailed_results[i]` (list of `EvaluationOutput`), plus `report.overall_score`.
+  Group by `report.cases[i]["evaluator"]` and `report.cases[i]["name"]`. Use `name=` on evaluators to keep two
+  instances of one class distinct.
+- Errors: a task exception, evaluator exception, or judge failure does not raise. The row gets
+  `test_pass=False`, `score=0`, and `reason` starting `An error occurred:` / `Evaluator error:` (`experiment.py`
+  worker and `_run_evaluator`). Detect errors by that reason prefix.
+- `model` argument: all three evaluators take `model: Model | str | None` and store it as `self.model`; `evaluate`
+  does `Agent(model=self.model, ..., callback_handler=None)` and calls it with
+  `structured_output_model=...` (`evaluators/output_evaluator.py`, `trajectory_evaluator.py`,
+  `response_relevance_evaluator.py`). A `Model` instance is used as-is, so a `LiteLLMModel` is accepted and no
+  Bedrock default is built. Bedrock is only the default when `model=None` (docstrings say
+  `strands.models.BedrockModel`; `evaluators/evaluator.py` has `DEFAULT_BEDROCK_MODEL_ID`, used only for
+  serialization labelling). Always pass `model=judge_model()`.
+  - Caveat: structured output on `LiteLLMModel` goes through `supports_response_schema(model_id)` in
+    `strands/models/litellm.py::structured_output`; it was not exercised for `anthropic/claude-opus-5-5`.
+    This is the main unverified risk for a live run.
+- `OutputEvaluator(rubric, model=...)`: compares `actual_output` (and `expected_output`, `input`) per rubric.
+  `TrajectoryEvaluator(rubric, trajectory_description=None, model=...)`: uses `actual_trajectory` /
+  `expected_trajectory`; for a list of tool names a plain `list[str]` in the task dict's `trajectory` works with
+  it (it adds built-in match scorer tools to the judge agent). Both work from plain data, no traces.
+- `ResponseRelevanceEvaluator(version="v0", model=...)` DOES need traces: `evaluation_level = TRACE_LEVEL`, and
+  `_parse_trajectory` (`evaluators/evaluator.py`) raises `TypeError` unless `actual_trajectory` is a
+  `strands_evals.types.trace.Session` (built from OpenTelemetry spans via a mapper/provider, with at least one
+  AgentInvocationSpan). It does not work from plain `{"output": ...}`. With a plain task dict the row is an
+  error row (see Errors). Decision for later tasks: do not use `ResponseRelevanceEvaluator` unless the task function
+  produces a `Session`; prefer `OutputEvaluator` with a relevance rubric.

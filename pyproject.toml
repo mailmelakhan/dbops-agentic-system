@@ -15,6 +15,7 @@ dev = [
     "dbops-frontend",
     "dbops-infra",
     "httpx>=0.28",
+    "strands-agents-evals",
     "pytest>=8.3",
     "ruff>=0.8",
     "openapi-spec-validator>=0.7",
@@ -40,7 +41,7 @@ members = ["mock_backend", "frontend", "services/agent_api", "services/executor"
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "mock_backend/tests", "frontend/tests", "services/agent_api/tests", "services/executor/tests", "services/health_analytics/tests", "libs/dbops_core/tests", "infra/tests"]
-pythonpath = ["libs/dbops_core/tests", "services/agent_api/tests", "infra/tests"]
+pythonpath = ["libs/dbops_core/tests", "services/agent_api", "services/agent_api/tests", "infra/tests"]
 addopts = "--import-mode=importlib"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
