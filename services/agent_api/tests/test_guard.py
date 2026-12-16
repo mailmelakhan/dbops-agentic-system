@@ -79,12 +79,14 @@ def test_allowed_operations_match_design():
                           "describe-pending-maintenance-actions", "describe-orderable-db-instance-options",
                           "list-tags-for-resource"}),
         "cloudwatch": frozenset({"get-metric-statistics", "get-metric-data", "list-metrics", "describe-alarms"}),
+        "dynamodb": frozenset({"describe-table", "describe-continuous-backups", "describe-time-to-live",
+                               "list-tags-of-resource", "list-backups", "list-tables", "describe-limits"}),
     }
 
 
-def test_every_allowlisted_operation_is_exercised():
+def test_every_allowlisted_operation_is_exercised():  # dynamodb: test_guard_dynamodb.py
     seen = {(c.split()[1], c.split()[2]) for c in ALLOWED}
-    assert seen == {(s, op) for s, ops in ALLOWED_OPERATIONS.items() for op in ops}
+    assert seen == {(s, op) for s, ops in ALLOWED_OPERATIONS.items() if s != "dynamodb" for op in ops}
 
 
 @pytest.mark.parametrize("command", ALLOWED)

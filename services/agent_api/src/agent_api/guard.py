@@ -5,7 +5,7 @@ import re
 import shlex
 from typing import Any
 
-from dbops_core.scope import ScopeSet
+from dbops_core.scope import TABLE_ARN, ScopeSet
 
 ALLOWED_OPERATIONS: dict[str, frozenset[str]] = {
     "rds": frozenset({
@@ -14,6 +14,9 @@ ALLOWED_OPERATIONS: dict[str, frozenset[str]] = {
         "list-tags-for-resource",
     }),
     "cloudwatch": frozenset({"get-metric-statistics", "get-metric-data", "list-metrics", "describe-alarms"}),
+    # Table settings only. Item reads (scan, query, get-item, PartiQL ...) are never listed: the agent sees no data.
+    "dynamodb": frozenset({"describe-table", "describe-continuous-backups", "describe-time-to-live",
+                           "list-tags-of-resource", "list-backups", "list-tables", "describe-limits"}),
 }
 
 CHAINED = "only one AWS CLI command at a time"
@@ -54,12 +57,28 @@ ALLOWED_FLAGS: dict[tuple[str, str], frozenset[str]] = {
         "--label-options"}),
     ("cloudwatch", "list-metrics"): frozenset({"--namespace", "--metric-name", "--dimensions", "--next-token",
                                                "--recently-active"}),
+    ("dynamodb", "describe-table"): frozenset({"--table-name"}),
+    ("dynamodb", "describe-continuous-backups"): frozenset({"--table-name"}),
+    ("dynamodb", "describe-time-to-live"): frozenset({"--table-name"}),
+    ("dynamodb", "list-tags-of-resource"): frozenset({"--resource-arn"}),
+    ("dynamodb", "list-backups"): frozenset({"--table-name", "--backup-type", "--time-range-lower-bound",
+                                             "--time-range-upper-bound"}),
+    ("dynamodb", "list-tables"): frozenset(),
+    ("dynamodb", "describe-limits"): frozenset(),
     ("cloudwatch", "describe-alarms"): frozenset({
         "--alarm-names", "--alarm-name-prefix", "--alarm-types", "--children-of-alarm-name",
         "--parents-of-alarm-name", "--state-value", "--action-prefix", "--next-token"}),
 }
 # Shared and public snapshot listings would include other accounts' snapshots.
 ALLOWED_SNAPSHOT_TYPES = frozenset({"automated", "manual", "awsbackup"})
+ALLOWED_BACKUP_TYPES = frozenset({"USER", "SYSTEM", "AWS_BACKUP", "ALL"})
+# Operations that must name one in-scope table, and the flag that names it.
+_TABLE_FLAG = {"describe-table": "--table-name", "describe-continuous-backups": "--table-name",
+               "describe-time-to-live": "--table-name", "list-backups": "--table-name",
+               "list-tags-of-resource": "--resource-arn"}
+# AWS/DynamoDB dimensions allowed beside an in-scope TableName.
+DYNAMODB_EXTRA_DIMENSIONS = frozenset({"GlobalSecondaryIndexName", "Operation", "StreamLabel", "ReceivingRegion"})
+_NAMESPACES = frozenset({"AWS/RDS", "AWS/DynamoDB"})
 
 _PUNCTUATION = set("();<>|&")
 _ARN = re.compile(r"^arn:aws[\w-]*:rds:[^:]+:[^:]*:(db|cluster):.+$", re.IGNORECASE)
@@ -205,6 +224,23 @@ def _check(command: str, scope: ScopeSet, regions: tuple[str, ...]) -> None:
     for value in _single(flags.get("--snapshot-type", [])):
         if value not in ALLOWED_SNAPSHOT_TYPES:
             raise _Refused("flag not allowed: --snapshot-type")
+    for value in _single(flags.get("--backup-type", [])):
+        if value not in ALLOWED_BACKUP_TYPES:
+            raise _Refused("flag not allowed: --backup-type")
+
+    def need_table(value: Any) -> None:
+        if not isinstance(value, str) or not scope.contains_table(value, region=region):
+            raise _Refused(UNKNOWN_DB)
+
+    if service == "dynamodb" and op in _TABLE_FLAG:
+        flag = _TABLE_FLAG[op]
+        values = _single(flags.get(flag, []))
+        if not values:
+            raise _Refused(UNKNOWN_DB)
+        for value in values:
+            if flag == "--resource-arn" and not TABLE_ARN.match(value.strip()):
+                raise _Refused(UNKNOWN_DB)
+            need_table(value)
 
     def need(identifier: Any, kind: str) -> None:
         if not isinstance(identifier, str) or not scope.contains(identifier, region=region, kind=kind):
@@ -232,33 +268,36 @@ def _check(command: str, scope: ScopeSet, regions: tuple[str, ...]) -> None:
             need(value, kind)
 
     if service == "cloudwatch":
-        _check_metrics(op, flags, need)
+        _check_metrics(op, flags, need, need_table)
 
 
-def _check_metrics(op: str, flags: dict[str, list[list[str]]], need) -> None:
+def _check_metrics(op: str, flags: dict[str, list[list[str]]], need, need_table) -> None:
     dimensions = [d for v in _values(flags.get("--dimensions", [])) for d in _as_list(_structured(v))]
     if op == "list-metrics":
         for dim in dimensions:
             if not isinstance(dim, dict) or not set(dim) <= {"Name", "Value"}:
                 raise _Refused(UNKNOWN_DB)
-            kind = _DB_DIMENSIONS.get(str(dim.get("Name", "")).lower())
+            name = str(dim.get("Name", ""))
+            kind = _DB_DIMENSIONS.get(name.lower())
             if kind and "Value" in dim:
                 need(dim["Value"], kind)
+            if name.lower() == "tablename" and "Value" in dim:
+                need_table(dim["Value"])
     elif op == "get-metric-statistics":
         namespaces = _single(flags.get("--namespace", []))
-        if not namespaces or any(ns != "AWS/RDS" for ns in namespaces):
+        if len(set(namespaces)) != 1 or namespaces[0] not in _NAMESPACES:
             raise _Refused(UNKNOWN_DB)
-        _check_db_dimensions(dimensions, need)
+        _check_dimensions(namespaces[0], dimensions, need, need_table)
     elif op == "get-metric-data":
         queries = [q for v in _values(flags.get("--metric-data-queries", [])) for q in _as_list(_structured(v))]
         if not queries:
             raise _Refused(UNKNOWN_DB)
         for query in queries:
-            _check_query(query, need)
+            _check_query(query, need, need_table)
 
 
-def _check_query(query: Any, need) -> None:
-    """Only plain MetricStat queries on AWS/RDS; no expressions (SEARCH/SELECT reach any database)."""
+def _check_query(query: Any, need, need_table) -> None:
+    """Only plain MetricStat queries on AWS/RDS or AWS/DynamoDB; no expressions (SEARCH/SELECT reach any database)."""
     if not isinstance(query, dict) or not set(query) <= {"Id", "MetricStat", "Label", "ReturnData", "Period"}:
         raise _Refused(UNKNOWN_DB)
     stat = query.get("MetricStat")
@@ -267,26 +306,40 @@ def _check_query(query: Any, need) -> None:
     metric = stat.get("Metric")
     if not isinstance(metric, dict) or not set(metric) <= {"Namespace", "MetricName", "Dimensions"}:
         raise _Refused(UNKNOWN_DB)
-    if metric.get("Namespace") != "AWS/RDS":
+    namespace = metric.get("Namespace")
+    if namespace not in _NAMESPACES:
         raise _Refused(UNKNOWN_DB)
     dimensions = metric.get("Dimensions")
     if not isinstance(dimensions, list):
         raise _Refused(UNKNOWN_DB)
-    _check_db_dimensions(dimensions, need)
+    _check_dimensions(namespace, dimensions, need, need_table)
 
 
-def _check_db_dimensions(dimensions: list[Any], need) -> None:
-    """At least one DB dimension, and every DB dimension in scope."""
-    found = False
+def _check_dimensions(namespace: str, dimensions: list[Any], need, need_table) -> None:
+    """AWS/RDS: at least one DB dimension, every DB dimension in scope, no TableName.
+    AWS/DynamoDB: exactly one TableName, in scope, and only the known per-table dimensions beside it."""
     for dim in dimensions:
         if not isinstance(dim, dict) or set(dim) != {"Name", "Value"} or not isinstance(dim["Name"], str):
             raise _Refused(UNKNOWN_DB)
-        kind = _DB_DIMENSIONS.get(dim["Name"].lower())
-        if kind:
-            need(dim["Value"], kind)
-            found = True
-    if not found:
+    if namespace == "AWS/RDS":
+        found = False
+        for dim in dimensions:
+            if dim["Name"].lower() == "tablename":
+                raise _Refused(UNKNOWN_DB)
+            kind = _DB_DIMENSIONS.get(dim["Name"].lower())
+            if kind:
+                need(dim["Value"], kind)
+                found = True
+        if not found:
+            raise _Refused(UNKNOWN_DB)
+        return
+    tables = [d for d in dimensions if d["Name"] == "TableName"]
+    if len(tables) != 1:
         raise _Refused(UNKNOWN_DB)
+    for dim in dimensions:
+        if dim["Name"] != "TableName" and dim["Name"] not in DYNAMODB_EXTRA_DIMENSIONS:
+            raise _Refused(UNKNOWN_DB)
+    need_table(tables[0]["Value"])
 
 
 def _as_list(value: Any) -> list[Any]:
