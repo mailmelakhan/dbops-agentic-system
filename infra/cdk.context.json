@@ -90,5 +90,7 @@
         ]
       }
     ]
-  }
+  },
+  "certificateArn": "arn:aws:acm:us-east-2:697843171746:certificate/d541521c-fc5d-4513-a643-0b91d1879086",
+  "lbDnsName": "dbops-1025178290.us-east-2.elb.amazonaws.com"
 }
