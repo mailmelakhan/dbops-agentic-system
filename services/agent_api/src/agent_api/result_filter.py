@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from dbops_core.scope import ScopeSet
+from dbops_core.scope import TABLE_ARN, ScopeSet
 
 log = logging.getLogger(__name__)
 
@@ -17,7 +17,13 @@ RESULT_LIMIT = 20480
 # Passed through unchanged. The guard has already checked the resource (TagList) or required AWS/RDS
 # with in-scope DB dimensions (metric data); orderable options and paging tokens hold no database data.
 _PASS_THROUGH = frozenset({"Marker", "NextToken", "Label", "Messages", "TagList", "Datapoints",
-                           "MetricDataResults", "OrderableDBInstanceOptions"})
+                           "MetricDataResults", "OrderableDBInstanceOptions",
+                           # DynamoDB: the guard required an in-scope table (or these are account limits)
+                           "ContinuousBackupsDescription", "TimeToLiveDescription", "Tags",
+                           "AccountMaxReadCapacityUnits", "AccountMaxWriteCapacityUnits",
+                           "TableMaxReadCapacityUnits", "TableMaxWriteCapacityUnits"})
+# Paging markers that can name an out-of-scope table: removed from the output.
+_DROPPED = frozenset({"LastEvaluatedTableName", "LastEvaluatedBackupArn"})
 _DB_DIMENSIONS = {"dbinstanceidentifier": "instance", "dbclusteridentifier": "cluster"}
 _EVENT_KINDS = {"db-instance": "instance", "db-cluster": "cluster"}
 _ENVELOPE_KEYS = frozenset({"content", "isError"})
@@ -34,7 +40,8 @@ def filter_result(raw: Any, scope: ScopeSet, region: str) -> tuple[Any, bool]:
     """
     try:
         body = copy.deepcopy(_unwrap(raw))  # kept rows are scrubbed in place; never touch the caller's object
-        filtered = {key: _filter_key(key, value, scope, region) for key, value in body.items()}
+        filtered = {key: _filter_key(key, value, scope, region) for key, value in body.items()
+                    if key not in _DROPPED}
     except Exception as exc:  # noqa: BLE001 - any surprise in the filter must withhold, never pass data
         log.warning("result withheld (%s): %.4000r", exc, raw)
         return dict(WITHHELD), False
@@ -190,6 +197,12 @@ def _filter_key(key: str, value: Any, scope: ScopeSet, region: str) -> Any:
     if key == "CompositeAlarms":
         _rows(value)
         return []  # a composite alarm can't be tied to one database
+    if key == "Table":
+        return _table(value, scope, region)
+    if key == "TableNames":
+        if not isinstance(value, list) or not all(isinstance(n, str) for n in value):
+            raise _Withheld("TableNames is not a list of names")
+        return [n for n in value if scope.contains_table(n, region=region)]
     keep = _ROW_FILTERS.get(key)
     if keep is None:
         raise _Withheld(f"unknown key {key!r}")
@@ -275,6 +288,38 @@ def _ref_in_scope(scope: ScopeSet, ref: Any, region: str, kind: str) -> bool:
     return _in_scope(scope, ref, region, kind)
 
 
+def _table_arn_in_scope(scope: ScopeSet, arn: Any, name: Any = None) -> bool:
+    """A table ARN naming an in-scope table (and, if given, the same table as `name`)."""
+    if not isinstance(arn, str):
+        return False
+    m = TABLE_ARN.match(arn)
+    if not m or (name is not None and m.group(3) != name):
+        return False
+    return scope.contains_table(arn, region=m.group(1))
+
+
+def _table(value: Any, scope: ScopeSet, region: str) -> dict[str, Any]:
+    """describe-table's object: kept (with references to other tables scrubbed) only for an in-scope table."""
+    if not isinstance(value, dict) or not _table_arn_in_scope(scope, value.get("TableArn"), value.get("TableName")):
+        raise _Withheld("table is not in scope")
+    restore = value.get("RestoreSummary")
+    if restore is not None:
+        if not isinstance(restore, dict):
+            raise _Withheld("RestoreSummary is not an object")
+        if "SourceTableArn" in restore and not _table_arn_in_scope(scope, restore["SourceTableArn"]):
+            del restore["SourceTableArn"]
+        if "SourceBackupArn" in restore:
+            source = restore["SourceBackupArn"]
+            table_part = source.split("/backup/", 1)[0] if isinstance(source, str) and "/backup/" in source else None
+            if not _table_arn_in_scope(scope, table_part):
+                del restore["SourceBackupArn"]
+    return value
+
+
+def _backup(row: dict[str, Any], scope: ScopeSet, region: str) -> bool:
+    return _table_arn_in_scope(scope, row.get("TableArn"), row.get("TableName"))
+
+
 def _snapshot(source_key: str, arn_key: str, kind: str) -> Callable[[dict, ScopeSet, str], bool]:
     def keep(row: dict[str, Any], scope: ScopeSet, region: str) -> bool:
         parsed = _parse_arn(row.get(arn_key))
@@ -319,6 +364,11 @@ def _dimensions_in_scope(dimensions: Any, scope: ScopeSet, region: str | None) -
             if not _in_scope(scope, dim.get("Value"), region, kind):
                 return False
             found = True
+        elif dim["Name"].lower() == "tablename":
+            value = dim.get("Value")
+            if region is None or not isinstance(value, str) or not scope.contains_table(value, region=region):
+                return False
+            found = True
     return found
 
 
@@ -341,4 +391,5 @@ _ROW_FILTERS: dict[str, Callable[[dict, ScopeSet, str], bool]] = {
     "PendingMaintenanceActions": _pending_maintenance,
     "MetricAlarms": _alarm,
     "Metrics": _metric,
+    "BackupSummaries": _backup,
 }
