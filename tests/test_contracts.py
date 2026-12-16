@@ -88,17 +88,29 @@ def test_users_file_has_four_test_users():
     assert all(bcrypt.checkpw(b"dbops-local", u["password_hash"].encode()) for u in users)
 
 
+DYNAMODB_DATA_READS = ("dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:ConditionCheckItem", "dynamodb:Query",
+                       "dynamodb:Scan", "dynamodb:PartiQLSelect", "dynamodb:GetRecords", "dynamodb:GetShardIterator",
+                       "dynamodb:ExportTableToPointInTime", "cloudwatch:GetInsightRuleReport")
+
+
 def test_agent_iam_policy_read_only():
     import json
     import re
     policy = json.loads((ROOT / "services/agent_api/iam-policy.json").read_text())
     allowed = re.compile(r"^(rds:Describe.*|rds:ListTagsForResource"
-                         r"|cloudwatch:(GetMetricData|GetMetricStatistics|ListMetrics|DescribeAlarms))$")
+                         r"|cloudwatch:(GetMetricData|GetMetricStatistics|ListMetrics|DescribeAlarms)"
+                         r"|dynamodb:(DescribeTable|DescribeContinuousBackups|DescribeTimeToLive|ListTagsOfResource"
+                         r"|ListBackups|ListTables|DescribeLimits)"
+                         r"|tag:GetResources)$")
     forbidden = ("Modify", "Delete", "Create", "Restore", "AddTags", "RemoveTags")
-    actions = []
+    actions, denied = [], []
     for stmt in policy["Statement"]:
-        assert stmt["Effect"] == "Allow"
         acts = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
+        if stmt["Effect"] == "Deny":
+            assert stmt["Resource"] == "*"
+            denied += acts
+            continue
+        assert stmt["Effect"] == "Allow"
         if acts == ["secretsmanager:GetSecretValue"]:  # its own LLM config, that one secret only
             assert stmt["Resource"] == "arn:aws:secretsmanager:HOME_REGION:ACCOUNT_ID:secret:dbops/llm-api-key-??????"
             continue
@@ -107,6 +119,10 @@ def test_agent_iam_policy_read_only():
     for action in actions:
         assert allowed.match(action), action
         assert not any(word in action for word in forbidden), action
+        assert action not in DYNAMODB_DATA_READS, action
+        assert not (action.startswith("dynamodb:") and "*" in action), action
+    # table data is never readable, even if an allow above were widened by mistake
+    assert set(DYNAMODB_DATA_READS) <= set(denied)
 
 
 def test_executor_conflict_codes_documented():
