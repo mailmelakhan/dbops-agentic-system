@@ -38,6 +38,9 @@ class HealthConfig:
     min_calls_per_hour: int
     list_limit: int
     idle_share_min: float
+    # CPU, memory, connections and latency judge only this many latest minutes of the hour read each poll, so a
+    # problem clears once that many minutes are fine again
+    recent_minutes: int = 10
 
 
 def _section(parent: dict, key: str, path: str, allowed: tuple[str, ...]) -> dict:
@@ -89,7 +92,8 @@ def load_config(path: Path) -> HealthConfig:
     if not isinstance(doc, dict):
         raise ConfigError("config must be a mapping")
     _no_unknown(doc, "", ("health", "alarms", "alert_worker"))
-    health = _section(doc, "health", "health", ("thresholds", "baseline", "storage_forecast", "slow_queries", "pooler"))
+    health = _section(doc, "health", "health", ("thresholds", "baseline", "storage_forecast", "slow_queries", "pooler",
+                                                        "recent_window"))
     raw = _section(health, "thresholds", "health.thresholds", THRESHOLD_NAMES)
     for name in REQUIRED_THRESHOLDS:
         if name not in raw:
@@ -108,6 +112,10 @@ def load_config(path: Path) -> HealthConfig:
     list_limit = _num(sq, "list_limit", "health.slow_queries", integer=True)
     if list_limit < 1:
         raise ConfigError(f"health.slow_queries.list_limit: must be >= 1, got {list_limit!r}")
+    recent = _section(health, "recent_window", "health.recent_window", ("minutes",))
+    recent_minutes = _num(recent, "minutes", "health.recent_window", integer=True)
+    if not 1 <= recent_minutes <= 60:  # the poll reads one hour of 1-minute points
+        raise ConfigError(f"health.recent_window.minutes: must be 1-60, got {recent_minutes!r}")
     alarms = _section(doc, "alarms", "alarms", ("period_seconds", "datapoints_to_alarm", "evaluation_periods"))
     worker = _section(doc, "alert_worker", "alert_worker", ("cooldown_minutes",))
     return HealthConfig(
@@ -124,4 +132,5 @@ def load_config(path: Path) -> HealthConfig:
         min_calls_per_hour=min_calls_per_hour,
         list_limit=list_limit,
         idle_share_min=idle_share_min,
+        recent_minutes=recent_minutes,
     )

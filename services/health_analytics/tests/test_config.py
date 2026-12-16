@@ -112,3 +112,22 @@ def test_slow_queries_min_calls_zero_allowed(tmp_path):
     doc = _doc()
     doc["health"]["slow_queries"]["min_calls_per_hour"] = 0
     assert load_config(_write(tmp_path, doc)).min_calls_per_hour == 0
+
+
+def test_recent_window_is_read(cfg):
+    assert cfg.recent_minutes == 10
+
+
+@pytest.mark.parametrize("minutes", [0, 61, 2.5])
+def test_recent_window_out_of_range_rejected(tmp_path, minutes):
+    doc = _doc()
+    doc["health"]["recent_window"] = {"minutes": minutes}
+    with pytest.raises(ConfigError, match=r"health\.recent_window\.minutes"):
+        load_config(_write(tmp_path, doc))
+
+
+def test_recent_window_missing_rejected(tmp_path):
+    doc = _doc()
+    del doc["health"]["recent_window"]
+    with pytest.raises(ConfigError, match=r"health\.recent_window"):
+        load_config(_write(tmp_path, doc))

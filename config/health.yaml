@@ -8,6 +8,7 @@ health:
     longest_txn_seconds:   {warning: 300, critical: 900}
     blocked_sessions:      {warning: 5, critical: 20}
     slow_query_ms:         {warning: 1000, critical: 5000}
+  recent_window: {minutes: 10}   # CPU, memory, connections, latency: judge only the latest N minutes (1-60)
   baseline: {window_days: 7, min_hours: 24, sigma: 3}
   storage_forecast: {fit_days: 14, alert_days_to_full: 14}
   slow_queries:

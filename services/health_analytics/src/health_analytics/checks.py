@@ -80,9 +80,15 @@ def _result(name: str, level: Level, text: str, value: float | None, t: Threshol
     return CheckResult(name, level, text, value, limit)
 
 
+def _recent(r: DbReading, key: str, cfg: HealthConfig) -> list[float]:
+    """The latest `recent_minutes` 1-minute points of `key` (oldest first): what the minute-based checks judge."""
+    series = r.minute.get(key) or []
+    return list(series[-cfg.recent_minutes:])
+
+
 def _cpu(r: DbReading, cfg: HealthConfig) -> CheckResult:
     t = cfg.thresholds["cpu_pct"]
-    v = p95(r.minute.get("cpu", []))
+    v = p95(_recent(r, "cpu", cfg))
     lvl = level_for(v, t)
     if v is None:
         return CheckResult("cpu", "unknown")
@@ -91,7 +97,7 @@ def _cpu(r: DbReading, cfg: HealthConfig) -> CheckResult:
 
 def _memory(r: DbReading, cfg: HealthConfig) -> CheckResult:
     t = cfg.thresholds["freeable_mem_pct"]
-    series = r.minute.get("memory_bytes", [])
+    series = _recent(r, "memory_bytes", cfg)
     if not series or not r.class_memory_bytes or r.class_memory_bytes <= 0:
         return CheckResult("memory", "unknown")
     v = min(series) / r.class_memory_bytes * 100
@@ -102,7 +108,7 @@ def _memory(r: DbReading, cfg: HealthConfig) -> CheckResult:
 
 def _connections(r: DbReading, cfg: HealthConfig) -> CheckResult:
     t = cfg.thresholds["connections_pct"]
-    series = r.minute.get("connections", [])
+    series = _recent(r, "connections", cfg)
     if not series or not r.max_connections or r.max_connections <= 0:
         return CheckResult("connections", "unknown")
     v = max(series) / r.max_connections * 100
@@ -114,7 +120,7 @@ def _connections(r: DbReading, cfg: HealthConfig) -> CheckResult:
 def _latency(r: DbReading, cfg: HealthConfig) -> CheckResult:
     t = cfg.thresholds["latency_ms"]
     vals = [p for k in ("read_latency_ms", "write_latency_ms", "commit_latency_ms")
-            if (p := p95(r.minute.get(k, []))) is not None]
+            if (p := p95(_recent(r, k, cfg))) is not None]
     if not vals:
         return CheckResult("latency", "unknown")
     v = max(vals)

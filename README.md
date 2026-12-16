@@ -358,7 +358,9 @@ once and publishes an alert to an SNS topic. It uses a **third AWS principal**, 
    anomaly-detection alarm; named `dbops-<region>-instance-<identifier>-<metric>-<level>` and tagged
    `dbops:managed-by=health-analytics`, `dbops:database=<identifier>` and
    `dbops:scope=<DBOPS_SCOPE_TAG_KEY>=<DBOPS_SCOPE_TAG_VALUE>`. Thresholds come from `config/health.yaml` (mounted
-   at `/config/health.yaml`, validated at startup). The reconciler only ever writes `dbops-*` alarms and only
+   at `/config/health.yaml`, validated at startup). The panel's CPU, memory, connections and latency checks judge only
+   the latest `health.recent_window.minutes` (default 10) of 1-minute data, so a problem clears from the panel once
+   that many minutes are fine again; the alarms keep their own 3-of-5-minute rule. The reconciler only ever writes `dbops-*` alarms and only
    deletes ones carrying both the managed-by tag and this install's scope tag, so don't create your own `dbops-*`
    alarms. What to know:
    - **A database that leaves the managed set** (untagged or deleted) loses its alarms two successful polls later.

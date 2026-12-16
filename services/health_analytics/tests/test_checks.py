@@ -393,3 +393,39 @@ def test_slow_check_ok_when_instance_ran_no_statements(cfg):
     for engine in ("postgres", "aurora-mysql"):
         c = slow_queries_check(reading(engine=engine, stats_available=False, slow_hour=[]), cfg)
         assert (c.level, c.value, c.evidence) == ("ok", None, None)
+
+
+# --- the recent window: minute-based checks judge only the last `recent_minutes` minutes ---------------------
+
+_BAD_THEN_GOOD = {  # an hour of minutes, oldest first: bad 40-20 minutes ago, fine for the last 10
+    "cpu": ("cpu", 95.0, 10.0),
+    "memory": ("memory_bytes", 0.05 * 16 * GIB, 0.5 * 16 * GIB),
+    "connections": ("connections", 95.0, 10.0),
+    "latency": ("read_latency_ms", 80.0, 2.0),
+}
+
+
+def _hour(bad, good, bad_minutes):
+    """60 one-minute points: `good`, except `bad` for `bad_minutes` (a set of minutes-ago, 1 = the latest)."""
+    return [bad if 60 - i in bad_minutes else good for i in range(60)]
+
+
+@pytest.mark.parametrize("check", list(_BAD_THEN_GOOD))
+def test_a_problem_older_than_the_recent_window_no_longer_counts(cfg, check):
+    assert cfg.recent_minutes == 10
+    key, bad, good = _BAD_THEN_GOOD[check]
+    r = _r(minute={key: _hour(bad, good, set(range(20, 41)))})
+    assert _run(r, cfg)[check].level == "ok"
+
+
+@pytest.mark.parametrize("check", list(_BAD_THEN_GOOD))
+def test_a_problem_inside_the_recent_window_still_counts(cfg, check):
+    key, bad, good = _BAD_THEN_GOOD[check]
+    r = _r(minute={key: _hour(bad, good, set(range(1, 11)))})
+    assert _run(r, cfg)[check].level == "critical"
+
+
+def test_one_bad_minute_at_the_edge_of_the_window_counts_for_memory(cfg):
+    key, bad, good = _BAD_THEN_GOOD["memory"]
+    assert _run(_r(minute={key: _hour(bad, good, {10})}), cfg)["memory"].level == "critical"
+    assert _run(_r(minute={key: _hour(bad, good, {11})}), cfg)["memory"].level == "ok"
