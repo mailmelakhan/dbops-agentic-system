@@ -123,7 +123,7 @@ class DbReading:
     pi: PiReading | None = None
     class_memory_bytes: int | None = None
     max_connections: int | None = None
-    minute: dict[str, list[float]] = field(default_factory=dict)  # last hour, 1-min, oldest first
+    minute: dict[str, list[float]] = field(default_factory=dict)  # last hour, 1-min, oldest first (checks use the recent_window tail)
     hourly: dict[str, list[float]] = field(default_factory=dict)  # trailing window hourly means, last = latest
     daily_used_bytes: list[float] = field(default_factory=list)
     hourly_used_bytes: list[float] = field(default_factory=list)
