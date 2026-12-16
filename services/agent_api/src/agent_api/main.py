@@ -42,7 +42,11 @@ def build_from_env() -> FastAPI:
     def rds_client(region: str):
         return rds(region_name=region)
 
-    scope = ScopeResolver(rds_client, settings.aws_regions, settings.scope_tag_key, settings.scope_tag_value)
+    dynamodb = partial(boto3.client, "dynamodb")
+    tagging = partial(boto3.client, "resourcegroupstaggingapi")
+    scope = ScopeResolver(rds_client, settings.aws_regions, settings.scope_tag_key, settings.scope_tag_value,
+                          dynamodb_client_factory=lambda region: dynamodb(region_name=region),
+                          tagging_client_factory=lambda region: tagging(region_name=region))
     audit = AuditSink(store.engine)
     prices = yaml.safe_load(settings.prices_file.read_text()) or {}
     proposer = Proposer(scope, rds_client, store.engine, prices, regions=settings.aws_regions,

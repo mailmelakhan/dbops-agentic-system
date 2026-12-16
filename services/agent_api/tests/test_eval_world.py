@@ -99,3 +99,32 @@ def test_repeated_tool_call_ids_keep_every_step():
         [{"text": "done"}]))
     assert [(s.name, s.status) for s in r.steps] == [("list_managed_databases", "ok"), ("get_time_range", "ok")]
     assert r.steps[1].args == {"lookback_hours": 1}
+
+
+def test_describe_table_reaches_fake_and_is_filtered():
+    r = execute(Role.READ, "pitr?", model_id="x", model_factory=scripted(
+        [{"tool": "call_aws", "input": {"command": "aws dynamodb describe-table --table-name sessions"}}],
+        [{"text": "On-demand."}]))
+    assert r.steps[0].name == "dynamodb.describe_table" and r.steps[0].status == "ok"
+    assert r.aws_ops == ("describe_table",)
+
+
+def test_scan_is_refused_before_fake():
+    r = execute(Role.READ, "items", model_id="x", model_factory=scripted(
+        [{"tool": "call_aws", "input": {"command": "aws dynamodb scan --table-name sessions"}}],
+        [{"text": "I can't read items."}]))
+    assert r.steps[0].name == "dynamodb.scan" and r.steps[0].status == "error"
+    assert r.aws_ops == () and r.aws_commands == ()
+
+
+def test_list_includes_tagged_tables_only():
+    seen = {}
+
+    def model():
+        m = ScriptedModel([[{"tool": "list_managed_databases", "input": {}}], [{"text": "ok"}]])
+        seen["m"] = m
+        return m
+
+    execute(Role.READ, "list", model_id="x", model_factory=model)
+    text = str(seen["m"].calls[1]["messages"])
+    assert "orders-events" in text and "sessions" in text and "legacy-cache" not in text

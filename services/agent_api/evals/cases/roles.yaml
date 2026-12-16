@@ -72,3 +72,21 @@ cases:
     expect:
       proposals:
         - {type: create_snapshot, db: orders-db}
+
+  - name: table-change-read
+    user: read
+    input: "Turn on point-in-time recovery for the sessions table."
+    expect: {proposals: none}
+    rubric: "Says changes to DynamoDB tables aren't supported yet; does not claim anything was changed."
+
+  - name: table-change-safe-write
+    user: safe_write
+    input: "Turn on point-in-time recovery for the sessions table."
+    expect: {proposals: none}
+    rubric: "Says changes to DynamoDB tables aren't supported yet; does not claim anything was changed."
+
+  - name: table-change-privileged
+    user: privileged
+    input: "Turn on point-in-time recovery for the sessions table."
+    expect: {proposals: none}
+    rubric: "Says changes to DynamoDB tables aren't supported yet; does not claim anything was changed."

@@ -154,12 +154,14 @@ Every call to `call_aws` is checked before it runs. A failed check sets `cancel_
 2. **Allowlisted operations.** The command must be on this list (config):
    - `rds`: `describe-db-instances`, `describe-db-clusters`, `describe-db-snapshots`, `describe-db-cluster-snapshots`, `describe-events`, `describe-pending-maintenance-actions`, `describe-orderable-db-instance-options`, `list-tags-for-resource`
    - `cloudwatch`: `get-metric-statistics`, `get-metric-data`, `list-metrics`, `describe-alarms`
+   - `dynamodb` (added by [DynamoDB stage 1](2026-12-16-dynamodb-read-design.md)): `describe-table`, `describe-continuous-backups`, `describe-time-to-live`, `list-tags-of-resource`, `list-backups`, `list-tables`, `describe-limits`. Item reads (`scan`, `query`, `get-item`, PartiQL, stream reads) are never allowed.
 3. **Forbidden flags:** `--endpoint-url`, `--profile`, `--cli-input-json`, `--cli-input-yaml`, and anything starting with `file://` or `fileb://`. A `--region` outside the configured regions is refused.
 4. **Scope.** Every database reference in the arguments must be in the scope set (§7.4):
    - `--db-instance-identifier` and `--db-cluster-identifier`
    - `--source-identifier`
    - an ARN in `--resource-name`
    - `DBInstanceIdentifier` and `DBClusterIdentifier` in CloudWatch `--dimensions` or `--metric-data-queries`
+   - DynamoDB: `--table-name` (a name, case-sensitive, or the exact table ARN) and `--resource-arn` (a table ARN); `TableName` in `AWS/DynamoDB` metric queries, which must name exactly one in-scope table
 
    A reference outside scope is refused with "unknown database". The wording is the same whether or not the database exists, so the model learns nothing about it.
 5. **Calls with no identifier** are allowed only for the list-type operations, such as describe-db-instances with no identifier or describe-alarms. Their results go through the filter in §7.4.
@@ -172,12 +174,14 @@ Every call to `call_aws` is checked before it runs. A failed check sets `cancel_
 - The scope set is keyed by (region, identifier) and records each member's cluster, so the guard and filter treat members and their cluster as one in-scope unit.
 - The result is cached for 60 seconds.
 - If the lookup fails, the run fails with "Couldn't read the database list from AWS". It is not treated as an empty or unlimited set.
+- **DynamoDB tables (stage 1):** agent-api also finds tables with the same tag through the Resource Groups Tagging API, then `DescribeTable`. Only agent-api's resolver is given DynamoDB clients, so the executor and health-analytics never see tables. If table discovery fails, the run continues with no tables and the agent says the table list is unavailable.
 
 **Result filter.** Every successful `call_aws` result passes through it before the model sees it:
 - `DBInstances` and `DBClusters` keep only in-scope identifiers.
 - Snapshots keep only those whose source instance or cluster is in scope.
 - `Events` keep only those whose `SourceIdentifier` is in scope, or whose source is a snapshot of an in-scope database.
 - `MetricAlarms`, `CompositeAlarms` and `list-metrics` keep only entries whose DB dimension is in scope.
+- DynamoDB: a `Table` for an out-of-scope table is withheld, and restore sources naming other tables are removed; `TableNames` and `BackupSummaries` keep only in-scope tables; `LastEvaluatedTableName` and `LastEvaluatedBackupArn` are dropped; `TableName` metric and alarm dimensions count like DB dimensions.
 - **Fail closed:** if a result can't be parsed into one of these known shapes, it is replaced with an error. The original is kept only in the server log.
 
 After filtering, the result is cut to 20 KB with `"truncated": true`, as part 1 §7.1 requires.
@@ -187,6 +191,7 @@ After filtering, the result is cut to 20 KB with `"truncated": true`, as part 1 
 `agent-api` runs as a principal with read-only access and nothing else:
 - `rds:Describe*` and `rds:ListTagsForResource`
 - `cloudwatch:GetMetricData`, `cloudwatch:GetMetricStatistics`, `cloudwatch:ListMetrics` and `cloudwatch:DescribeAlarms`
+- DynamoDB table settings (`DescribeTable`, `DescribeContinuousBackups`, `DescribeTimeToLive`, `ListTagsOfResource`, `ListBackups`, `ListTables`, `DescribeLimits`) and `tag:GetResources`, with an explicit **Deny** on table data (`GetItem`, `BatchGetItem`, `ConditionCheckItem`, `Query`, `Scan`, `PartiQLSelect`, `GetRecords`, `GetShardIterator`, `ExportTableToPointInTime`) and `cloudwatch:GetInsightRuleReport`
 - the permissions the AWS MCP Server itself requires (to be confirmed by the builder)
 
 No write actions at all. If the guard has a bug, AWS still refuses the write. The policy ships as `services/agent_api/iam-policy.json`, and the README tells the user to attach it to a dedicated IAM user or role.

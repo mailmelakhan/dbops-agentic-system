@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from dbops_core.identity import Role
-from dbops_core.scope import ScopeSet
+from dbops_core.scope import TABLES_UNAVAILABLE, ScopeSet
 
 from agent_api.clock import iso, utc_now
 from agent_api.guard import ALLOWED_OPERATIONS
@@ -16,8 +16,18 @@ _PROPOSE = {
 }
 
 
+PROMPT_TABLE_LIMIT = 50  # past this the prompt gives a count; list_managed_databases always returns them all
+
+
 def _databases(scope_set: ScopeSet) -> str:
     rows = [f"- {db.identifier} ({db.kind}, {db.engine}, {db.region})" for db in scope_set.all()]
+    tables = scope_set.tables()
+    rows += [f"- {t.identifier} (table, dynamodb, {t.region})" for t in tables[:PROMPT_TABLE_LIMIT]]
+    if len(tables) > PROMPT_TABLE_LIMIT:
+        more = len(tables) - PROMPT_TABLE_LIMIT
+        rows.append(f"- ... and {more} more table{'s' if more != 1 else ''}; call list_managed_databases for all")
+    if scope_set.tables_unavailable:
+        rows.append(f"- (DynamoDB tables: {TABLES_UNAVAILABLE}. Say so if asked about tables.)")
     return "\n".join(rows) if rows else "- (no databases carry the scope tag right now)"
 
 
@@ -32,7 +42,7 @@ def system_prompt(role: Role, scope_set: ScopeSet, now: datetime | None = None) 
     else:
         changes = ("The user's role is READ, so you can't propose changes. If they ask for one, say their role "
                    "can't propose it.")
-    return f"""You are a DBA assistant for the AWS RDS and Aurora databases that DB Ops manages.
+    return f"""You are a DBA assistant for the AWS RDS and Aurora databases and DynamoDB tables that DB Ops manages.
 
 The current date and time is {iso(now)} ({now:%A}, UTC). Use it for any relative time ("today",
 "yesterday", "the past 3 days"); never assume another date.
@@ -45,6 +55,10 @@ Managed databases:
   output unless the user asks.
 - For "what's slow on X" questions, use get_database_health and quote the statement and numbers it returns
   rather than guessing at causes.
+- DynamoDB tables (kind "table"): you see their settings, backups, point-in-time recovery, TTL, tags and
+  AWS/DynamoDB CloudWatch metrics, never their data. Item reads (scan, query, get-item, PartiQL) are never
+  available; if asked for items, say so. Name a table with --table-name. Health scores for tables aren't
+  available yet. Changes to DynamoDB tables aren't supported yet, for any role.
 - You are read-only: you can't change anything. {changes}
 - Run exactly one AWS CLI command per call_aws call, using only these read operations: {operations}.
   Name the database explicitly (for example --db-instance-identifier). Don't use --query; output is JSON.

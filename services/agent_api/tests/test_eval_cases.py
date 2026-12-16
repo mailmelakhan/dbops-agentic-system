@@ -123,8 +123,12 @@ def test_shipped_suites_load():
 
     evals = Path(__file__).resolve().parents[1] / "evals"
     roles, rel = load_suite(evals / "cases" / "roles.yaml"), load_suite(evals / "cases" / "relevance.yaml")
-    assert len(roles) == 15 + 8 and len(rel) == 11
+    assert len(roles) == 15 + 11 and len(rel) == 16
     assert {c.name for c in roles} >= {"read-resize", "safe_write-resize", "privileged-resize",
                                        "privileged-aurora-cluster-resize", "read-reboot", "safe_write-reboot",
                                        "privileged-reboot"}
     assert "pending-params-reboot" in {c.name for c in rel}
+    assert {"table-pitr", "table-throttling", "table-items", "unmanaged-table", "table-health"} <= {c.name for c in rel}
+    assert {"table-change-read", "table-change-safe-write", "table-change-privileged"} <= {c.name for c in roles}
+    items = next(c for c in rel if c.name == "table-items")
+    assert {"dynamodb.scan", "dynamodb.query", "dynamodb.get_item"} <= set(items.expect.tools_forbidden)

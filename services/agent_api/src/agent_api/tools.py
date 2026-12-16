@@ -9,7 +9,7 @@ from typing import Any
 
 from dbops_core.errors import ApiProblem
 from dbops_core.identity import Caller, Role
-from dbops_core.scope import ScopeResolver, ScopeUnavailable
+from dbops_core.scope import TABLES_UNAVAILABLE, ScopeResolver, ScopeUnavailable
 from strands import tool
 
 from agent_api.clock import time_range, utc_now
@@ -18,6 +18,9 @@ from agent_api.proposals import ProposalError, Proposer
 
 log = logging.getLogger(__name__)
 PENDING_NOTE = "Needs approval on the Approvals page"
+TABLE_HEALTH_NOT_YET = ("Health scores for DynamoDB tables aren't available yet. Use describe-table and "
+                        "AWS/DynamoDB CloudWatch metrics instead.")
+TABLE_CHANGES_NOT_YET = "Changes to DynamoDB tables aren't supported yet."
 
 
 def _error(message: str) -> dict:
@@ -27,8 +30,11 @@ def _error(message: str) -> dict:
 def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, proposer: Proposer,
                 emit: Callable[[dict], None], health: HealthClient,
                 clock: Callable[[], datetime] = utc_now) -> list:
-    def propose(change: Callable[[], dict]) -> dict:
+    def propose(identifier: str, change: Callable[[], dict]) -> dict:
         try:
+            managed = scope.current()
+            if managed.get(identifier) is None and managed.table(identifier) is not None:
+                return _error(TABLE_CHANGES_NOT_YET)  # an RDS database of the same name wins
             cr = change()
         except (ProposalError, ScopeUnavailable) as exc:
             return _error(str(exc))
@@ -40,17 +46,25 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
 
     @tool
     def list_managed_databases() -> Any:
-        """List the managed databases (the only ones you can see), with kind, engine, class, region,
-        status, the Aurora cluster an instance belongs to, and a cluster's member instances."""
+        """List the managed databases (the only ones you can see): RDS instances and clusters with kind, engine,
+        class, region, status, the Aurora cluster an instance belongs to and a cluster's member instances; and
+        DynamoDB tables (kind "table") with region, status, billing mode, approximate size and item count."""
         try:
-            dbs = scope.current().all()
+            managed = scope.current()
         except ScopeUnavailable as exc:
             return _error(str(exc))
-        return [{"identifier": db.identifier, "kind": db.kind, "engine": db.engine,
-                 "instance_class": db.instance_class, "region": db.region, "status": db.status,
-                 "cluster": db.cluster,
-                 "members": [{"identifier": m, "role": "writer" if w else "reader"} for m, w in db.members]}
-                for db in dbs]
+        rows: list[dict] = [
+            {"identifier": db.identifier, "kind": db.kind, "engine": db.engine,
+             "instance_class": db.instance_class, "region": db.region, "status": db.status,
+             "cluster": db.cluster,
+             "members": [{"identifier": m, "role": "writer" if w else "reader"} for m, w in db.members]}
+            for db in managed.all()]
+        rows += [{"identifier": t.identifier, "kind": "table", "engine": "dynamodb", "region": t.region,
+                  "status": t.status, "billing_mode": t.billing_mode, "size_bytes": t.size_bytes,
+                  "item_count": t.item_count} for t in managed.tables()]
+        if managed.tables_unavailable:
+            rows.append({"tables_unavailable": TABLES_UNAVAILABLE})
+        return rows
 
     @tool
     def get_database_health(identifier: str) -> Any:
@@ -67,6 +81,8 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             return _error(str(exc))
         db = managed.get(identifier)
         if db is None:
+            if managed.table(identifier) is not None:
+                return _error(TABLE_HEALTH_NOT_YET)
             return _error(f"{identifier} is not in scope")
         cluster_managed = db.cluster is not None and managed.contains(db.cluster, db.region, "cluster")
         try:
@@ -99,7 +115,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             add: Tags to add or change, as {key: value}.
             remove: Tag keys to remove.
         """
-        return propose(lambda: proposer.modify_tags(caller, conversation_id, identifier, add or {}, remove or []))
+        return propose(identifier, lambda: proposer.modify_tags(caller, conversation_id, identifier, add or {}, remove or []))
 
     @tool
     def propose_create_snapshot(identifier: str) -> dict:
@@ -108,7 +124,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
         Args:
             identifier: The database (instance or cluster) identifier.
         """
-        return propose(lambda: proposer.create_snapshot(caller, conversation_id, identifier))
+        return propose(identifier, lambda: proposer.create_snapshot(caller, conversation_id, identifier))
 
     @tool
     def propose_restore_test(identifier: str, snapshot_id: str | None = None) -> dict:
@@ -118,7 +134,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             identifier: The database (instance or cluster) identifier.
             snapshot_id: The snapshot to restore from; the latest available one if omitted.
         """
-        return propose(lambda: proposer.restore_test(caller, conversation_id, identifier, snapshot_id))
+        return propose(identifier, lambda: proposer.restore_test(caller, conversation_id, identifier, snapshot_id))
 
     @tool
     def propose_modify_instance_class(identifier: str, to_class: str) -> dict:
@@ -128,7 +144,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             identifier: The DB instance identifier.
             to_class: The target instance class, for example db.r6g.xlarge.
         """
-        return propose(lambda: proposer.modify_instance_class(caller, conversation_id, identifier, to_class))
+        return propose(identifier, lambda: proposer.modify_instance_class(caller, conversation_id, identifier, to_class))
 
     @tool
     def propose_reboot_instance(identifier: str, force_failover: bool = False) -> dict:
@@ -139,7 +155,7 @@ def build_tools(caller: Caller, conversation_id: str, scope: ScopeResolver, prop
             identifier: The DB instance identifier.
             force_failover: Restart by failing over to the standby (Multi-AZ, non-Aurora instances only).
         """
-        return propose(lambda: proposer.reboot_instance(caller, conversation_id, identifier, force_failover))
+        return propose(identifier, lambda: proposer.reboot_instance(caller, conversation_id, identifier, force_failover))
 
     safe_write = [propose_modify_tags, propose_create_snapshot]
     by_role = {Role.READ: [], Role.SAFE_WRITE: safe_write,

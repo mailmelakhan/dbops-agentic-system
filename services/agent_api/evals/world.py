@@ -22,7 +22,8 @@ from dbops_core.scope import ScopeResolver
 from strands.models import Model
 
 from evals.fake_aws import call_aws_tool
-from evals.fleet import NOW, REGION, SCOPE_TAG, build_rds, health_transport
+from evals.fake_dynamodb import FakeTagging
+from evals.fleet import NOW, REGION, SCOPE_TAG, build_dynamodb, build_rds, health_transport
 from evals.records import Proposal, RunRecord, Step, classify
 
 ROLE_USERS = {Role.READ: "eval-read", Role.SAFE_WRITE: "eval-safe-write", Role.PRIVILEGED: "eval-privileged"}
@@ -78,11 +79,13 @@ def execute(role: Role, message: str, history: Sequence[Turn] = (), *, model_id:
         transport = health_transport()
         try:
             rds = build_rds()
-            scope = ScopeResolver(lambda r: rds, settings.aws_regions, *SCOPE_TAG)
+            ddb = build_dynamodb()
+            scope = ScopeResolver(lambda r: rds, settings.aws_regions, *SCOPE_TAG,
+                                  dynamodb_client_factory=lambda r: ddb, tagging_client_factory=lambda r: FakeTagging(ddb))
             prices = yaml.safe_load(PRICES_FILE.read_text()) or {}
             proposer = Proposer(scope, lambda r: rds, store.engine, prices, regions=settings.aws_regions,
                                 clock=lambda: NOW)
-            call_aws = call_aws_tool(rds)
+            call_aws = call_aws_tool(rds, ddb)
 
             @contextlib.contextmanager
             def aws_tools_provider():

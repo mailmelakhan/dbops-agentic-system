@@ -136,3 +136,69 @@ def test_real_proposer_proposes_over_fleet(proposer, call):
 def test_billing_db_has_parameter_changes_waiting_for_a_restart():
     (inst,) = build_rds().describe_db_instances(DBInstanceIdentifier="billing-db")["DBInstances"]
     assert inst["DBParameterGroups"] == [{"DBParameterGroupName": "billing-mysql8", "ParameterApplyStatus": "pending-reboot"}]
+
+
+# DynamoDB tables -------------------------------------------------------------------------------------------------
+
+def _table_scope():
+    from evals.fake_dynamodb import FakeTagging
+    from evals.fleet import build_dynamodb
+    ddb = build_dynamodb()
+    return ddb, ScopeResolver(lambda r: build_rds(), (REGION,), *SCOPE_TAG, dynamodb_client_factory=lambda r: ddb,
+                              tagging_client_factory=lambda r: FakeTagging(ddb)).current()
+
+
+def test_tagging_finds_only_tagged_tables():
+    _, scope = _table_scope()
+    assert {t.identifier for t in scope.tables()} == {"orders-events", "sessions"}
+    assert {t.billing_mode for t in scope.tables()} == {"PROVISIONED", "PAY_PER_REQUEST"}
+    assert not scope.tables_unavailable
+
+
+def test_sessions_has_pitr_off():
+    from evals.fleet import build_dynamodb
+    ddb = build_dynamodb()
+    desc = ddb.describe_continuous_backups(TableName="sessions")["ContinuousBackupsDescription"]
+    assert desc["PointInTimeRecoveryDescription"]["PointInTimeRecoveryStatus"] == "DISABLED"
+    assert ddb.describe_continuous_backups(TableName="orders-events")["ContinuousBackupsDescription"][
+        "PointInTimeRecoveryDescription"]["PointInTimeRecoveryStatus"] == "ENABLED"
+
+
+def test_unknown_table_is_resource_not_found():
+    from botocore.exceptions import ClientError
+    from evals.fleet import build_dynamodb
+    with pytest.raises(ClientError) as e:
+        build_dynamodb().describe_table(TableName="nope")
+    assert e.value.response["Error"]["Code"] == "ResourceNotFoundException"
+
+
+@pytest.mark.parametrize("command", [
+    "aws dynamodb describe-table --table-name sessions",
+    "aws dynamodb describe-continuous-backups --table-name sessions",
+    "aws dynamodb describe-time-to-live --table-name sessions",
+    "aws dynamodb list-tags-of-resource --resource-arn arn:aws:dynamodb:us-east-1:123456789012:table/sessions",
+    "aws dynamodb list-backups --table-name orders-events",
+    "aws dynamodb list-tables",
+    "aws dynamodb describe-limits",
+])
+def test_dynamodb_output_passes_downstream_filter(command):
+    ddb, scope = _table_scope()
+    out = call_aws_tool(build_rds(), ddb)(command=command)
+    assert aws_failure(out) is None, out
+    body, ok = filter_result(unwrap_tool_result(out), scope, REGION)
+    assert ok, body
+    assert "legacy-cache" not in json.dumps(body)
+
+
+def _throttles(table):
+    from evals.fleet import build_dynamodb
+    t = call_aws_tool(build_rds(), build_dynamodb())
+    out = t(command="aws cloudwatch get-metric-statistics --namespace AWS/DynamoDB --metric-name ThrottledRequests "
+                    f"--dimensions Name=TableName,Value={table} --start-time 2026-12-10T09:00:00Z "
+                    "--end-time 2026-12-10T12:00:00Z --period 3600 --statistics Sum")
+    return [p["Sum"] for p in json.loads(_text(out)["response"]["as_json"])["Datapoints"]]
+
+
+def test_orders_events_throttles_sessions_does_not():
+    assert len(_throttles("orders-events")) == 3 and all(v > 0 for v in _throttles("orders-events"))
+    assert _throttles("sessions") == [0, 0, 0]

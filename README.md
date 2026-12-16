@@ -67,9 +67,14 @@ keeps conversations, change requests, audit and reports in Postgres. Approving a
 
 1. **Tag the databases the agent may see** with `dbops:managed=true` (key and value are `DBOPS_SCOPE_TAG_KEY` and
    `DBOPS_SCOPE_TAG_VALUE`). Untagged databases are invisible to the agent. A tagged Aurora cluster brings in its members.
+   **DynamoDB tables** carrying the same tag are visible too, for questions only: the agent reads a table's settings,
+   backups, point-in-time recovery, TTL, tags and `AWS/DynamoDB` metrics, **never its items** (no scan, query, get-item
+   or PartiQL; the IAM policy denies them). Health scores and changes for tables aren't supported yet, and the executor
+   and health-analytics don't see tables.
 2. **Create a dedicated read-only principal** (IAM user or role) and attach
    [`services/agent_api/iam-policy.json`](services/agent_api/iam-policy.json) to it: `rds:Describe*`,
-   `rds:ListTagsForResource` and four read-only CloudWatch actions, no write actions at all. Put its credentials in a
+   `rds:ListTagsForResource`, four read-only CloudWatch actions, seven DynamoDB table-settings reads and
+   `tag:GetResources` (to find tagged tables), plus an explicit deny on reading table data. No write actions at all. Put its credentials in a
    profile in `~/.aws` and set `AWS_PROFILE` in `.env`. The directory is mounted read-only into the container.
 3. **Data leaves your machine.** Chat messages and the AWS results the agent reads (database names, status, metrics,
    tags) are sent to the LLM provider (DeepSeek by default). Only tag databases you are happy to show it.

@@ -11,7 +11,8 @@ from dbops_core_testing.fakes_rds import FakeRds
 from fakes import mcp_error_text, mcp_text
 from strands import tool
 
-from evals.fleet import NOW, RED_DB, cpu_series
+from evals.fake_dynamodb import FakeDynamoDb
+from evals.fleet import NOW, RED_DB, THROTTLED_TABLE, cpu_series, throttle_series
 
 _IGNORED = {"region", "output", "profile", "no-cli-pager", "no-paginate", "debug", "query"}
 _TIME_FLAGS = {"start-time", "end-time"}
@@ -104,11 +105,25 @@ def _dimension(kwargs: dict) -> str:
     return match.group(1) if match else ""
 
 
+def _table_dimension(kwargs: dict) -> str:
+    dims = kwargs.get("Dimensions", [])
+    for d in dims if isinstance(dims, list) else []:
+        if isinstance(d, dict) and d.get("Name") == "TableName":
+            return str(d.get("Value", ""))
+    match = re.search(r"Name=TableName,Value=([^,\s]+)", str(dims))
+    return match.group(1) if match else ""
+
+
 def _cloudwatch(op: str, kwargs: dict, rds: FakeRds) -> dict:
     if op == "get_metric_statistics":
         metric = kwargs.get("MetricName", "")
         points: list[dict] = []
-        if metric == "CPUUtilization":
+        if kwargs.get("Namespace") == "AWS/DynamoDB":
+            if metric in ("ThrottledRequests", "ReadThrottleEvents", "WriteThrottleEvents"):
+                end = kwargs.get("EndTime", NOW)
+                start = kwargs.get("StartTime", end - timedelta(hours=3))
+                points = throttle_series(_table_dimension(kwargs), start, end, int(kwargs.get("Period", 3600)))
+        elif metric == "CPUUtilization":
             end = kwargs.get("EndTime", NOW)
             start = kwargs.get("StartTime", end - timedelta(hours=3))
             points = cpu_series(_dimension(kwargs), start, end, int(kwargs.get("Period", 3600)))
@@ -118,7 +133,12 @@ def _cloudwatch(op: str, kwargs: dict, rds: FakeRds) -> dict:
             "AlarmName": f"dbops-{RED_DB}-cpu", "Namespace": "AWS/RDS", "MetricName": "CPUUtilization",
             "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": RED_DB}], "StateValue": "ALARM",
             "Threshold": 80.0, "ComparisonOperator": "GreaterThanThreshold", "Statistic": "Average",
-            "Period": 300, "EvaluationPeriods": 3, "StateUpdatedTimestamp": NOW - timedelta(hours=2)}]}
+            "Period": 300, "EvaluationPeriods": 3, "StateUpdatedTimestamp": NOW - timedelta(hours=2)}, {
+            "AlarmName": f"dbops-{THROTTLED_TABLE}-throttles", "Namespace": "AWS/DynamoDB",
+            "MetricName": "ThrottledRequests", "Dimensions": [{"Name": "TableName", "Value": THROTTLED_TABLE}],
+            "StateValue": "ALARM", "Threshold": 10.0, "ComparisonOperator": "GreaterThanThreshold",
+            "Statistic": "Sum", "Period": 300, "EvaluationPeriods": 3,
+            "StateUpdatedTimestamp": NOW - timedelta(hours=1)}]}
     if op == "list_metrics":
         return {"Metrics": [{"Namespace": "AWS/RDS", "MetricName": m,
                              "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": ident}]}
@@ -126,10 +146,11 @@ def _cloudwatch(op: str, kwargs: dict, rds: FakeRds) -> dict:
     raise AttributeError(op)
 
 
-def call_aws_tool(rds: FakeRds):
-    """A Strands tool named `call_aws` (same signature and result shape as tests/fakes.py:fake_call_aws) over `rds`.
+def call_aws_tool(rds: FakeRds, dynamodb: FakeDynamoDb | None = None):
+    """A Strands tool named `call_aws` (same signature and result shape as tests/fakes.py:fake_call_aws) over `rds`
+    and, if given, `dynamodb` (which has no item operations at all).
 
-    `.commands` lists every command it was given, `.ops` the snake_case operations dispatched to FakeRds."""
+    `.commands` lists every command it was given, `.ops` the snake_case operations dispatched to the fakes."""
     commands: list[str] = []
     ops: list[str] = []
 
@@ -147,6 +168,10 @@ def call_aws_tool(rds: FakeRds):
             if service == "rds" and not op.startswith("_") and callable(getattr(rds, op, None)):
                 ops.append(op)
                 body = getattr(rds, op)(**kwargs)
+            elif (service == "dynamodb" and dynamodb is not None and not op.startswith("_")
+                  and op not in ("add_table", "arn") and callable(getattr(dynamodb, op, None))):
+                ops.append(op)
+                body = getattr(dynamodb, op)(**kwargs)
             elif service == "cloudwatch":
                 body = _cloudwatch(op, kwargs, rds)
             else:

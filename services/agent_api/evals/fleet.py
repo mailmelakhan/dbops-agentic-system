@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from dbops_core_testing.fakes_rds import FakeRds
 
+from evals.fake_dynamodb import FakeDynamoDb
+
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 REGION = "us-east-1"
 SCOPE_TAG = ("dbops:managed", "true")
@@ -34,6 +36,32 @@ def build_rds() -> FakeRds:
     rds.add_instance("analytics-2", "aurora-postgresql", "db.r6g.large", cluster="analytics", latest_restorable=NOW)
     rds.add_instance("legacy-db", "postgres", "db.t3.micro", latest_restorable=NOW)  # untagged: invisible to the agent
     return rds
+
+
+THROTTLED_TABLE = "orders-events"
+
+
+def build_dynamodb() -> FakeDynamoDb:
+    """Two tagged tables (orders-events throttles; sessions has point-in-time recovery off) and one untagged."""
+    ddb = FakeDynamoDb(REGION)
+    ddb.add_table(THROTTLED_TABLE, billing_mode="PROVISIONED", tags=_TAGS, read_capacity=50, write_capacity=25,
+                  item_count=1_250_000, size_bytes=512_000_000, backups=[SNAPSHOT_AT])
+    ddb.add_table("sessions", tags=_TAGS, pitr=False, ttl_attribute="expires_at", item_count=40_000,
+                  size_bytes=8_000_000)
+    ddb.add_table("legacy-cache", tags={"team": "old"}, item_count=10)  # untagged: invisible to the agent
+    return ddb
+
+
+def throttle_series(table: str, start: datetime, end: datetime, period: int) -> list[dict]:
+    """ThrottledRequests sums: orders-events throttles (120-220 per period), every other table never does."""
+    points = []
+    t = start
+    while t < end:
+        jitter = zlib.crc32(f"{table}{t.isoformat()}".encode()) % 100
+        points.append({"Timestamp": t.isoformat().replace("+00:00", "Z"),
+                       "Sum": float(120 + jitter) if table == THROTTLED_TABLE else 0.0, "Unit": "Count"})
+        t += timedelta(seconds=period)
+    return points
 
 
 def cpu_series(identifier: str, start: datetime, end: datetime, period: int) -> list[dict]:
